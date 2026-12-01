@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ApiError } from "../../api";
 import type { RaceDraft } from "./matchJsonEditorModel";
+import RaceTrackField, { type RaceTrackCatalog, TrackSuggestions } from "./RaceTrackField";
 import {
   imageDisclosure,
   ResultsImageAccessMessage,
@@ -13,6 +14,8 @@ import type { RecognizedResultRow, ResultsRosterPlayer } from "./raceResultsImpo
 type Props = {
   races: readonly RaceDraft[];
   roster: readonly ResultsRosterPlayer[];
+  trackCatalog: RaceTrackCatalog;
+  onTrackChange: (index: number, name: string) => void;
   onExtracted: (index: number, rows: RecognizedResultRow[]) => number;
   onClose: () => void;
 };
@@ -44,10 +47,18 @@ function waitForDelay(milliseconds: number, signal: AbortSignal): Promise<void> 
   });
 }
 
-export default function BulkResultsImageDialog({ races, roster, onExtracted, onClose }: Props) {
+export default function BulkResultsImageDialog({
+  races,
+  roster,
+  trackCatalog,
+  onTrackChange,
+  onExtracted,
+  onClose,
+}: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const extraction = useRef<AbortController>(null);
   const id = useId();
+  const trackListId = `${id}-tracks`;
   const access = useResultsImageAccess();
   const [slots, setSlots] = useState<Partial<Record<number, ImageSlot>>>({});
   const [running, setRunning] = useState(false);
@@ -108,7 +119,7 @@ export default function BulkResultsImageDialog({ races, roster, onExtracted, onC
           phase: "complete",
           status: added
             ? `Added ${added} ${added === 1 ? "placement" : "placements"}.`
-            : "No new placements were added.",
+            : "No new placements.",
         });
       } catch (failure) {
         if (signal.aborted) return;
@@ -172,9 +183,9 @@ export default function BulkResultsImageDialog({ races, roster, onExtracted, onC
         event.preventDefault();
         close();
       }}
-      className="m-auto max-h-[90dvh] w-[calc(100%-1rem)] max-w-5xl flex-col overflow-hidden rounded-lg border border-white/20 bg-zinc-950 p-0 text-white shadow-2xl backdrop:bg-black/75 open:flex"
+      className="m-auto max-h-[90dvh] w-[calc(100%-1rem)] max-w-[22rem] flex-col overflow-hidden rounded-lg border border-white/20 bg-zinc-950 p-0 text-white shadow-2xl backdrop:bg-black/75 open:flex sm:max-w-[23rem] md:max-w-[43rem]"
     >
-      <div className="flex shrink-0 items-start justify-between gap-3 px-4 pt-4 sm:px-6">
+      <div className="flex shrink-0 items-start justify-between gap-3 px-4 pt-4 sm:px-6 md:pt-3">
         <h2 id={`${id}-title`} className="text-xl font-bold">
           Bulk Extraction
         </h2>
@@ -188,15 +199,17 @@ export default function BulkResultsImageDialog({ races, roster, onExtracted, onC
       </div>
       {access === "ready" ? (
         <>
+          <TrackSuggestions id={trackListId} catalog={trackCatalog} />
           <section
             aria-label="Race images"
+            data-race-images=""
             className="min-h-0 overflow-y-auto overscroll-contain px-4 pb-3 sm:px-6"
           >
             <p className="mt-2 text-sm text-gray-300">{imageDisclosure}</p>
             <p className="mt-1 text-sm text-gray-300">
               Paste, drop, or choose an image for any race.
             </p>
-            <div className="mt-3 space-y-4">
+            <div className="mt-3 space-y-4 md:mt-2">
               {Array.from({ length: Math.ceil(races.length / 4) }, (_, gpIndex) => {
                 const start = gpIndex * 4;
                 const gpRaces = races.slice(start, start + 4);
@@ -208,44 +221,49 @@ export default function BulkResultsImageDialog({ races, roster, onExtracted, onC
                     {gpRaces.map((race, raceIndex) => {
                       const index = start + raceIndex;
                       const slot = slots[index];
-                      const trackName = race.trackName.trim();
-                      const raceLabel = `Race ${race.raceNumber}${trackName ? `: ${trackName}` : ""}`;
                       return (
                         <ResultsImagePicker
                           key={race.raceNumber}
-                          label={`Image for ${raceLabel}`}
+                          label={`Image for Race ${race.raceNumber}`}
                           file={slot?.file}
+                          feedback={
+                            slot?.status
+                              ? {
+                                  message: slot.status,
+                                  error: slot.phase === "failed" || slot.phase === "waiting",
+                                }
+                              : undefined
+                          }
                           compact
                           disabled={running}
                           onFile={(file) => selectFile(index, file)}
                           onLoading={(loading) => updateSlot(index, { loading })}
                           description={
-                            <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
-                              <h3 className="min-w-0 break-words text-sm font-semibold leading-tight">
-                                {raceLabel}
-                              </h3>
-                              {slot?.status && (
-                                <p
-                                  className={`min-w-0 break-words text-xs ${slot.phase === "failed" ? "text-amber-200" : "text-gray-300"}`}
-                                  role="status"
-                                >
-                                  {slot.status}
-                                </p>
-                              )}
-                            </div>
+                            <RaceTrackField
+                              raceNumber={race.raceNumber}
+                              value={race.trackName}
+                              catalog={trackCatalog}
+                              listId={trackListId}
+                              compact
+                              disabled={running}
+                              onChange={(name) => onTrackChange(index, name)}
+                            />
                           }
-                        >
-                          {slot?.file && !slot.loading && !running && (
-                            <button
-                              type="button"
-                              onClick={() => selectFile(index)}
-                              aria-label="Remove image"
-                              className="rounded px-1.5 py-1 text-xs text-gray-300 hover:text-white"
-                            >
-                              Remove
-                            </button>
-                          )}
-                        </ResultsImagePicker>
+                          removeAction={
+                            slot?.file &&
+                            !slot.loading &&
+                            !running && (
+                              <button
+                                type="button"
+                                onClick={() => selectFile(index)}
+                                aria-label="Remove image"
+                                className="rounded px-0.5 py-1 text-xs text-gray-300 hover:text-white"
+                              >
+                                Remove
+                              </button>
+                            )
+                          }
+                        />
                       );
                     })}
                   </div>

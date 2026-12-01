@@ -56,6 +56,7 @@ import {
   teamColor,
   teamTag,
 } from "./matchJsonEditorModel";
+import { editorInputClass as inputClass } from "./matchJsonEditorStyles";
 import {
   type ApprovalDecision,
   type CommitResult,
@@ -67,7 +68,6 @@ import {
   type Issue,
   type IssueField,
   isFfa,
-  isTrackIdentifier,
   metadataValue,
   type NewEntry,
   newEntryDescription,
@@ -77,11 +77,11 @@ import {
   type PreviewResponse,
   type ReviewSubmissionReceipt,
   type TeamIdentityResolution,
-  trackOptionMatches,
   validation,
   validFriendCode,
 } from "./matchJsonEditorValidation";
 import PasteRosterPanel from "./PasteRosterPanel";
+import RaceTrackField, { type RaceTrackCatalog, TrackSuggestions } from "./RaceTrackField";
 import ResultsImageUploader from "./ResultsImageUploader";
 import { planExtractedResults, type RecognizedResultRow } from "./raceResultsImport";
 import { addPastedRoster } from "./rosterImport";
@@ -90,8 +90,6 @@ import TeamScopePool from "./TeamScopePool";
 import { UnaccountedScoreEntry } from "./UnaccountedScoreEntry";
 import { hasAggregateScores, resetScoreEntries } from "./unaccountedMatchModel";
 
-const inputClass =
-  "mt-1 w-full rounded-md border border-white/15 bg-black/40 px-3 py-2 text-white outline-none focus:border-blue-300";
 const smallLabel = "text-xs font-semibold uppercase text-gray-400";
 
 function LockIcon(): React.JSX.Element {
@@ -222,7 +220,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
     race: RaceDraft;
     open: boolean;
   }>();
-  const [bulkRaces, setBulkRaces] = useState<readonly RaceDraft[]>();
+  const [bulkOpen, setBulkOpen] = useState(false);
   const [extractionResult, setExtractionResult] = useState<{ race: RaceDraft; added: number }>();
   const [loadError, setLoadError] = useState<string | null>(null);
   const [pastePanelOpen, setPastePanelOpen] = useState(false);
@@ -1155,6 +1153,9 @@ export default function MatchJsonEditor(): React.JSX.Element {
       current.map((race, raceIndex) => (raceIndex === index ? updater(race) : race))
     );
   }
+  function updateRaceTrack(index: number, trackName: string): void {
+    setRace(index, (race) => ({ ...race, trackName }));
+  }
   function moveRace(raceIndex: number, raceNumber: number): void {
     const targetIndex = raceNumber - 1;
     if (
@@ -1536,7 +1537,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
   function resetEditor(nextMatch: MatchJson, nextFileName: string): void {
     const normalizedMatch = normalizeMatchForEditor(nextMatch);
     setResultsImport(undefined);
-    setBulkRaces(undefined);
+    setBulkOpen(false);
     setMatch(normalizedMatch);
     setLoadedMatchNumbers({
       match_number: normalizedMatch.match_number,
@@ -2062,6 +2063,13 @@ export default function MatchJsonEditor(): React.JSX.Element {
       (entry) =>
         entry.type === type && predicate(entry) && approvalDecisions[entry.key] === "approved"
     );
+  const trackFieldCatalog: RaceTrackCatalog = {
+    league,
+    options: trackOptions,
+    loaded: tracksLoaded,
+    isApproved: (name) =>
+      isApprovedNewEntry("track", (entry) => normalized(entry.value) === normalized(name)),
+  };
 
   return (
     <main className="relative min-h-screen px-4 py-8 text-white sm:px-6">
@@ -3201,13 +3209,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
                 </button>
               </div>
             )}
-            <datalist id="track-options">
-              {trackOptions
-                .filter((track) => normalized(track.league) === league)
-                .map((track) => (
-                  <option key={track.track_id} value={track.name} />
-                ))}
-            </datalist>
+            <TrackSuggestions id="track-options" catalog={trackFieldCatalog} />
             <div className="space-y-5">
               {raceIndexes.map((raceIndex) => {
                 const race = races[raceIndex];
@@ -3217,28 +3219,12 @@ export default function MatchJsonEditor(): React.JSX.Element {
                   ),
                   ...race.unplacedResults.map((result) => result.playerKey),
                 ]);
-                const matchingTrack = trackOptions.find((track) =>
-                  trackOptionMatches(track, race.trackName)
-                );
-                const identifierTrack = isTrackIdentifier(race.trackName);
-                const resolvedTrack =
-                  !identifierTrack && matchingTrack && normalized(matchingTrack.league) === league
-                    ? matchingTrack
-                    : undefined;
-                const conflictingTrack =
-                  !identifierTrack && matchingTrack && normalized(matchingTrack.league) !== league
-                    ? matchingTrack
-                    : undefined;
-                const approvedTrack = isApprovedNewEntry(
-                  "track",
-                  (entry) => normalized(entry.value) === normalized(race.trackName)
-                );
                 const uploaderPreference =
                   resultsImport?.index === raceIndex && resultsImport.race === race
                     ? resultsImport.open
                     : undefined;
                 const uploaderOpen =
-                  !bulkRaces &&
+                  !bulkOpen &&
                   Boolean(players.length) &&
                   (uploaderPreference ??
                     (!explicitlyOpenedUploader &&
@@ -3269,35 +3255,13 @@ export default function MatchJsonEditor(): React.JSX.Element {
                           className={inputClass}
                         />
                       </label>
-                      <label className={smallLabel}>
-                        Race {race.raceNumber} track
-                        <input
-                          list="track-options"
-                          value={race.trackName}
-                          onChange={(e) =>
-                            setRace(raceIndex, (current) => ({
-                              ...current,
-                              trackName: e.target.value,
-                            }))
-                          }
-                          className={`${inputClass} ${resolvedTrack ? "border-emerald-400/70" : identifierTrack || conflictingTrack ? "border-red-400/70" : approvedTrack ? "border-amber-300/70" : tracksLoaded ? "border-red-400/70" : ""}`}
-                        />
-                        <span
-                          className={`mt-1 block text-xs normal-case ${resolvedTrack ? "text-emerald-300" : identifierTrack || conflictingTrack ? "text-red-300" : approvedTrack ? "text-amber-300" : tracksLoaded ? "text-red-300" : "text-gray-400"}`}
-                        >
-                          {resolvedTrack
-                            ? `Confirmed as a ${league.toUpperCase()} track`
-                            : identifierTrack
-                              ? "Unresolved track identifier; replace it with the proper track name"
-                              : conflictingTrack
-                                ? `Registered for ${conflictingTrack.league.toUpperCase()}; not allowed in ${league.toUpperCase()}`
-                                : approvedTrack
-                                  ? "Approved as a new track"
-                                  : tracksLoaded
-                                    ? "No matching database track"
-                                    : "Checking database..."}
-                        </span>
-                      </label>
+                      <RaceTrackField
+                        raceNumber={race.raceNumber}
+                        value={race.trackName}
+                        catalog={trackFieldCatalog}
+                        listId="track-options"
+                        onChange={(value) => updateRaceTrack(raceIndex, value)}
+                      />
                       <label className={smallLabel}>
                         Room size
                         <select
@@ -3365,7 +3329,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
                           onClick={() => {
                             setExtractionResult(undefined);
                             setResultsImport(undefined);
-                            setBulkRaces(races);
+                            setBulkOpen(true);
                           }}
                           className="rounded-md border border-blue-300/40 bg-blue-900/40 px-3 py-2 text-sm font-semibold text-blue-100 hover:bg-blue-900/60 disabled:cursor-not-allowed disabled:opacity-40"
                         >
@@ -4079,11 +4043,13 @@ export default function MatchJsonEditor(): React.JSX.Element {
           </section>
         )}
 
-        {bulkRaces && !specialResult && !unaccounted && (
+        {bulkOpen && !specialResult && !unaccounted && (
           <BulkResultsImageDialog
-            races={bulkRaces}
+            races={races}
             roster={extractionRoster}
-            onClose={() => setBulkRaces(undefined)}
+            trackCatalog={trackFieldCatalog}
+            onTrackChange={updateRaceTrack}
+            onClose={() => setBulkOpen(false)}
             onExtracted={(index, rows) => applyRaceImage(index, races[index], rows).added}
           />
         )}

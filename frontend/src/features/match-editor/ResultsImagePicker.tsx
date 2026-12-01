@@ -1,4 +1,5 @@
-import { type DragEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type DragEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import RaceStatusTooltip from "./RaceStatusTooltip";
 import { readDroppedImage } from "./raceResultsImage";
 
 type Props = {
@@ -9,6 +10,8 @@ type Props = {
   submitted?: boolean;
   focusOnMount?: boolean;
   description?: ReactNode;
+  feedback?: { message: string; error?: boolean };
+  removeAction?: ReactNode;
   children?: ReactNode;
   onFile: (file?: File) => void;
   onLoading: (loading: boolean) => void;
@@ -16,6 +19,72 @@ type Props = {
 
 const buttonClass =
   "rounded-md border border-white/15 bg-white/10 px-3 py-2 text-sm font-semibold hover:bg-white/15 disabled:opacity-40";
+
+export function ExtractionWarningIcon() {
+  return (
+    <span
+      aria-hidden="true"
+      className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-current text-xs font-semibold leading-none"
+    >
+      !
+    </span>
+  );
+}
+
+function QueuedImagePreview({ file, onClose }: { file: File; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const image = useRef<HTMLImageElement>(null);
+  const id = useId();
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    const element = dialog.current;
+    const preview = image.current;
+    if (!element || !preview) return;
+    const url = URL.createObjectURL(file);
+    preview.src = url;
+    if (!element.open) element.showModal();
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+
+  return (
+    <dialog
+      ref={dialog}
+      aria-labelledby={id}
+      onCancel={(event) => event.stopPropagation()}
+      onClose={onClose}
+      className="m-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-4xl overflow-auto rounded-lg border border-white/20 bg-zinc-950 p-4 text-white shadow-2xl backdrop:bg-black/75"
+    >
+      <div className="mb-3 flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 id={id} className="text-lg font-semibold">
+            Image preview
+          </h2>
+          <p className="break-words text-sm text-gray-300">{file.name}</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => dialog.current?.close()}
+          className="rounded-md border border-white/15 bg-white/10 px-3 py-2 text-sm font-semibold hover:bg-white/15"
+        >
+          Close
+        </button>
+      </div>
+      {failed ? (
+        <p role="alert" className="text-sm text-amber-200">
+          This image could not be previewed.
+        </p>
+      ) : (
+        <img
+          ref={image}
+          alt="Queued race results"
+          onError={() => setFailed(true)}
+          className="mx-auto max-h-[70dvh] max-w-full object-contain"
+        />
+      )}
+    </dialog>
+  );
+}
 
 export default function ResultsImagePicker({
   label,
@@ -25,18 +94,26 @@ export default function ResultsImagePicker({
   submitted,
   focusOnMount,
   description,
+  feedback,
+  removeAction,
   children,
   onFile,
   onLoading,
 }: Props) {
   const pickerButtonClass = compact
-    ? "rounded border border-white/15 bg-white/10 px-2 py-1 text-xs font-semibold hover:bg-white/15 disabled:opacity-40"
+    ? "grow rounded border border-white/15 bg-white/10 px-2 py-1 text-center text-xs font-semibold hover:bg-white/15 disabled:opacity-40 md:px-1.5"
     : buttonClass;
   const panel = useRef<HTMLElement>(null);
   const imageRead = useRef<AbortController>(null);
   const [loadingImage, setLoadingImage] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState<string>();
+  const [previewFile, setPreviewFile] = useState<File>();
+  const imageHint = compact ? "Drop image here" : "Drop an image here or paste with Ctrl+V or ⌘V.";
+  const imageMessage =
+    feedback?.message ?? (submitted ? "Image submitted" : (file?.name ?? imageHint));
+  const extractionError = compact && feedback?.error ? feedback.message : undefined;
+  const preview = !feedback && !submitted ? file : undefined;
 
   useEffect(() => {
     if (focusOnMount) panel.current?.focus({ preventScroll: true });
@@ -93,7 +170,7 @@ export default function ResultsImagePicker({
   async function dropImage(event: DragEvent<HTMLElement>) {
     event.preventDefault();
     setDragging(false);
-    if (disabled) return;
+    if (disabled || previewFile) return;
     const { dataTransfer } = event;
     const image =
       Array.from(dataTransfer.files).find(({ type }) => !type || type.startsWith("image/")) ??
@@ -150,7 +227,7 @@ export default function ResultsImagePicker({
       aria-label={label}
       onDragOver={(event) => {
         event.preventDefault();
-        const ready = !disabled;
+        const ready = !disabled && !previewFile;
         event.dataTransfer.dropEffect = ready ? "copy" : "none";
         if (ready) setDragging(true);
       }}
@@ -164,6 +241,7 @@ export default function ResultsImagePicker({
       }}
       onDrop={(event) => void dropImage(event)}
       onPaste={(event) => {
+        if (previewFile) return;
         const image =
           Array.from(event.clipboardData.files).find(({ type }) => type.startsWith("image/")) ??
           Array.from(event.clipboardData.items)
@@ -173,7 +251,7 @@ export default function ResultsImagePicker({
         event.preventDefault();
         selectImage(image);
       }}
-      className={`min-w-0 rounded-md border ${compact ? "p-2" : "p-3"} outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${dragging ? "border-blue-400 bg-blue-950/40" : "border-white/15 bg-black/20"}`}
+      className={`min-w-0 rounded-md border ${compact ? "p-2 [container-type:inline-size] md:py-1.5 md:pr-1.5" : "p-3"} outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${dragging ? "border-blue-400 bg-blue-950/40" : "border-white/15 bg-black/20"}`}
     >
       {description}
       <div
@@ -183,23 +261,50 @@ export default function ResultsImagePicker({
             : "mt-2 flex flex-wrap items-center gap-3 rounded-md border border-dashed border-white/25 p-2"
         }
       >
-        <p
-          title={file?.name}
-          className={
-            compact
-              ? "min-w-0 grow basis-24 truncate text-xs text-gray-300"
-              : "min-w-0 grow basis-40 break-words text-sm"
-          }
-          role="status"
+        <div className={compact ? "flex min-w-0 grow basis-24 items-center gap-1" : "contents"}>
+          <p
+            title={extractionError || preview ? undefined : (feedback?.message ?? file?.name)}
+            className={
+              extractionError
+                ? "sr-only"
+                : compact
+                  ? "-my-px line-clamp-2 min-w-0 grow break-words text-xs leading-[0.875rem] text-gray-300"
+                  : "min-w-0 grow basis-40 break-words text-sm"
+            }
+            role="status"
+          >
+            {preview ? (
+              <button
+                type="button"
+                title={preview.name}
+                disabled={disabled || loadingImage}
+                onClick={() => setPreviewFile(preview)}
+                className="block w-full text-left underline underline-offset-2 hover:text-white focus-visible:text-blue-300 disabled:opacity-60"
+              >
+                View image
+              </button>
+            ) : (
+              imageMessage
+            )}
+          </p>
+          {extractionError && (
+            <div className="flex min-w-0 grow">
+              <RaceStatusTooltip
+                label="Extraction error"
+                message={extractionError}
+                align="left"
+                buttonClassName="w-6 text-amber-200"
+              >
+                <ExtractionWarningIcon />
+              </RaceStatusTooltip>
+            </div>
+          )}
+          {compact && removeAction}
+        </div>
+        <div
+          className={`flex min-w-0 flex-wrap items-center ${compact ? "ml-auto gap-1.5 self-end" : "gap-2"}`}
         >
-          {submitted
-            ? "Image submitted"
-            : (file?.name ??
-              (compact
-                ? "Drop or paste an image"
-                : "Drop an image here or paste with Ctrl+V or ⌘V."))}
-        </p>
-        <div className={`flex min-w-0 flex-wrap items-center ${compact ? "gap-1.5" : "gap-2"}`}>
+          {!compact && removeAction}
           <button
             type="button"
             onClick={() => void pasteImage()}
@@ -232,6 +337,9 @@ export default function ResultsImagePicker({
         <p className="mt-2 text-sm text-amber-200" role="alert">
           {error}
         </p>
+      )}
+      {previewFile && (
+        <QueuedImagePreview file={previewFile} onClose={() => setPreviewFile(undefined)} />
       )}
     </section>
   );

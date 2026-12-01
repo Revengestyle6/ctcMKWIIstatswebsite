@@ -115,7 +115,7 @@ class RaceImageImportTests(unittest.TestCase):
         for key in ("MINUTE", "DAY", "USER_HOUR"):
             self.env.pop(f"RACE_IMAGE_REQUESTS_PER_{key}", None)
         self.assertEqual(self.post().status_code, 200)
-        self.assertEqual(self.reserve.call_args.args[3:], (24, 200, 60))
+        self.assertEqual(self.reserve.call_args.args[3:], (72, 200, 120))
 
     def test_invalid_image_or_exhausted_app_quota_does_not_call_provider(self):
         self.assertEqual(self.post(valid_image=False).status_code, 400)

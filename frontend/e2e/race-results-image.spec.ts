@@ -83,6 +83,8 @@ test("extracts selected, pasted, and dropped images directly into the selected r
 }) => {
   let extractionRequests = 0;
   let availabilityStatus = 503;
+  const rateLimitMessage =
+    "Image import has reached its usage limit. Try again later or enter placements manually.";
   let releaseFirstExtraction: () => void = () => {};
   const firstExtraction = new Promise<void>((resolve) => {
     releaseFirstExtraction = resolve;
@@ -103,8 +105,15 @@ test("extracts selected, pasted, and dropped images directly into the selected r
       const body = request.postDataBuffer()?.toString("utf8") ?? "";
       expect(body).toContain(JSON.stringify(names));
       expect(body).not.toContain(codes[0]);
-      const cropped = ++extractionRequests === 2;
-      if (extractionRequests === 1) await firstExtraction;
+      extractionRequests++;
+      if (extractionRequests === 1) {
+        await firstExtraction;
+        return route.fulfill({
+          status: 429,
+          json: { error: rateLimitMessage, retry_after_seconds: 3 },
+        });
+      }
+      const cropped = extractionRequests === 3;
       return route.fulfill({
         json: {
           rows: names.map((name, index) => ({
@@ -145,6 +154,8 @@ test("extracts selected, pasted, and dropped images directly into the selected r
   const uploader = raceCard.getByRole("region", { name: "Image extraction for Race 2" });
   const hide = raceCard.getByRole("button", { name: "Hide image uploader" });
   const run = uploader.getByRole("button", { name: "Run Extraction" });
+  const viewImage = uploader.getByRole("button", { name: "View image" });
+  const removeImage = uploader.getByRole("button", { name: "Remove image" });
   const playerAt = (position: number) =>
     page.getByRole("combobox", { name: `Player in position ${position}`, exact: true });
   const clear = page.getByRole("button", { name: "Clear all positions" });
@@ -163,11 +174,31 @@ test("extracts selected, pasted, and dropped images directly into the selected r
   availabilityStatus = 200;
   await open.click();
   await expect(run).toBeDisabled();
-  await uploader.getByLabel("Choose results image").setInputFiles({
+  const selectedImage = {
     name: "race.png",
     mimeType: "image/png",
     buffer: Buffer.from(original, "base64"),
-  });
+  };
+  await uploader.getByLabel("Choose results image").setInputFiles(selectedImage);
+  const imageActions = uploader
+    .locator("button, label")
+    .filter({ hasText: /^(Remove image|Paste image|Choose image)$/ });
+  await expect(imageActions).toHaveText(["Remove image", "Paste image", "Choose image"]);
+  await expect(viewImage).toHaveAttribute("title", "race.png");
+  await viewImage.click();
+  const preview = page.getByRole("dialog", { name: "Image preview" });
+  const previewImage = preview.getByRole("img", { name: "Queued race results" });
+  await expect(preview.getByText("race.png", { exact: true })).toBeVisible();
+  await expect(previewImage).toHaveAttribute("src", /^blob:/);
+  await expect
+    .poll(() => previewImage.evaluate((img: HTMLImageElement) => img.naturalWidth))
+    .toBeGreaterThan(0);
+  await preview.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(viewImage).toBeFocused();
+  await removeImage.click();
+  await expect(viewImage).toHaveCount(0);
+  await expect(run).toBeDisabled();
+  await uploader.getByLabel("Choose results image").setInputFiles(selectedImage);
   await expect(run).toBeEnabled();
   expect(extractionRequests).toBe(0);
   await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -176,6 +207,19 @@ test("extracts selected, pasted, and dropped images directly into the selected r
   await expect(running).toBeDisabled();
   await expect(running).toHaveCSS("opacity", "0.4");
   releaseFirstExtraction();
+  const rateLimitAlert = uploader.getByRole("alert");
+  await expect(rateLimitAlert).toContainText(rateLimitMessage);
+  await expect(rateLimitAlert.locator('[aria-hidden="true"]')).toHaveText("!");
+  await expect(uploader.getByRole("button", { name: /^Retry in \d+s$/ })).toBeDisabled();
+  await expect(viewImage).toHaveAttribute("title", "race.png");
+  await viewImage.click();
+  await expect(previewImage).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(preview).toHaveCount(0);
+  const retry = uploader.getByRole("button", { name: "Retry extraction" });
+  await expect(retry).toBeEnabled();
+  expect(extractionRequests).toBe(1);
+  await retry.click();
   await expect(uploader).toHaveCount(0);
   await expect(page.getByText("Added 8 placements from the image.")).toBeVisible();
   await expect(playerAt(1)).toHaveValue(`A::${codes[0]}`);
@@ -190,8 +234,9 @@ test("extracts selected, pasted, and dropped images directly into the selected r
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await copyResultsImage(page, cropped);
   await uploader.getByRole("button", { name: "Paste image" }).click();
+  await expect(viewImage).toHaveAttribute("title", "Pasted image");
   await expect(run).toBeEnabled();
-  expect(extractionRequests).toBe(1);
+  expect(extractionRequests).toBe(2);
   await run.click();
   await expect(uploader).toHaveCount(0);
   await expect(playerAt(1)).toHaveValue(`A::${codes[0]}`);
@@ -210,7 +255,7 @@ test("extracts selected, pasted, and dropped images directly into the selected r
   }, original);
   await dropTarget.dispatchEvent("drop", { dataTransfer: browserImage });
   await browserImage.dispose();
-  await expect(uploader.getByText("Dropped image", { exact: true })).toBeVisible();
+  await expect(viewImage).toHaveAttribute("title", "Dropped image");
   await expect(run).toBeEnabled();
   const imageDrop = await page.evaluateHandle((data) => {
     const transfer = new DataTransfer();
@@ -234,11 +279,11 @@ test("extracts selected, pasted, and dropped images directly into the selected r
   );
   await dropTarget.dispatchEvent("drop", { dataTransfer: imageDrop });
   await imageDrop.dispose();
-  await expect(uploader.getByText("dropped.png")).toBeVisible();
+  await expect(viewImage).toHaveAttribute("title", "dropped.png");
   await run.click();
   await expect(uploader).toHaveCount(0);
   await expect(playerAt(2)).toHaveValue(`A::${codes[1]}`);
-  expect(extractionRequests).toBe(3);
+  expect(extractionRequests).toBe(4);
 
   await page.getByLabel("Race selection").selectOption("0");
   await expect(page.getByText("0 / 10 placed")).toBeVisible();
@@ -257,6 +302,13 @@ test("bulk extraction starts together and retries failures only after the first 
   context,
 }) => {
   let requests = 0;
+  const failureMessage =
+    "Image recognition is temporarily unavailable. You can enter placements manually.";
+  const tracks = [
+    { track_id: 1, name: "First", league: "gsc", aliases: [] },
+    { track_id: 2, name: "Wii Koopa Cape", league: "gsc", aliases: [] },
+    { track_id: 3, name: "Custom Track", league: "ctc", aliases: [] },
+  ];
   const attemptsByRoomSize = new Map<number, number[]>();
   let releaseLastImage: () => void = () => {};
   const lastImage = new Promise<void>((resolve) => {
@@ -264,9 +316,18 @@ test("bulk extraction starts together and retries failures only after the first 
   });
   await page.route("**/api/**", async (route) => {
     const request = route.request();
-    const path = new URL(request.url()).pathname;
+    const { pathname: path, searchParams } = new URL(request.url());
     if (path === "/api/auth/session") {
       return route.fulfill({ json: { authenticated: true, admin: { role: "admin" } } });
+    }
+    if (path === "/api/track-search") {
+      const query = searchParams.get("query");
+      if (query === "Koopa Alias") {
+        return route.fulfill({
+          json: [{ track_id: 4, name: "Koopa Cape", league: "gsc", aliases: [query] }],
+        });
+      }
+      return route.fulfill({ json: query ? [] : tracks });
     }
     if (path === "/api/admin/race-results-image") {
       if (request.method() === "GET") return route.fulfill({ json: { enabled: true } });
@@ -283,7 +344,7 @@ test("bulk extraction starts together and retries failures only after the first 
         });
       }
       if (roomSize === 11 && attempts.length <= 2) {
-        return route.fulfill({ status: 502, json: { error: "Could not read the image." } });
+        return route.fulfill({ status: 504, json: { error: failureMessage } });
       }
       if (roomSize === 12) await lastImage;
       return route.fulfill({
@@ -336,17 +397,95 @@ test("bulk extraction starts together and retries failures only after the first 
   const viewport = page.viewportSize();
   if (!viewport) throw new Error("The browser test requires a viewport.");
   if (viewport.width >= 768) await page.setViewportSize({ width: 1280, height: 720 });
-  await page.getByRole("button", { name: "Bulk Extraction", exact: true }).click();
+  const openBulk = page.getByRole("button", { name: "Bulk Extraction", exact: true });
+  await openBulk.click();
   const bulk = page.getByRole("dialog", { name: "Bulk Extraction" });
   const slot = (race: number) =>
-    bulk.getByRole("region", { name: new RegExp(`^Image for Race ${race}(?::|$)`) });
+    bulk.getByRole("region", { name: `Image for Race ${race}`, exact: true });
+  const viewImage = (race: number) => slot(race).getByRole("button", { name: "View image" });
+  const extractionError = (race: number) =>
+    slot(race).getByRole("button", { name: "Extraction error" });
+  const feedback = (race: number) => slot(race).getByRole("status");
+  const feedbackLayout = (race: number) =>
+    feedback(race).evaluate((message) => {
+      const lineHeight = Number.parseFloat(getComputedStyle(message).lineHeight);
+      return {
+        lines: message.clientHeight / lineHeight,
+        clipped: message.scrollHeight > message.clientHeight,
+      };
+    });
+  const track = (race: number) => slot(race).getByLabel(`Race ${race} track`, { exact: true });
+  const trackStatus = (race: number) => slot(race).getByRole("button", { name: "Track status" });
   const run = bulk.getByRole("button", { name: "Run Extraction", exact: true });
   await expect(bulk.getByRole("region", { name: /Image for Race/ })).toHaveCount(12);
-  await expect(slot(1).getByRole("heading")).toHaveText("Race 1: First");
-  await expect(slot(2).getByRole("heading")).toHaveText("Race 2");
+  await expect(track(1)).toHaveValue("First");
+  await expect(track(1)).toHaveAccessibleDescription("Confirmed as a GSC track");
+  await expect(trackStatus(1)).toHaveText("✓");
+  await expect(slot(1).getByRole("tooltip")).toBeHidden();
+  if (viewport.width >= 768) {
+    await trackStatus(1).hover();
+    await expect(slot(1).getByRole("tooltip")).toHaveText("Confirmed as a GSC track");
+    await bulk.getByRole("heading", { name: "Bulk Extraction" }).hover();
+    await expect(slot(1).getByRole("tooltip")).toBeHidden();
+  }
+  await expect(slot(1).getByRole("status")).toHaveText("Drop image here");
+  expect(await feedbackLayout(1)).toEqual({ lines: 1, clipped: false });
+  await expect(track(2)).toHaveValue("");
+  await expect(track(2)).toHaveAccessibleDescription("No matching database track");
+  await expect(trackStatus(2)).toHaveText("×");
+  await trackStatus(2).focus();
+  await expect(slot(2).getByRole("tooltip")).toHaveText("No matching database track");
+  const trackWidth = await track(1).evaluate((input) => getComputedStyle(input).width);
+  await expect(track(2)).toHaveCSS("width", trackWidth);
+  expect(
+    await track(1).evaluate((input: HTMLInputElement) => {
+      if (!input.list?.closest("dialog")) return [];
+      return Array.from(input.list.options, (option) => option.value);
+    })
+  ).toEqual(["First", "Wii Koopa Cape"]);
+  await track(2).fill("Custom Track");
+  await expect(track(2)).toHaveAccessibleDescription("Registered for CTC; not allowed in GSC");
+  const aliasLookup = page.waitForRequest((request) => {
+    const { pathname, searchParams } = new URL(request.url());
+    return pathname === "/api/track-search" && searchParams.get("query") === "Koopa Alias";
+  });
+  await track(2).fill("Koopa Alias");
+  expect(new URL((await aliasLookup).url()).searchParams.get("include_other_leagues")).toBe("true");
+  await expect(track(2)).toHaveAccessibleDescription("Confirmed as a GSC track");
+  await expect(track(2)).toHaveCSS("width", trackWidth);
+  await track(1).fill("Wii Koopa Cape");
   await expect(run).toBeDisabled();
+  await bulk.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(page.getByLabel("Race 1 track", { exact: true })).toHaveValue("Wii Koopa Cape");
+  await raceSelect.selectOption("1");
+  await expect(page.getByLabel("Race 2 track", { exact: true })).toHaveValue("Koopa Alias");
+  await raceSelect.selectOption("0");
+  await openBulk.click();
+  await expect(track(2)).toHaveValue("Koopa Alias");
   const raceList = bulk.getByRole("region", { name: "Race images", exact: true });
   const image = await drawResults(page, false);
+  async function expectTrackAlignment(race: number, symbol: string) {
+    const [card, field, choose, status, icon] = await Promise.all([
+      slot(race).boundingBox(),
+      track(race).boundingBox(),
+      slot(race).getByText("Choose image", { exact: true }).boundingBox(),
+      trackStatus(race).boundingBox(),
+      trackStatus(race).getByText(symbol, { exact: true }).boundingBox(),
+    ]);
+    if (!card || !field || !choose || !status || !icon)
+      throw new Error("The race controls are unavailable.");
+    expect(status.x + status.width).toBeCloseTo(choose.x + choose.width, 1);
+    expect(icon.x + icon.width / 2).toBeCloseTo(status.x + status.width / 2, 1);
+    expect(icon.y + icon.height / 2).toBeCloseTo(status.y + status.height / 2, 1);
+    expect(card.x + card.width - (choose.x + choose.width)).toBeCloseTo(
+      card.y + card.height - (choose.y + choose.height),
+      1
+    );
+    expect(status.x - (field.x + field.width)).toBeCloseTo(2, 0);
+    expect(status.y + status.height / 2).toBeCloseTo(field.y + field.height / 2, 1);
+  }
+  await expectTrackAlignment(1, "✓");
+  await expectTrackAlignment(5, "×");
   if (viewport.width >= 768) {
     expect(
       await raceList.evaluate((list) => list.scrollHeight - list.clientHeight)
@@ -354,6 +493,7 @@ test("bulk extraction starts together and retries failures only after the first 
     const first = await slot(1).boundingBox();
     const second = await slot(2).boundingBox();
     if (!first || !second) throw new Error("The race cards are unavailable.");
+    expect(first.width).toBeLessThan(320);
     expect(second.x).toBeGreaterThan(first.x);
     expect(second.y).toBeCloseTo(first.y, 1);
     for (let race = 1; race <= 12; race++) {
@@ -366,6 +506,9 @@ test("bulk extraction starts together and retries failures only after the first 
         });
     }
     await expect(bulk.getByText("12 images queued")).toBeVisible();
+    await expect(viewImage(1)).toHaveAttribute("title", "race-1-long-results-screenshot.png");
+    expect((await feedbackLayout(1)).clipped).toBe(false);
+    await expectTrackAlignment(1, "✓");
     expect(
       await raceList.evaluate((list) => list.scrollHeight - list.clientHeight)
     ).toBeLessThanOrEqual(1);
@@ -377,6 +520,20 @@ test("bulk extraction starts together and retries failures only after the first 
   const initialButton = await run.boundingBox();
   if (!initialButton) throw new Error("The extraction button is unavailable.");
   expect(await raceList.evaluate((list) => list.scrollHeight > list.clientHeight)).toBe(true);
+  await trackStatus(5).evaluate((icon) => {
+    const list = icon.closest("[data-race-images]");
+    if (!list) throw new Error("The race list is unavailable.");
+    list.scrollTop += icon.getBoundingClientRect().top - list.getBoundingClientRect().top - 4;
+  });
+  await trackStatus(5).focus();
+  const edgeTooltip = slot(5).getByRole("tooltip");
+  await expect(edgeTooltip).toHaveText("No matching database track");
+  const tooltipBox = await edgeTooltip.boundingBox();
+  const listBox = await raceList.boundingBox();
+  if (!tooltipBox || !listBox) throw new Error("The tooltip or race list is unavailable.");
+  expect(tooltipBox.y).toBeGreaterThanOrEqual(listBox.y);
+  expect(tooltipBox.y + tooltipBox.height).toBeLessThanOrEqual(listBox.y + listBox.height);
+  await trackStatus(5).blur();
   await raceList.evaluate((list) => {
     list.scrollTop = list.scrollHeight;
   });
@@ -386,18 +543,46 @@ test("bulk extraction starts together and retries failures only after the first 
   if (!listBounds) throw new Error("The race list is unavailable.");
   expect(listBounds.y + listBounds.height).toBeLessThanOrEqual(initialButton.y);
 
-  for (const race of [1, 4]) {
-    await slot(race)
-      .getByLabel("Choose results image")
-      .setInputFiles({
-        name: `race-${race}.png`,
-        mimeType: "image/png",
-        buffer: Buffer.from(image, "base64"),
-      });
-  }
+  const browserImage = await page.evaluateHandle((data) => {
+    const transfer = new DataTransfer();
+    transfer.setData("text/html", `<img src="data:image/png;base64,${data}">`);
+    return transfer;
+  }, image);
+  await slot(1).dispatchEvent("drop", { dataTransfer: browserImage });
+  await browserImage.dispose();
+  await expect(viewImage(1)).toHaveAttribute("title", "Dropped image");
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await copyResultsImage(page, image);
   await slot(3).getByRole("button", { name: "Paste image" }).click();
+  await slot(4)
+    .getByLabel("Choose results image")
+    .setInputFiles({
+      name: "race-4.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(image, "base64"),
+    });
+  await expect(bulk.getByText("3 images queued")).toBeVisible();
+  for (const [race, filename] of [
+    [1, "Dropped image"],
+    [3, "Pasted image"],
+    [4, "race-4.png"],
+  ] as const) {
+    await expect(viewImage(race)).toHaveAttribute("title", filename);
+    expect((await feedbackLayout(race)).clipped).toBe(false);
+    await viewImage(race).click();
+    const preview = page.getByRole("dialog", { name: "Image preview" });
+    await expect(preview.getByText(filename, { exact: true })).toBeVisible();
+    const previewImage = preview.getByRole("img", { name: "Queued race results" });
+    await expect(previewImage).toHaveAttribute("src", /^blob:/);
+    await expect
+      .poll(() => previewImage.evaluate((img: HTMLImageElement) => img.naturalWidth))
+      .toBeGreaterThan(0);
+    if (race === 1) await page.keyboard.press("Escape");
+    else await preview.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(preview).toHaveCount(0);
+    await expect(bulk).toBeVisible();
+    await expect(viewImage(race)).toBeFocused();
+  }
   await expect(bulk.getByText("3 images queued")).toBeVisible();
   const progress = bulk.getByRole("list", { name: "Extraction progress" });
   await expect(progress.getByRole("listitem")).toHaveCount(3);
@@ -417,7 +602,11 @@ test("bulk extraction starts together and retries failures only after the first 
   await run.click();
   try {
     await expect.poll(() => requests).toBe(3);
-    await expect(slot(1).getByText("Rate limited · Retry queued")).toBeVisible();
+    await expect(track(1)).toBeDisabled();
+    await expect(extractionError(1)).toHaveText("!");
+    await extractionError(1).focus();
+    await expect(slot(1).getByRole("tooltip")).toHaveText("Rate limited · Retry queued");
+    await extractionError(1).blur();
     await expect(
       progress.getByLabel("Race 1: Waiting for the rate limit", { exact: true })
     ).toBeVisible();
@@ -428,13 +617,18 @@ test("bulk extraction starts together and retries failures only after the first 
   } finally {
     releaseLastImage();
   }
-  await expect(slot(1).getByText("Added 1 placement.")).toBeVisible();
-  await expect(slot(3).getByText("Could not read the image.")).toBeVisible({ timeout: 10_000 });
+  await expect(feedback(1)).toHaveText("Added 1 placement.");
+  await expect(extractionError(3)).toHaveAccessibleDescription(failureMessage, { timeout: 10_000 });
+  await expect(feedback(3)).toHaveClass("sr-only");
+  await expect(slot(3).getByRole("tooltip")).toBeHidden();
+  if (viewport.width >= 768) await extractionError(3).hover();
+  else await extractionError(3).focus();
+  await expect(slot(3).getByRole("tooltip")).toHaveText(failureMessage);
   await expect(slot(4).getByText("Added 1 placement.")).toBeVisible();
   await expect(progress.getByLabel("Race 1: Complete", { exact: true })).toBeVisible();
   await expect(progress.getByLabel("Race 3: Failed", { exact: true })).toBeVisible();
   await expect(progress.getByLabel("Race 4: Complete", { exact: true })).toBeVisible();
-  await expect(slot(2).getByRole("status")).toHaveCount(1);
+  await expect(slot(2).getByRole("status")).toHaveText("Drop image here");
   await expect(bulk.getByText("1 image queued")).toBeVisible();
   expect(requests).toBe(5);
   for (const size of [10, 11]) {
@@ -453,6 +647,7 @@ test("bulk extraction starts together and retries failures only after the first 
   expect(requests).toBe(6);
   const playerAt = (position: number) =>
     page.getByRole("combobox", { name: `Player in position ${position}`, exact: true });
+  await expect(page.getByLabel("Race 1 track", { exact: true })).toHaveValue("Wii Koopa Cape");
   await expect(playerAt(1)).toHaveValue(`A::${codes[0]}`);
   await page.getByLabel("Race selection").selectOption("1");
   await expect(playerAt(1)).toHaveValue("");

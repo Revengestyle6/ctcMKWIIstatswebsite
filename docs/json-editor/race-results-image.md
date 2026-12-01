@@ -8,8 +8,8 @@ The pilot is available to signed-in administrators where it has been enabled in 
 
 1. Fill **Teams And Players**. You can use **Paste roster** to load a Wiimmfi or Table Bot roster.
 2. In **Race Entry**, set the room size. The uploader opens automatically for the selected race when its finishing positions are empty. For a race with placements, choose **Extract from Image** below **Clear all positions**.
-3. Paste, select, or drop an image anywhere in the inline uploader. If the source site blocks a dragged image link, copy and paste the image or choose the downloaded file. Use **Paste image**, **Ctrl+V**, or **⌘V** for screenshots copied to the clipboard.
-4. Choose **Run Extraction**. The green button dims while extraction runs. The uploader closes after a successful request and Race Entry shows how many placements were added. Correct any mistakes or fill gaps using the normal position selectors.
+3. Paste, select, or drop an image anywhere in the inline uploader. If the source site blocks a dragged image link, copy and paste the image or choose the downloaded file. Use **Paste image**, **Ctrl+V**, or **⌘V** for screenshots copied to the clipboard. Choose **View image** for a local preview or hover for the filename. Use **Remove image** to clear the selection.
+4. Choose **Run Extraction**. The green button dims while extraction runs. The uploader closes after a successful request and Race Entry shows how many placements were added. If extraction fails, the circled exclamation mark accompanies the full error and the image stays available for preview or **Retry extraction**. The retry button counts down when the server supplies a wait time. Correct any mistakes or fill gaps using the normal position selectors.
 5. Enter the track, disconnect awards, and missing-player awards in Race Entry.
 
 PNG, JPEG, and WebP are practical choices. Use a clear capture that shows the positions and names. If glare or perspective distortion obscures the text, try taking the photo directly facing the screen.
@@ -28,9 +28,11 @@ The orange highlight carries no placement information. The importer reads the pr
 
 ### Extract several races
 
-Choose **Bulk Extraction** beside **Extract from Image** to open one image slot per race. The slots appear in two columns on wide screens and stack on smaller screens. Paste, drop, or choose a file in any slot. **Run Extraction** sends the filled slots together and adds successful placements as each race finishes. Leave unused slots blank. The footer shows one numbered progress segment for each queued race and fills it when that race completes. When the run succeeds and the queue is empty, choose **Return to Editor**.
+Choose **Bulk Extraction** beside **Extract from Image** to open one image slot per race. The slots appear in two columns on wide screens and stack on smaller screens. You can enter or edit each track name with the same suggestions and database checks as Race Entry. Hover over or focus the icon beside a track name to read the full database message. Track edits update the match draft as you type, including for races without an image.
 
-After every initial request finishes, bulk extraction retries failed requests once. Each retry starts at least five seconds after its failure, or later if the app’s rate limit requires it. Failed images remain queued for another attempt. Closing during extraction stops the queue and keeps placements that were already added.
+Paste, drop, or choose a file in any slot. Click **View image** to preview the queued image in your browser, or hover over the button to see its filename. **Run Extraction** sends the filled slots together and adds successful placements as each race finishes. After a run starts, each slot shows its extraction status in up to two lines. Hover over it to read a longer message. Leave unused image slots blank. The footer shows one numbered progress segment for each queued race and fills it when that race completes. When the run succeeds and the queue is empty, choose **Return to Editor**.
+
+After every initial request finishes, bulk extraction retries failed requests once. Each retry starts at least five seconds after its failure, or later if the app’s rate limit requires it. A circled exclamation mark indicates a rate limit or extraction failure. Hover over or focus it to read the full message. Failed images remain queued for another attempt. Closing during extraction stops the queue and keeps placements that were already added.
 
 ### Roster matching and existing entries
 
@@ -60,7 +62,7 @@ sequenceDiagram
     Browser->>Editor: Close uploader and show placement count
 ```
 
-The browser resizes large images and encodes one JPEG. Flask strips metadata and sends the image, room size, and temporary roster IDs paired with nonempty Mii names. Friend codes and other match fields stay in the editor. The uploader releases the selected file when extraction starts and drops the request on close. Successful imports retain placement fields only. The app does not archive input images or model responses.
+The browser resizes large images and encodes one JPEG. Flask strips metadata and sends the image, room size, and temporary roster IDs paired with nonempty Mii names. Friend codes and other match fields stay in the editor. The uploader releases the selected file after a successful extraction and drops the request on close. Successful imports retain placement fields only. The app does not archive input images or model responses.
 
 ## Configure and verify the pilot
 
@@ -79,9 +81,9 @@ gcloud run services update ctc-stats-api-staging \
 | --- | --- |
 | `RACE_IMAGE_IMPORT_ENABLED` | `false` |
 | `GEMINI_API_KEY` | Unset |
-| `RACE_IMAGE_REQUESTS_PER_MINUTE` | 24 attempts shared by the environment |
+| `RACE_IMAGE_REQUESTS_PER_MINUTE` | 72 attempts shared by the environment |
 | `RACE_IMAGE_REQUESTS_PER_DAY` | 200 attempts shared by the environment, reset at midnight Pacific |
-| `RACE_IMAGE_REQUESTS_PER_USER_HOUR` | 60 attempts per administrator |
+| `RACE_IMAGE_REQUESTS_PER_USER_HOUR` | 120 attempts per administrator |
 
 These application caps assume paid-tier usage. Set the shared limits using the project's active quota and your usage budget. If local and staging share one Gemini project, account for both environments when setting their budgets. The PostgreSQL counters are reserved atomically across Cloud Run instances, before calling Google. A failed upstream attempt consumes a reservation, and requests are issued once per explicit read. To suspend the pilot, set `RACE_IMAGE_IMPORT_ENABLED=false` on the service.
 
