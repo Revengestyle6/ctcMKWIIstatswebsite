@@ -77,9 +77,9 @@ def import_race_results():
                 session,
                 app_environment(),
                 g.admin_actor.admin_user_id,
-                max(1, int(os.getenv("RACE_IMAGE_REQUESTS_PER_MINUTE", "24"))),
+                max(1, int(os.getenv("RACE_IMAGE_REQUESTS_PER_MINUTE", "72"))),
                 max(1, int(os.getenv("RACE_IMAGE_REQUESTS_PER_DAY", "200"))),
-                max(1, int(os.getenv("RACE_IMAGE_REQUESTS_PER_USER_HOUR", "60"))),
+                max(1, int(os.getenv("RACE_IMAGE_REQUESTS_PER_USER_HOUR", "120"))),
             )
     except ImportLimitReached as error:
         log_event("race_image_quota_rejected", "app_quota")
