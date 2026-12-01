@@ -93,6 +93,26 @@ export type MatchDetail = {
   differential: number[];
 };
 
+type ScorecardPlayer = Pick<
+  MatchPlayer,
+  "aggregate_scores" | "name" | "friend_code" | "total" | "penalties" | "scores" | "positions"
+> & { player_id?: number };
+type ScorecardTeam = Pick<
+  MatchTeam,
+  | "aggregate_awards"
+  | "tag"
+  | "name"
+  | "hex_color"
+  | "team_penalties"
+  | "final_score"
+  | "missing_player"
+> & { team_id?: number; players: ScorecardPlayer[] };
+
+export type ScorecardMatch = Pick<
+  MatchDetail,
+  "score_source" | "entry_mode" | "races_played" | "tracks" | "differential"
+> & { teams: ScorecardTeam[] };
+
 export type TableMode = "traditional" | "vertical";
 export type ChartMode = "cumulative" | "perRace";
 export type TeamColors = Record<number, string>;
@@ -165,8 +185,13 @@ function teamShade(hexColor: string, fallback: string): string {
   return hexColor || fallback;
 }
 
-export function teamColor(team: MatchTeam, teamColors: TeamColors, fallback: string): string {
-  return teamColors[team.team_id] || teamShade(team.hex_color, fallback);
+export function teamColor(
+  team: Pick<ScorecardTeam, "team_id" | "hex_color">,
+  teamColors: TeamColors,
+  fallback: string
+): string {
+  const override = team.team_id === undefined ? undefined : teamColors[team.team_id];
+  return override || teamShade(team.hex_color, fallback);
 }
 
 export function normalizeHexColor(value: string): string | null {
@@ -182,7 +207,7 @@ export function normalizeHexColor(value: string): string | null {
   return null;
 }
 
-function scoreColumnValue(player: MatchPlayer, column: ScoreColumn): number | null {
+function scoreColumnValue(player: ScorecardPlayer, column: ScoreColumn): number | null {
   return scoreArrayColumnValue(player.scores, column);
 }
 
@@ -194,7 +219,7 @@ function scoreArrayColumnValue(values: Array<number | null>, column: ScoreColumn
   return scores.reduce((sum, score) => sum + score, 0);
 }
 
-function columnHasDisconnectedResult(player: MatchPlayer, column: ScoreColumn): boolean {
+function columnHasDisconnectedResult(player: ScorecardPlayer, column: ScoreColumn): boolean {
   return column.indexes.some(
     (index) =>
       player.scores[index] !== null &&
@@ -223,11 +248,11 @@ function raceResultValue(
   return scoreValue(score ?? null);
 }
 
-function hasMissingPlayerResults(team: MatchTeam): boolean {
+function hasMissingPlayerResults(team: ScorecardTeam): boolean {
   return team.missing_player.scores.some((score) => score !== null && score !== undefined);
 }
 
-function missingReasonTitle(team: MatchTeam, indexes: number[]): string {
+function missingReasonTitle(team: ScorecardTeam, indexes: number[]): string {
   const labels: Record<string, string> = {
     short_roster: "Started short",
     unreplaced_disconnect: "Disconnect/substitution not replaced",
@@ -238,7 +263,11 @@ function missingReasonTitle(team: MatchTeam, indexes: number[]): string {
     .join(", ");
 }
 
-function groupedScoreClass(match: MatchDetail, column: ScoreColumn, value: number | null): string {
+function groupedScoreClass(
+  match: ScorecardMatch,
+  column: ScoreColumn,
+  value: number | null
+): string {
   if (value === null || value === undefined) return "text-gray-500";
   const distinctScores = Array.from(
     new Set(
@@ -257,7 +286,7 @@ function racePositionClass(position: number | null | undefined): string {
   return medalTextClass(position);
 }
 
-function buildScoreColumns(match: MatchDetail, groupByGp: boolean): ScoreColumn[] {
+function buildScoreColumns(match: ScorecardMatch, groupByGp: boolean): ScoreColumn[] {
   if (!groupByGp) {
     return match.tracks.map((track, index) => ({
       key: `race-${track.race_number}`,
@@ -291,10 +320,10 @@ function diffChartScale(
     ...adjustedValues.map((value) => Math.abs(value))
   );
   const maxAbs = Math.max(6, observedMax * 1.12);
-  const guides: number[] = [];
-  for (let value = 10; value <= Math.floor(maxAbs / 10) * 10; value += 10) {
-    guides.push(value);
-  }
+  const step = Math.max(10, Math.ceil(maxAbs / 500) * 10);
+  const guides = Number.isFinite(maxAbs)
+    ? Array.from({ length: Math.floor(maxAbs / step) }, (_, index) => (index + 1) * step)
+    : [];
   return { maxAbs, guides };
 }
 
@@ -310,7 +339,7 @@ function DifferentialLineChart({
   finalDifferential,
 }: {
   values: number[];
-  teams: MatchTeam[];
+  teams: ScorecardTeam[];
   chartMode: ChartMode;
   finalDifferential: number;
 }): React.JSX.Element {
@@ -477,11 +506,41 @@ export function TrackList({ tracks }: { tracks: Track[] }): React.JSX.Element {
   );
 }
 
+function ScorecardLink({
+  section,
+  id,
+  name,
+  className,
+  linkClassName,
+  title,
+}: {
+  section: "players" | "teams";
+  id?: number;
+  name: string;
+  className?: string;
+  linkClassName?: string;
+  title?: string;
+}): React.JSX.Element {
+  return id === undefined ? (
+    <span className={className} title={title}>
+      {name}
+    </span>
+  ) : (
+    <Link
+      to={`/${section}/${id}`}
+      className={[className, linkClassName].filter(Boolean).join(" ")}
+      title={title}
+    >
+      {name}
+    </Link>
+  );
+}
+
 function VerticalPlayerHeader({
   player,
   rank,
 }: {
-  player: MatchPlayer;
+  player: ScorecardPlayer;
   rank: number;
 }): React.JSX.Element {
   return (
@@ -489,13 +548,13 @@ function VerticalPlayerHeader({
       <span className="mt-0.5 block text-[10px] font-semibold text-blue-300">
         {medalLabel(rank - 1)}
       </span>
-      <Link
-        to={`/players/${player.player_id}`}
+      <ScorecardLink
+        section="players"
+        id={player.player_id}
+        name={player.name}
         className="flex h-10 w-full items-center justify-center break-words text-center text-[11px] font-semibold leading-tight text-gray-100"
         title={player.name}
-      >
-        {player.name}
-      </Link>
+      />
     </th>
   );
 }
@@ -506,7 +565,7 @@ export function TraditionalTable({
   teamColors,
   chartMode,
 }: {
-  match: MatchDetail;
+  match: ScorecardMatch;
   groupByGp: boolean;
   teamColors: TeamColors;
   chartMode: ChartMode;
@@ -559,7 +618,7 @@ export function TraditionalTable({
             {match.teams.map((team, teamIndex) => {
               const color = teamColor(team, teamColors, teamIndex === 0 ? "#1d4ed8" : "#be185d");
               return (
-                <React.Fragment key={team.team_id}>
+                <React.Fragment key={team.team_id ?? team.tag}>
                   <tr style={{ backgroundColor: `${color}80` }}>
                     <td
                       className="sticky left-0 z-10 px-3 py-3 text-[1.6rem] font-bold leading-none text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]"
@@ -567,14 +626,20 @@ export function TraditionalTable({
                         background: `linear-gradient(rgba(0,0,0,.28), rgba(0,0,0,.28)), ${color}`,
                       }}
                     >
-                      <Link to={`/teams/${team.team_id}`} className="hover:text-blue-100">
-                        {team.tag}
-                      </Link>
+                      <ScorecardLink
+                        section="teams"
+                        id={team.team_id}
+                        name={team.tag}
+                        linkClassName="hover:text-blue-100"
+                      />
                     </td>
                     <td colSpan={columns.length} className="px-3 py-3 text-white">
-                      <Link to={`/teams/${team.team_id}`} className="hover:text-blue-100">
-                        {team.name}
-                      </Link>
+                      <ScorecardLink
+                        section="teams"
+                        id={team.team_id}
+                        name={team.name}
+                        linkClassName="hover:text-blue-100"
+                      />
                       {team.team_penalties ? (
                         <span className="ml-3 text-sm text-rose-100">
                           Penalty -{team.team_penalties}
@@ -594,16 +659,19 @@ export function TraditionalTable({
                     const playerDiff = counterpartDiff(teamIndex, playerIndex);
                     return (
                       <tr
-                        key={player.player_id}
+                        key={player.player_id ?? player.friend_code}
                         className={playerIndex % 2 === 0 ? "bg-white/5" : "bg-white/[.025]"}
                       >
                         <th className="sticky left-0 z-10 bg-zinc-950 px-3 py-2 text-left font-semibold text-white">
                           <span className="mr-2 text-xs text-blue-300">
                             {medalLabel(playerIndex)}
                           </span>
-                          <Link to={`/players/${player.player_id}`} className="hover:text-blue-200">
-                            {player.name}
-                          </Link>
+                          <ScorecardLink
+                            section="players"
+                            id={player.player_id}
+                            name={player.name}
+                            linkClassName="hover:text-blue-200"
+                          />
                         </th>
                         {columns.map((column) => {
                           const value = scoreColumnValue(player, column);
@@ -616,7 +684,7 @@ export function TraditionalTable({
                               );
                           return (
                             <td
-                              key={`${player.player_id}-${column.key}`}
+                              key={column.key}
                               title={
                                 groupByGp && hasDisconnectedResult
                                   ? "Includes disconnection points without a placement"
@@ -662,7 +730,7 @@ export function TraditionalTable({
                         const value = scoreArrayColumnValue(team.missing_player.scores, column);
                         return (
                           <td
-                            key={`missing-${team.team_id}-${column.key}`}
+                            key={column.key}
                             title={missingReasonTitle(team, column.indexes)}
                             className={`${raceColumnClass} border-l border-white/10 px-2 py-2 text-center text-[1.05rem] font-semibold text-amber-300`}
                           >
@@ -699,8 +767,8 @@ function VerticalDifferentialChart({
   chartMode,
 }: {
   values: number[];
-  leftTeam: MatchTeam;
-  rightTeam: MatchTeam;
+  leftTeam: ScorecardTeam;
+  rightTeam: ScorecardTeam;
   chartMode: ChartMode;
 }): React.JSX.Element {
   const width = 224;
@@ -836,7 +904,7 @@ export function VerticalScorecard({
   teamColors,
   chartMode,
 }: {
-  match: MatchDetail;
+  match: ScorecardMatch;
   teamColors: TeamColors;
   chartMode: ChartMode;
 }): React.JSX.Element {
@@ -881,9 +949,12 @@ export function VerticalScorecard({
               className="px-3 py-3 text-center text-[1.6rem] font-bold leading-none"
               style={{ backgroundColor: `${leftColor}aa` }}
             >
-              <Link to={`/teams/${leftTeam.team_id}`} className="hover:text-blue-100">
-                {leftTeam.tag}
-              </Link>
+              <ScorecardLink
+                section="teams"
+                id={leftTeam.team_id}
+                name={leftTeam.tag}
+                linkClassName="hover:text-blue-100"
+              />
             </th>
             <th className="px-3 py-3 text-center">Diff</th>
             <th
@@ -891,15 +962,22 @@ export function VerticalScorecard({
               className="px-3 py-3 text-center text-[1.6rem] font-bold leading-none"
               style={{ backgroundColor: `${rightColor}aa` }}
             >
-              <Link to={`/teams/${rightTeam.team_id}`} className="hover:text-blue-100">
-                {rightTeam.tag}
-              </Link>
+              <ScorecardLink
+                section="teams"
+                id={rightTeam.team_id}
+                name={rightTeam.tag}
+                linkClassName="hover:text-blue-100"
+              />
             </th>
           </tr>
           <tr className="bg-zinc-950 text-xs text-gray-200">
             <th className="px-3 py-2"></th>
             {leftPlayers.map((player, playerIndex) => (
-              <VerticalPlayerHeader key={player.player_id} player={player} rank={playerIndex + 1} />
+              <VerticalPlayerHeader
+                key={player.player_id ?? player.friend_code}
+                player={player}
+                rank={playerIndex + 1}
+              />
             ))}
             {leftHasMissing && (
               <th className="w-[4.5rem] min-w-[4.5rem] max-w-[4.5rem] border-l border-amber-300/20 px-1 py-2 text-center text-[11px] font-semibold leading-tight text-amber-200">
@@ -913,7 +991,11 @@ export function VerticalScorecard({
               </th>
             )}
             {rightPlayers.map((player, playerIndex) => (
-              <VerticalPlayerHeader key={player.player_id} player={player} rank={playerIndex + 1} />
+              <VerticalPlayerHeader
+                key={player.player_id ?? player.friend_code}
+                player={player}
+                rank={playerIndex + 1}
+              />
             ))}
           </tr>
         </thead>
@@ -926,7 +1008,7 @@ export function VerticalScorecard({
               </th>
               {leftPlayers.map((player, playerIndex) => (
                 <td
-                  key={`${player.player_id}-${track.race_number}`}
+                  key={player.player_id ?? player.friend_code}
                   className={`w-[4.5rem] min-w-[4.5rem] max-w-[4.5rem] border-l border-white/10 px-2 py-2 text-center text-[1.05rem] font-semibold ${raceResultClass(player.scores[raceIndex], player.positions[raceIndex])} ${playerIndex % 2 === 0 ? "bg-white/5" : "bg-white/[.025]"}`}
                 >
                   {raceResultValue(player.scores[raceIndex], player.positions[raceIndex])}
@@ -963,7 +1045,7 @@ export function VerticalScorecard({
               )}
               {rightPlayers.map((player, playerIndex) => (
                 <td
-                  key={`${player.player_id}-${track.race_number}`}
+                  key={player.player_id ?? player.friend_code}
                   className={`w-[4.5rem] min-w-[4.5rem] max-w-[4.5rem] border-l border-white/10 px-2 py-2 text-center text-[1.05rem] font-semibold ${raceResultClass(player.scores[raceIndex], player.positions[raceIndex])} ${playerIndex % 2 === 0 ? "bg-white/5" : "bg-white/[.025]"}`}
                 >
                   {raceResultValue(player.scores[raceIndex], player.positions[raceIndex])}
@@ -974,7 +1056,10 @@ export function VerticalScorecard({
           <tr className="bg-black/90 text-white">
             <th className="px-3 py-3 text-left">Final</th>
             {leftPlayers.map((player) => (
-              <td key={player.player_id} className="px-2 py-3 text-center font-bold">
+              <td
+                key={player.player_id ?? player.friend_code}
+                className="px-2 py-3 text-center font-bold"
+              >
                 {player.total}
               </td>
             ))}
@@ -990,7 +1075,10 @@ export function VerticalScorecard({
               </td>
             )}
             {rightPlayers.map((player) => (
-              <td key={player.player_id} className="px-2 py-3 text-center font-bold">
+              <td
+                key={player.player_id ?? player.friend_code}
+                className="px-2 py-3 text-center font-bold"
+              >
                 {player.total}
               </td>
             ))}
@@ -1003,7 +1091,7 @@ export function VerticalScorecard({
               const diff = leftPlayerDiff(playerIndex);
               return (
                 <td
-                  key={player.player_id}
+                  key={player.player_id ?? player.friend_code}
                   className={`px-2 py-2.5 text-center text-sm font-bold ${diffTextClass(diff)}`}
                 >
                   {signedValue(diff)}
@@ -1017,7 +1105,7 @@ export function VerticalScorecard({
               const diff = rightPlayerDiff(playerIndex);
               return (
                 <td
-                  key={player.player_id}
+                  key={player.player_id ?? player.friend_code}
                   className={`px-2 py-2.5 text-center text-sm font-bold ${diffTextClass(diff)}`}
                 >
                   {signedValue(diff)}
