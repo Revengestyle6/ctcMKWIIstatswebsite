@@ -28,14 +28,14 @@ import { BackToHomeLink } from "../../components/BackToHomeLink";
 import { LeagueHeaderControls } from "../../components/LeagueHeaderControls";
 import { useLeague } from "../../context/LeagueContext";
 import { useAdminSession } from "../../hooks/useAdminSession";
-import {
-  type ChartMode,
-  type MatchDetail,
-  TrackList,
-  TraditionalTable,
-  VerticalScorecard,
-} from "../match-history/matchHistoryViews";
+import type { MatchDetail } from "../match-history/matchHistoryViews";
 import BulkResultsImageDialog from "./BulkResultsImageDialog";
+import {
+  defaultTableSettings,
+  EditorMatchTable,
+  LiveMatchTable,
+  MatchTableControls,
+} from "./EditorMatchTable";
 import ExistingPlayerPicker from "./ExistingPlayerPicker";
 import {
   allPlayers,
@@ -231,11 +231,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
   const [previewMetadata, setPreviewMetadata] = useState<PreviewMetadata | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
-  const [previewTableMode, setPreviewTableMode] = useState<"traditional" | "vertical">(
-    "traditional"
-  );
-  const [previewChartMode, setPreviewChartMode] = useState<ChartMode>("cumulative");
-  const [previewGroupByGp, setPreviewGroupByGp] = useState(true);
+  const [tableSettings, setTableSettings] = useState(defaultTableSettings);
   const [newEntries, setNewEntries] = useState<NewEntry[]>([]);
   const [approvalDecisions, setApprovalDecisions] = useState<Record<string, ApprovalDecision>>({});
   const [playerIdentityLinks, setPlayerIdentityLinks] = useState<Record<string, number | "create">>(
@@ -3708,6 +3704,8 @@ export default function MatchJsonEditor(): React.JSX.Element {
           </section>
         ) : null}
 
+        {!specialResult && !unaccounted && <LiveMatchTable compiled={compiled} />}
+
         <section className="grid gap-5 lg:grid-cols-2">
           <section
             aria-label="Validation"
@@ -3787,50 +3785,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
                 )}
               </div>
               {tablePreview && tablePreview.score_source !== "unaccounted" && (
-                <div className="flex flex-wrap gap-2">
-                  <div className="inline-flex overflow-hidden rounded-md border border-white/20 bg-black/40">
-                    <button
-                      type="button"
-                      onClick={() => setPreviewTableMode("traditional")}
-                      className={`px-3 py-2 text-sm font-semibold ${previewTableMode === "traditional" ? "bg-blue-500" : "hover:bg-white/10"}`}
-                    >
-                      Traditional
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPreviewTableMode("vertical")}
-                      className={`px-3 py-2 text-sm font-semibold ${previewTableMode === "vertical" ? "bg-blue-500" : "hover:bg-white/10"}`}
-                    >
-                      Vertical
-                    </button>
-                  </div>
-                  <div className="inline-flex overflow-hidden rounded-md border border-white/20 bg-black/40">
-                    <button
-                      type="button"
-                      onClick={() => setPreviewChartMode("cumulative")}
-                      className={`px-3 py-2 text-sm font-semibold ${previewChartMode === "cumulative" ? "bg-blue-500" : "hover:bg-white/10"}`}
-                    >
-                      Cumulative
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPreviewChartMode("perRace")}
-                      className={`px-3 py-2 text-sm font-semibold ${previewChartMode === "perRace" ? "bg-blue-500" : "hover:bg-white/10"}`}
-                    >
-                      Per race
-                    </button>
-                  </div>
-                  {previewTableMode === "traditional" && (
-                    <label className="flex items-center gap-2 rounded-md border border-white/20 bg-black/40 px-3 py-2 text-sm font-semibold">
-                      <input
-                        type="checkbox"
-                        checked={previewGroupByGp}
-                        onChange={(event) => setPreviewGroupByGp(event.target.checked)}
-                      />
-                      Group by GP
-                    </label>
-                  )}
-                </div>
+                <MatchTableControls settings={tableSettings} setSettings={setTableSettings} />
               )}
             </div>
             {previewError && (
@@ -3957,27 +3912,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
                 )}
               </div>
             )}
-            {tablePreview && (
-              <div className="space-y-5">
-                {previewTableMode === "traditional" ? (
-                  <TraditionalTable
-                    match={tablePreview}
-                    groupByGp={previewGroupByGp}
-                    teamColors={{}}
-                    chartMode={previewChartMode}
-                  />
-                ) : (
-                  <VerticalScorecard
-                    match={tablePreview}
-                    teamColors={{}}
-                    chartMode={previewChartMode}
-                  />
-                )}
-                {tablePreview.score_source !== "unaccounted" ? (
-                  <TrackList tracks={tablePreview.tracks} />
-                ) : null}
-              </div>
-            )}
+            {tablePreview && <EditorMatchTable match={tablePreview} settings={tableSettings} />}
           </section>
         )}
 

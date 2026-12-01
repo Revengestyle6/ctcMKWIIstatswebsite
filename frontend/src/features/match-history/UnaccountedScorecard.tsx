@@ -1,11 +1,11 @@
 import { Link } from "react-router-dom";
-import type { MatchDetail, TeamColors } from "./matchHistoryViews";
+import type { ScorecardMatch, TeamColors } from "./matchHistoryViews";
 
 export function UnaccountedScorecard({
   match,
   teamColors,
 }: {
-  match: MatchDetail;
+  match: ScorecardMatch;
   teamColors: TeamColors;
 }) {
   const periods =
@@ -37,10 +37,13 @@ export function UnaccountedScorecard({
           <tbody>
             {match.teams.map((team) => (
               <TeamRows
-                key={team.team_id}
+                key={team.team_id ?? team.tag}
                 team={team}
                 periods={periods}
-                color={teamColors[team.team_id] || team.hex_color}
+                color={
+                  (team.team_id === undefined ? undefined : teamColors[team.team_id]) ||
+                  team.hex_color
+                }
               />
             ))}
           </tbody>
@@ -55,7 +58,7 @@ function TeamRows({
   periods,
   color,
 }: {
-  team: MatchDetail["teams"][number];
+  team: ScorecardMatch["teams"][number];
   periods: number[];
   color: string;
 }) {
@@ -64,7 +67,11 @@ function TeamRows({
     <>
       <tr style={{ backgroundColor: `${color}70` }}>
         <th className="p-3 text-left">
-          <Link to={`/teams/${team.team_id}`}>{team.tag}</Link>
+          {team.team_id === undefined ? (
+            team.tag
+          ) : (
+            <Link to={`/teams/${team.team_id}`}>{team.tag}</Link>
+          )}
         </th>
         <td colSpan={periods.length + 2} className="p-3">
           {team.name}
@@ -75,9 +82,16 @@ function TeamRows({
       {team.players.map((player) => {
         const scores = player.aggregate_scores ?? [];
         return (
-          <tr key={player.player_id} className="border-b border-white/10 bg-black/40">
+          <tr
+            key={player.player_id ?? player.friend_code}
+            className="border-b border-white/10 bg-black/40"
+          >
             <th className="p-3 text-left">
-              <Link to={`/players/${player.player_id}`}>{player.name}</Link>
+              {player.player_id === undefined ? (
+                player.name
+              ) : (
+                <Link to={`/players/${player.player_id}`}>{player.name}</Link>
+              )}
             </th>
             {periods.map((gp) => {
               const rows = scores.filter((row) => row.gp_number === gp);

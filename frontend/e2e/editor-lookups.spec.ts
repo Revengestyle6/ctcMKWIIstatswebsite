@@ -41,11 +41,11 @@ function deferred() {
   return { promise, resolve };
 }
 
-async function upload(page: Page) {
+async function upload(page: Page, document = match) {
   await page.locator('input[type="file"]').setInputFiles({
     name: "match.json",
     mimeType: "application/json",
-    buffer: Buffer.from(JSON.stringify(match)),
+    buffer: Buffer.from(JSON.stringify(document)),
   });
 }
 
@@ -138,6 +138,129 @@ async function prepare(
   await page.goto("/json-editor?league=gsc");
   return { counts, memberships };
 }
+
+test("the live match table follows race entry without running review", async ({ page }) => {
+  const reviewRequests: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST") reviewRequests.push(new URL(request.url()).pathname);
+  });
+  await prepare(page);
+  const draft = structuredClone(match);
+  draft.tracks.fill("");
+  for (const team of Object.values(draft.teams)) {
+    for (const player of Object.values(team.players)) {
+      player.race_positions = [];
+      player.race_scores = [];
+    }
+  }
+  await upload(page, draft);
+
+  const live = page.locator("details").filter({ hasText: "Live Match Table" });
+  await live.getByText("Live Match Table", { exact: true }).click();
+  await expect(
+    live.getByText("This table shows match JSON data only, without database enrichment.")
+  ).toBeVisible();
+  await expect(live.getByText("Enter a race to see it here.")).toBeVisible();
+  await page.getByLabel("Player in position 1", { exact: true }).selectOption(`A::${codes[0]}`);
+  const playerRow = live.getByRole("row").filter({ hasText: codes[0] });
+  await expect(playerRow.getByRole("cell").nth(1)).toHaveText("15");
+  await expect(playerRow.getByText(codes[0], { exact: true })).not.toHaveClass(/hover:/);
+  await expect(live.getByRole("columnheader", { name: "GP1 (1-1)" })).toBeVisible();
+  await expect(live.getByText("Track pending", { exact: true })).toBeVisible();
+  await expect(live.getByRole("link")).toHaveCount(0);
+  await page.getByLabel("Race 1 track", { exact: true }).fill(tracks[0]);
+
+  await page.getByRole("button", { name: "Next", exact: true }).click();
+  await page.getByLabel("Player in position 2", { exact: true }).selectOption(`A::${codes[0]}`);
+  await page.getByLabel("Race 2 track", { exact: true }).fill(tracks[1]);
+  await expect(playerRow.getByRole("cell").nth(1)).toHaveText("27");
+  await expect(live.getByRole("columnheader", { name: "GP1 (1-2)" })).toBeVisible();
+  await expect(live.getByText("Final +27", { exact: true })).toBeVisible();
+  await page.getByLabel("Add disconnected player").selectOption(`A::${codes[1]}`);
+  await page.getByRole("button", { name: "Add missing player points" }).click();
+  await page.getByLabel("Points", { exact: true }).fill("6");
+  await page.getByLabel("Penalty", { exact: true }).first().fill("2");
+  await expect(live.getByRole("row").filter({ hasText: "Missing player" })).toContainText("6");
+  await expect(live.getByText("Final +34", { exact: true })).toBeVisible();
+  await live.getByRole("button", { name: "Vertical", exact: true }).click();
+  const raceTwo = live.getByRole("row").filter({ hasText: tracks[1] });
+  await expect(raceTwo.getByText("12", { exact: true })).toBeVisible();
+  await expect(raceTwo.getByText("DC 3", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Submit for admin review" })).toHaveCount(0);
+  expect(reviewRequests).toEqual([]);
+});
+
+test("review shows the database preview while race entry keeps its live table", async ({
+  page,
+}) => {
+  await prepare(page);
+  const reviewRequests: string[] = [];
+  await page.route("**/api/matches/new-entries", (route) => {
+    reviewRequests.push("new-entries");
+    return route.fulfill({ json: { new_entries: [] } });
+  });
+  await page.route("**/api/matches/preview", (route) => {
+    reviewRequests.push("preview");
+    return route.fulfill({
+      json: {
+        match: {
+          match_id: 1,
+          score_source: "accounted",
+          races_played: 1,
+          tracks: [{ race_number: 1, name: "Database track", raw_name: tracks[0] }],
+          teams: [
+            {
+              team_id: 1,
+              tag: "A",
+              name: "Team A",
+              hex_color: "#4F8CFF",
+              team_penalties: 0,
+              final_score: 15,
+              missing_player: { scores: [null], reasons: [[]], total: 0 },
+              players: [
+                {
+                  player_id: 123,
+                  name: "Database player",
+                  friend_code: codes[0],
+                  total: 15,
+                  scores: [15],
+                  positions: [1],
+                },
+              ],
+            },
+          ],
+          differential: [],
+        },
+        preview: { fingerprint: "reviewed", archive_path: "test.json", new_entries: [] },
+      },
+    });
+  });
+  await upload(page);
+  const live = page.locator("details").filter({ hasText: "Live Match Table" });
+  await live.getByText("Live Match Table", { exact: true }).click();
+  await live.getByRole("button", { name: "Vertical", exact: true }).click();
+  await page
+    .getByRole("region", { name: "Validation" })
+    .getByRole("button", { name: "Review & Upload", exact: true })
+    .click();
+  const review = page
+    .locator("section")
+    .filter({
+      has: page.getByRole("heading", { name: "Match Table Preview", exact: true }),
+    })
+    .last();
+  const submit = review.getByRole("button", { name: "Submit for admin review", exact: true });
+  await expect(review.getByRole("button", { name: "Draft (JSON)", exact: true })).toHaveCount(0);
+  await expect(review.getByText("Database track", { exact: true })).toBeVisible();
+  const databasePlayer = review.getByRole("link", { name: "Database player", exact: true });
+  await expect(databasePlayer).toHaveClass(/hover:text-blue-200/);
+  await expect(submit).toBeEnabled();
+
+  await page.getByLabel("Race 1 track", { exact: true }).fill(tracks[1]);
+  await expect(live.getByRole("row").filter({ hasText: /R1\s*Track 2/ })).toBeVisible();
+  await expect(review.getByText("Database track", { exact: true })).toBeVisible();
+  expect(reviewRequests).toEqual(["new-entries", "preview"]);
+});
 
 test("one identity batch and one complete membership check; wait for the track catalog", async ({
   page,
