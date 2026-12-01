@@ -3615,7 +3615,9 @@ export default function MatchJsonEditor(): React.JSX.Element {
                               {scoreForPosition(positionIndex + 1, race.roomSize)} pts
                             </span>
                           </div>
-                          <div className="p-2">
+                          <div
+                            className={`flex flex-col gap-2 p-2 ${placement ? "justify-evenly" : ""}`}
+                          >
                             <select
                               aria-label={`Player in position ${positionIndex + 1}`}
                               value={placement?.playerKey ?? ""}
@@ -3645,7 +3647,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
                                 ))}
                             </select>
                             {placement && (
-                              <div className="mt-2 grid grid-cols-[1fr_1fr_auto] gap-1">
+                              <div className="grid grid-cols-[1fr_1fr_auto] items-center gap-1">
                                 <button
                                   type="button"
                                   onClick={() =>
