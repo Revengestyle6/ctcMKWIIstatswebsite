@@ -16,6 +16,7 @@ export function draftMatchScorecard(compiled: MatchJson): ScorecardMatch {
     }
     const players = Object.entries(team.players ?? {}).map(([friendCode, player]) => ({
       friend_code: friendCode,
+      flag: player.flag,
       name: String(player.table_name || player.lounge_name || player.mii_name || friendCode),
       total: player.total_score ?? 0,
       penalties: player.penalties ?? 0,

@@ -37,6 +37,7 @@ import {
   MatchTableControls,
 } from "./EditorMatchTable";
 import ExistingPlayerPicker from "./ExistingPlayerPicker";
+import { LorenziTableButton } from "./LorenziTableDialog";
 import {
   allPlayers,
   blankMatch,
@@ -3784,8 +3785,19 @@ export default function MatchJsonEditor(): React.JSX.Element {
                   </p>
                 )}
               </div>
-              {tablePreview && tablePreview.score_source !== "unaccounted" && (
-                <MatchTableControls settings={tableSettings} setSettings={setTableSettings} />
+              {tablePreview && (
+                <div className="flex flex-wrap gap-2">
+                  {tablePreview.score_source !== "unaccounted" && (
+                    <MatchTableControls settings={tableSettings} setSettings={setTableSettings} />
+                  )}
+                  <LorenziTableButton
+                    source={{
+                      match: tablePreview,
+                      title: tablePreview.label,
+                      resultType: tablePreview.result_type,
+                    }}
+                  />
+                </div>
               )}
             </div>
             {previewError && (

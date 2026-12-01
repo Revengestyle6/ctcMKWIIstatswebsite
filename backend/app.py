@@ -14,6 +14,7 @@ from flask_compress import Compress
 from flask_cors import CORS
 from routes.access import access_api
 from routes.admin import admin_api
+from routes.lorenzi import lorenzi_api
 from routes.operations import operations_api
 from routes.public import public_api
 from routes.race_results import race_results_api
@@ -41,6 +42,7 @@ def create_app(config=None):
     application.register_blueprint(admin_api)
     application.register_blueprint(access_api)
     application.register_blueprint(reviews_api)
+    application.register_blueprint(lorenzi_api)
     application.register_blueprint(race_results_api)
     application.register_blueprint(operations_api)
 

@@ -37,6 +37,7 @@ export type MatchPlayer = {
   player_id: number;
   name: string;
   friend_code: string;
+  flag?: string | null;
   total: number;
   penalties: number;
   subbed_out: boolean;
@@ -95,7 +96,14 @@ export type MatchDetail = {
 
 type ScorecardPlayer = Pick<
   MatchPlayer,
-  "aggregate_scores" | "name" | "friend_code" | "total" | "penalties" | "scores" | "positions"
+  | "aggregate_scores"
+  | "name"
+  | "friend_code"
+  | "flag"
+  | "total"
+  | "penalties"
+  | "scores"
+  | "positions"
 > & { player_id?: number };
 type ScorecardTeam = Pick<
   MatchTeam,

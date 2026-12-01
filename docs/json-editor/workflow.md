@@ -74,6 +74,14 @@ The preview uses the same importer as acceptance, which catches database constra
 
 A preview is not a durable token or a reservation of database state. Its fingerprint is a checksum of canonical proposed JSON. Acceptance compares that checksum with the submitted document and reruns current checks. If document content changes after preview, generate a new preview. Discard preview clears its metadata and table.
 
+### Export a Lorenzi table
+
+Open **Lorenzi Table** under **Live Match Table** to export the current draft, or open it under **Match Table Preview** to export the database-backed review snapshot. Choose **Generate table** to send the displayed names and scores to Lorenzi, then **Download PNG**. For a match still in progress, export includes races through the last recorded score or award.
+
+**Legacy** and **Per GP** are the defaults. Both renderers support team colors, title, date, flags, and per-race columns when race data exists. Legacy also offers preset themes and score graphs. **V2** adds 2× resolution, fonts, text and background colors, a background image from a file, opacity, and ranking and date display settings. Aggregated or awarded results use the columns their source data provides. **Copy table code** copies the current score text for use in the corresponding Lorenzi editor.
+
+The export request runs independently of **Review & Upload**. The backend returns Lorenzi's PNG to the editor without saving it. See the [editor popup](../../frontend/src/features/match-editor/LorenziTableDialog.tsx), [render route](../../backend/routes/lorenzi.py), and [Lorenzi v2 API docs](https://gb2.hlorenzi.com/apidocs).
+
 ## 5. Submit for administrator review
 
 Anonymous users submit to `POST /api/review-submissions`; authenticated users can use `POST /api/admin/review-submissions`. Both require warning acknowledgement when the server finds warnings. The authenticated path records the actor and bypasses the anonymous network rate limit.

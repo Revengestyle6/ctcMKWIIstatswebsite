@@ -1071,6 +1071,7 @@ def get_match_detail(match_id, session=None):
                 MatchPlayer.lounge_name_raw,
                 MatchPlayer.mii_name_raw,
                 MatchPlayer.table_name_raw,
+                MatchPlayer.flag,
                 MatchPlayer.raw_total_score,
                 MatchPlayer.player_penalty_points,
                 MatchPlayer.subbed_out,
@@ -1154,6 +1155,7 @@ def get_match_detail(match_id, session=None):
                     or row.mii_name_raw
                     or "",
                     "friend_code": row.friend_code_raw,
+                    "flag": row.flag,
                     "total": row.raw_total_score,
                     "penalties": row.player_penalty_points,
                     "subbed_out": row.subbed_out,
