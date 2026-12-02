@@ -80,6 +80,15 @@ The v2 `style` schema additionally documents text colors, ranking palettes, grad
 
 Keep the chosen version's text rules in the serializer. The v2 help uses parenthesized adjustments at the end of player and team lines, as in the request above. Legacy player penalties use negative score terms and team penalties use a separate `Penalty -N` row. Browser tests can check score parity for each version before exposing it. [GameBoards v2 Table Maker](https://gb2.hlorenzi.com/table) · [Table Bot score serialization](https://github.com/BadWolf1023/MKW-Table-Bot/blob/9bcf3d193e646b3f113570fa4423ee46d86f0863/ScoreKeeper.py#L346-L362)
 
+### Known V2 issue with the Starfall tag
+
+Starfall's tag is `ミ★`. Legacy renders both characters. V2 renders the star but draws `ミ` as a box labeled `30DF`. That label is the hexadecimal code point for the katakana letter *mi*, so the character reached the renderer. The default font, Roboto, Rubik Mono One, and a request for Noto Sans JP all reproduced the missing glyph in a hosted V2 test. [Unicode Katakana chart](https://unicode.org/Public/18.0.0/charts/nameslist/30a0/)
+
+Use **Legacy** when exporting the original tag today. These V2 workarounds were tested and deferred.
+
+- A V2-only display alias could map the exact tag `ミ★` to `≡★` for a close visual match or `SF★` for a recognizable abbreviation. Both rendered in a hosted V2 test. The alias would apply only to the export, preserving the stored team tag.
+- A native V2 team emblem could display the original mark as artwork. A test sent the original tag with a small PNG using `emblemTag1` and `emblemSrc1`. The image appeared in the tag's place. [Lorenzi V2 API docs](https://gb2.hlorenzi.com/apidocs)
+
 ## Match editor integration
 
 ```text

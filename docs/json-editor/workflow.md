@@ -82,6 +82,8 @@ Open **Lorenzi Table** under **Live Match Table** to export the current draft, o
 
 The export request runs independently of **Review & Upload**. The backend returns Lorenzi's PNG to the editor without saving it. See the [editor popup](../../frontend/src/features/match-editor/LorenziTableDialog.tsx), [render route](../../backend/routes/lorenzi.py), and [Lorenzi v2 API docs](https://gb2.hlorenzi.com/apidocs).
 
+For Starfall's `ミ★` tag, use **Legacy** to render both characters. V2 currently displays `ミ` as a box labeled `30DF`. [Known V2 issue with the Starfall tag](../research/match-table-previews/2026-11-30-lorenzi-table-integration.md#known-v2-issue-with-the-starfall-tag)
+
 ## 5. Submit for administrator review
 
 Anonymous users submit to `POST /api/review-submissions`; authenticated users can use `POST /api/admin/review-submissions`. Both require warning acknowledgement when the server finds warnings. The authenticated path records the actor and bypasses the anonymous network rate limit.
