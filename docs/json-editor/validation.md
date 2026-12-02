@@ -2,6 +2,10 @@
 
 Matches without race JSON use the [unaccounted match entry reference](unaccounted-matches.md), including GP/total modes, awards, validation, and analytics eligibility.
 
+The editor opens in League mode by default. Scrimmage mode clears league, season, division, and match type, exports those fields as `null`, and disables database review and upload. Match number and friend codes are optional. The editor skips league eligibility and database identity checks, keeps local score and race checks, and can render live and Lorenzi tables while issues are present. Opening a scrimmage export selects Scrimmage mode again. Returning to League mode keeps the scores and requires season and division entry and a fresh review.
+
+The scrimmage track pool starts with Regular tracks on GSC and Custom tracks on CTC. All tracks accepts both catalogs and uses the CTC theme. The selected pool controls track suggestions, flags known tracks outside the pool, and is saved in local scrimmage JSON exports.
+
 Validation runs at several different seams. Browser checks provide editing feedback; server checks protect each operation. The sets are not identical, and a successful queue submission is not proof that an import will succeed. This document inventories the implemented rules without silently strengthening them.
 
 ## Validation stages
@@ -49,8 +53,8 @@ It does not validate every nested scalar or array item at load time. For example
 
 | Rule | Applies when / detail |
 | --- | --- |
-| League, season, division present | All documents. |
-| Positive integer match number | All non-playoff drafts. |
+| League, season, division present | League mode. |
+| Positive integer match number | Non-playoff drafts in League mode. |
 | Exactly two teams | Free wins, mutual ties, and playoff drafts. |
 | Free-win winner selected | Winner must match one configured draft team key or extracted tag. |
 | No regular-season match number | Playoff draft. |
@@ -74,7 +78,7 @@ For an existing series, the browser requires the configured division format, the
 | Every team has a tag | Whitespace-only extracted tag fails. |
 | No duplicated tags | Comparison trims/lowercases; distinct draft keys cannot produce the same tag. |
 | Season entry cannot play itself | When scoped lookup resolves both tags to the same season entry ID. Distinct entries sharing a canonical team are valid opponents. |
-| Friend code formatted correctly | Exactly four digits, hyphen, four digits, hyphen, four digits. |
+| Friend code formatted correctly | League mode requires four digits, hyphen, four digits, hyphen, four digits. |
 | Friend code appears once | Checked across all teams in the draft. |
 | Player identity appears once | Confirmed identities and proposed existing-player links cannot reuse one player ID across different codes. |
 | Membership lookup failure | Blocks review with a reload instruction. A pending lookup disables review while loading. |
@@ -90,7 +94,8 @@ Player checks are skipped for special results because compilation removes player
 | Supported room size | A score table must exist: 7–12. |
 | Nonblank track | Every played race requires a name. |
 | No unresolved track hash | A 40-character hexadecimal value is treated as an unresolved track identifier. |
-| Track belongs to selected league | If loaded catalog name/alias matches a track in another league, error. |
+| Track belongs to selected league | In League mode, if loaded catalog name/alias matches a track in another league, error. |
+| Track belongs to selected scrimmage pool | In Scrimmage mode, a known track outside the selected pool is an error. |
 | Exactly room-size placements | Named disconnection awards and missing-player awards do not occupy slots. |
 | Player placed only once per race | Duplicate `playerKey` in placements is an error. |
 | Disconnection award finite, 0–15 inclusive | Score can be numeric/fractional; the local check does not require an integer. |
@@ -110,7 +115,7 @@ Player checks are skipped for special results because compilation removes player
 | Unconfirmed roles | At least one assigned placement has no role. |
 | Disconnection award | Every valid named award reports player, race, and points. |
 | Missing-player award | Every valid team award reports team, race, points, and reason. |
-| Unknown track | Catalog loaded but neither name nor alias matches; requires entry approval. |
+| Unknown track | Catalog loaded but neither name nor alias matches. League upload requires entry approval. Scrimmage mode suggests checking the track name. |
 | Unusual team assignment | Resolved player has recorded participation in the selected scope, but none for the selected team; emitted once per player identity. No history or an unresolved current team produces no such warning. |
 
 Changing the sorted set of warning messages resets the acknowledgement checkbox. Warnings do not block preview by themselves; they block final submission/acceptance until acknowledged in the UI. Server queue warnings are recalculated separately below.

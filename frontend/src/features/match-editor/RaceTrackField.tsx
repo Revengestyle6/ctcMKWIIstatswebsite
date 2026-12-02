@@ -1,11 +1,19 @@
 import { useId } from "react";
 import type { TrackOption } from "../../api";
+import { type ScrimmageTrackPool, scrimmageTrackPools } from "./matchJsonEditorModel";
 import { editorInputBaseClass, editorInputClass } from "./matchJsonEditorStyles";
-import { isTrackIdentifier, normalized, trackOptionMatches } from "./matchJsonEditorValidation";
+import {
+  isTrackIdentifier,
+  normalized,
+  scrimmageTrackStatus,
+  trackInScrimmagePool,
+  trackOptionMatches,
+} from "./matchJsonEditorValidation";
 import RaceStatusTooltip from "./RaceStatusTooltip";
 
 export type RaceTrackCatalog = {
   league: string;
+  scrimmageTrackPool?: ScrimmageTrackPool;
   options: readonly TrackOption[];
   loaded: boolean;
   isApproved: (name: string) => boolean;
@@ -13,7 +21,7 @@ export type RaceTrackCatalog = {
 
 export function TrackSuggestions({
   id,
-  catalog: { league, options },
+  catalog: { league, scrimmageTrackPool, options },
 }: {
   id: string;
   catalog: RaceTrackCatalog;
@@ -21,7 +29,11 @@ export function TrackSuggestions({
   return (
     <datalist id={id}>
       {options
-        .filter((track) => normalized(track.league) === league)
+        .filter((track) =>
+          scrimmageTrackPool
+            ? trackInScrimmagePool(track, scrimmageTrackPool)
+            : normalized(track.league) === league
+        )
         .map((track) => (
           <option key={track.track_id} value={track.name} />
         ))}
@@ -33,6 +45,7 @@ const statusTextClasses = {
   confirmed: "text-emerald-300",
   invalid: "text-red-300",
   approved: "text-amber-300",
+  unknown: "text-amber-300",
   checking: "text-gray-400",
 };
 
@@ -40,15 +53,28 @@ const statusIcons = {
   confirmed: "✓",
   invalid: "×",
   approved: "+",
+  unknown: "?",
   checking: "…",
 };
 
 function trackStatus(
   name: string,
-  { league, options, loaded, isApproved }: RaceTrackCatalog
-): [keyof typeof statusTextClasses, string] {
+  { league, scrimmageTrackPool, options, loaded, isApproved }: RaceTrackCatalog
+): [keyof typeof statusTextClasses, string] | null {
   if (isTrackIdentifier(name)) {
     return ["invalid", "Unresolved track identifier; replace it with the proper track name"];
+  }
+  if (scrimmageTrackPool) {
+    if (!name.trim()) return ["invalid", "Enter a track name"];
+    const status = scrimmageTrackStatus(options, name, scrimmageTrackPool);
+    if (status === "allowed") return ["confirmed", "Found in the selected track pool"];
+    if (status === "outside") {
+      return [
+        "invalid",
+        `Outside the selected track pool (${scrimmageTrackPools[scrimmageTrackPool].label}).`,
+      ];
+    }
+    return loaded ? ["unknown", "Track not found in the catalog. Check the name."] : null;
   }
 
   const matchingTrack = options.find((track) => trackOptionMatches(track, name));
@@ -82,7 +108,8 @@ export default function RaceTrackField({
   onChange: (value: string) => void;
 }) {
   const id = useId();
-  const [status, message] = trackStatus(value, catalog);
+  const track = trackStatus(value, catalog);
+  const [status, message] = track ?? ["checking", ""];
   const statusId = `${id}-status`;
 
   return (
@@ -110,7 +137,7 @@ export default function RaceTrackField({
         value={value}
         placeholder={compact ? "Track name" : undefined}
         disabled={disabled}
-        aria-describedby={statusId}
+        aria-describedby={track ? statusId : undefined}
         onChange={(event) => onChange(event.target.value)}
         className={
           compact
@@ -118,29 +145,30 @@ export default function RaceTrackField({
             : editorInputClass
         }
       />
-      {compact ? (
-        <RaceStatusTooltip
-          id={statusId}
-          label="Track status"
-          message={message}
-          className="self-center justify-self-end"
-          buttonClassName={`w-[1.375rem] text-base font-semibold leading-none ${statusTextClasses[status]}`}
-        >
-          <span
-            aria-hidden="true"
-            className={status === "invalid" ? "text-xl leading-none" : undefined}
+      {track &&
+        (compact ? (
+          <RaceStatusTooltip
+            id={statusId}
+            label="Track status"
+            message={message}
+            className="self-center justify-self-end"
+            buttonClassName={`w-[1.375rem] text-base font-semibold leading-none ${statusTextClasses[status]}`}
           >
-            {statusIcons[status]}
+            <span
+              aria-hidden="true"
+              className={status === "invalid" ? "text-xl leading-none" : undefined}
+            >
+              {statusIcons[status]}
+            </span>
+          </RaceStatusTooltip>
+        ) : (
+          <span
+            id={statusId}
+            className={`mt-1 block text-xs normal-case ${statusTextClasses[status]}`}
+          >
+            {message}
           </span>
-        </RaceStatusTooltip>
-      ) : (
-        <span
-          id={statusId}
-          className={`mt-1 block text-xs normal-case ${statusTextClasses[status]}`}
-        >
-          {message}
-        </span>
-      )}
+        ))}
     </div>
   );
 }

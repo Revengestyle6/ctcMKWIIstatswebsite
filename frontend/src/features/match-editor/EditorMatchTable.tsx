@@ -124,12 +124,14 @@ function DraftMatchTable({
   return (
     <>
       <div className="flex flex-wrap gap-2">
-        <MatchTableControls settings={settings} setSettings={setSettings} />
+        {match.score_source !== "unaccounted" ? (
+          <MatchTableControls settings={settings} setSettings={setSettings} />
+        ) : null}
         <LorenziTableButton
           source={{ match, title: compiled.match_label, resultType: compiled.result_type }}
         />
       </div>
-      {match.tracks.length > 0 ? (
+      {match.tracks.length > 0 || match.score_source === "unaccounted" ? (
         <EditorMatchTable match={match} settings={settings} />
       ) : (
         <p className="text-sm text-gray-300">Enter a race to see it here.</p>

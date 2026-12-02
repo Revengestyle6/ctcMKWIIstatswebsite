@@ -44,6 +44,8 @@ import {
   compileMatch,
   defaultRoleForPosition,
   expectedRoomSize,
+  isScrimmageMatch,
+  isScrimmageTrackPool,
   type MatchJson,
   type MatchNumbers,
   type MatchPlayerJson,
@@ -53,6 +55,8 @@ import {
   racesFromMatch,
   SCORE_TABLES,
   scoreForPosition,
+  scrimmageMatch,
+  scrimmageTrackPools,
   type TeamJson,
   teamColor,
   teamTag,
@@ -92,6 +96,7 @@ import { UnaccountedScoreEntry } from "./UnaccountedScoreEntry";
 import { hasAggregateScores, resetScoreEntries } from "./unaccountedMatchModel";
 
 const smallLabel = "text-xs font-semibold uppercase text-gray-400";
+const disabledMetadataClass = `${inputClass} disabled:cursor-not-allowed disabled:opacity-40`;
 
 function LockIcon(): React.JSX.Element {
   return (
@@ -172,16 +177,21 @@ function FieldIssues({
 
 export default function MatchJsonEditor(): React.JSX.Element {
   const auth = useAdminSession();
-  const canViewDatabaseLog =
-    auth.session?.authenticated === true &&
-    (auth.session.admin?.role === "admin" || auth.session.admin?.role === "owner");
-  const { league } = useLeague();
+  const { league, setLeague } = useLeague();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const editMatchIdValue = Number(searchParams.get("edit_match"));
   const editMatchId =
     Number.isInteger(editMatchIdValue) && editMatchIdValue > 0 ? editMatchIdValue : null;
   const [match, setMatch] = useState<MatchJson>(() => ({ ...clone(blankMatch), league }));
+  const scrimmage = isScrimmageMatch(match);
+  const defaultTrackPool = league === "ctc" ? "custom" : "regular";
+  const scrimmageTrackPool = match.scrimmage_track_pool ?? defaultTrackPool;
+  const scrimmageLeague = scrimmage ? scrimmageTrackPools[scrimmageTrackPool].league : null;
+  const canViewDatabaseLog =
+    !scrimmage &&
+    auth.session?.authenticated === true &&
+    (auth.session.admin?.role === "admin" || auth.session.admin?.role === "owner");
   const [loadedMatchNumbers, setLoadedMatchNumbers] = useState<MatchNumbers>();
   const [races, setRaces] = useState<RaceDraft[]>(() =>
     racesFromMatch({ ...clone(blankMatch), league })
@@ -262,6 +272,8 @@ export default function MatchJsonEditor(): React.JSX.Element {
   const [submissionReceipt, setSubmissionReceipt] = useState<ReviewSubmissionReceipt | null>(null);
   const [warningsAcknowledged, setWarningsAcknowledged] = useState(false);
   const [reviewSubmissionId, setReviewSubmissionId] = useState<string | null>(null);
+  const canSwitchMode = !editMatchId && !reviewSubmissionId;
+  const modeSwitchDisabled = previewLoading || commitLoading || identityMappingLoading;
   const [additionLogs, setAdditionLogs] = useState<DatabaseAddition[]>([]);
   const [additionStreamStatus, setAdditionStreamStatus] = useState<
     "connecting" | "live" | "reconnecting"
@@ -294,6 +306,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
   const unaccounted = match.score_source === "unaccounted";
   const specialResult = match.result_type === "free_win" || match.result_type === "mutual_tie";
   const identityChecksPending =
+    !scrimmage &&
     !specialResult &&
     players.some(
       ({ playerKey, friendCode }) =>
@@ -335,6 +348,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
   );
   const configuredPlayerIdsKey = [...configuredPlayerIds].sort((a, b) => a - b).join(",");
   const unusualTeamIssues = useMemo<Issue[]>(() => {
+    if (scrimmage) return [];
     if (membershipStatus === "error") {
       return [
         {
@@ -401,6 +415,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
     playerIdentityLinks,
     players,
     playerTeamMemberships,
+    scrimmage,
     teamScopes,
   ]);
   const issues = useMemo(
@@ -455,13 +470,11 @@ export default function MatchJsonEditor(): React.JSX.Element {
   // Request failures are visible diagnostics, but must not disable the action
   // that retries them. Match-validation issues continue to gate submission.
   const displayedIssues = useMemo(() => {
-    const caughtErrors = [
-      loadError,
-      previewError,
-      commitError,
-      identityMappingError,
-      auth.session?.error,
-    ]
+    const caughtErrors = (
+      scrimmage
+        ? [loadError]
+        : [loadError, previewError, commitError, identityMappingError, auth.session?.error]
+    )
       .filter((message): message is string => Boolean(message))
       .map((message): Issue => ({ level: "error", message }));
     const identityIssues = players.flatMap(({ friendCode, playerKey }): Issue[] => {
@@ -494,7 +507,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
         [
           ...issues,
           ...caughtErrors,
-          ...Object.values(lookupIssues),
+          ...(scrimmage ? [] : Object.values(lookupIssues)),
           ...identityIssues,
           ...resultWarnings,
         ].map((issue) => [`${issue.level}:${issue.message}`, issue])
@@ -510,6 +523,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
     players,
     identityStates,
     auth.session?.error,
+    scrimmage,
     tablePreview,
     commitResult,
   ]);
@@ -556,6 +570,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
 
   useEffect(() => {
     const scopeExists =
+      !scrimmage &&
       scopesLoaded &&
       matchScopes.some(
         (scope) =>
@@ -613,6 +628,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
     match.season,
     matchScopes,
     scopesLoaded,
+    scrimmage,
     setLookupIssue,
   ]);
 
@@ -687,9 +703,17 @@ export default function MatchJsonEditor(): React.JSX.Element {
 
   useEffect(() => {
     setMatch((current) =>
-      normalized(current.league) === league ? current : { ...current, league }
+      isScrimmageMatch(current) || normalized(current.league) === league
+        ? current
+        : { ...current, league }
     );
   }, [league]);
+
+  useEffect(() => {
+    if (!editMatchId && scrimmageLeague && scrimmageLeague !== league) {
+      setLeague(scrimmageLeague, { replace: true });
+    }
+  }, [editMatchId, league, scrimmageLeague, setLeague]);
 
   useEffect(() => {
     if (!tablePreview || !scrollToPreviewAfterReview.current) return;
@@ -920,6 +944,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
   }, [setLookupIssue]);
 
   useEffect(() => {
+    if (scrimmage) return;
     const pending = players.filter(
       ({ playerKey, friendCode }) => validFriendCode(friendCode) && !identityStates[playerKey]
     );
@@ -1006,7 +1031,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
           Object.fromEntries(pending.map(({ playerKey }) => [playerKey, failedState(error)]))
         );
       });
-  }, [players, identityStates]);
+  }, [players, identityStates, scrimmage]);
 
   function updateMatch(patch: Partial<MatchJson>): void {
     setMatch((current) => ({ ...current, ...patch }));
@@ -1558,6 +1583,11 @@ export default function MatchJsonEditor(): React.JSX.Element {
     setPastedJson("");
     setPasteRosterOpen(false);
     setDraggedPlayer(null);
+    resetReview();
+    setReviewSubmissionId(null);
+    sessionStorage.removeItem("ctc-review-draft");
+  }
+  function resetReview(): void {
     setTablePreview(null);
     setPreviewMetadata(null);
     setPreviewLoading(false);
@@ -1580,15 +1610,43 @@ export default function MatchJsonEditor(): React.JSX.Element {
     setEditSummaryOpen(false);
     setSubmissionReceipt(null);
     setWarningsAcknowledged(false);
-    setReviewSubmissionId(null);
     scrollToPreviewAfterReview.current = false;
-    sessionStorage.removeItem("ctc-review-draft");
+  }
+  function changeEditorMode(nextScrimmage: boolean): void {
+    if (!canSwitchMode || modeSwitchDisabled || nextScrimmage === scrimmage) return;
+    editorVersion.current += 1;
+    resetReview();
+    setIdentityStates({});
+    setLookupIssue("player-search", null);
+    queriedTrackNames.current.clear();
+    const nextMatch = nextScrimmage
+      ? scrimmageMatch(match, defaultTrackPool)
+      : {
+          ...match,
+          league,
+          season: "",
+          division: "",
+          match_type: undefined,
+          scrimmage_track_pool: undefined,
+        };
+    setMatch(nextMatch);
+    if (nextScrimmage && specialResult && !unaccounted && !races.length) {
+      setRaces(racesFromMatch(nextMatch));
+      setActiveRace(0);
+    }
   }
   function loadJsonText(rawJson: string, sourceName: string, requestVersion: number): void {
     if (editorVersion.current !== requestVersion) return;
     try {
       const parsed = parseMatchJson(rawJson);
-      resetEditor({ ...parsed, league }, sourceName);
+      const isScrimmageFile = isScrimmageMatch(parsed);
+      const pool =
+        isScrimmageFile && isScrimmageTrackPool(parsed.scrimmage_track_pool)
+          ? parsed.scrimmage_track_pool
+          : scrimmageTrackPool;
+      const nextMatch =
+        scrimmage || isScrimmageFile ? scrimmageMatch(parsed, pool) : { ...parsed, league };
+      resetEditor(nextMatch, sourceName);
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : "Could not parse JSON");
     }
@@ -1624,7 +1682,8 @@ export default function MatchJsonEditor(): React.JSX.Element {
     }
 
     editorVersion.current += 1;
-    resetEditor({ ...clone(blankMatch), league }, "New match JSON");
+    const empty = { ...clone(blankMatch), league };
+    resetEditor(scrimmage ? scrimmageMatch(empty, scrimmageTrackPool) : empty, "New match JSON");
   }
   function exitEditMode(): void {
     if (previewLoading || commitLoading || editReloading) return;
@@ -1705,6 +1764,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
     entries: NewEntry[],
     requestVersion = editorVersion.current
   ): Promise<void> {
+    if (scrimmage || editorVersion.current !== requestVersion) return;
     setPreviewLoading(true);
     setPreviewError(null);
     setCommitError(null);
@@ -1740,6 +1800,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
   }
   function finalSubmissionBlocked(): boolean {
     return (
+      scrimmage ||
       !previewMetadata ||
       commitLoading ||
       (issues.some((issue) => issue.level === "warning") && !warningsAcknowledged)
@@ -1894,6 +1955,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
   }
   async function requestTablePreview(): Promise<void> {
     if (
+      scrimmage ||
       identityChecksPending ||
       membershipStatus === "loading" ||
       (editMatchId && !sourceFingerprint)
@@ -1940,7 +2002,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
     player: PlayerIdentity | "create" | null
   ): Promise<void> {
     const friendCode = entry.friend_code;
-    if (!friendCode || identityMappingLoading) return;
+    if (scrimmage || !friendCode || identityMappingLoading) return;
     const nextLinks = { ...playerIdentityLinks };
     if (player === "create") nextLinks[friendCode] = "create";
     else if (player) nextLinks[friendCode] = player.player_id;
@@ -2008,6 +2070,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
   }
   const errorCount = issues.filter((issue) => issue.level === "error").length;
   const displayedErrorCount = displayedIssues.filter((issue) => issue.level === "error").length;
+  const reviewButtonClass = `rounded-md bg-emerald-500 px-4 py-2 font-bold text-black hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40 ${scrimmage ? "disabled:bg-zinc-700 disabled:text-gray-300" : ""}`;
   const reviewButtonLabel = commitResult
     ? editMatchId
       ? "Saved"
@@ -2062,6 +2125,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
     );
   const trackFieldCatalog: RaceTrackCatalog = {
     league,
+    scrimmageTrackPool: scrimmage ? scrimmageTrackPool : undefined,
     options: trackOptions,
     loaded: tracksLoaded,
     isApproved: (name) =>
@@ -2073,14 +2137,63 @@ export default function MatchJsonEditor(): React.JSX.Element {
       <div className="mx-auto max-w-[92rem]">
         <header className="mb-5 flex flex-wrap items-center justify-between gap-4">
           <div>
-            <BackToHomeLink className="-ml-2" />
-            <h1 className="mt-2 text-3xl font-bold">
+            <div className="flex items-center gap-2">
+              <BackToHomeLink className="-ml-2" />
+              {canSwitchMode ? (
+                <fieldset
+                  aria-label="Mode"
+                  disabled={modeSwitchDisabled}
+                  className="rounded-lg border border-white/15 bg-black/70 p-1 shadow-md backdrop-blur-md"
+                >
+                  <div className="grid grid-cols-2">
+                    {[false, true].map((option) => (
+                      <button
+                        key={String(option)}
+                        type="button"
+                        aria-pressed={scrimmage === option}
+                        onClick={() => changeEditorMode(option)}
+                        className={`rounded-md px-3 py-2 text-xs font-bold transition focus:outline-none league-focus-ring disabled:opacity-40 ${
+                          scrimmage === option
+                            ? "league-accent-bg text-black"
+                            : "text-gray-300 hover:bg-white/10 hover:text-white"
+                        }`}
+                      >
+                        <span className="inline-block scale-[1.15]">
+                          {option ? "Scrim" : "League"}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </fieldset>
+              ) : null}
+            </div>
+            <h1 className="mt-2 text-2xl font-bold sm:text-3xl">
               {editMatchId ? `Edit Match ${editMatchId}` : "Match JSON Editor"}
             </h1>
             <p className="text-sm text-gray-300">{fileName}</p>
           </div>
           <div className="flex flex-wrap gap-2">
-            {!editMatchId ? <LeagueHeaderControls className="mr-1" /> : null}
+            {scrimmage ? (
+              <label className="inline-flex items-center gap-2 text-sm font-semibold text-gray-200">
+                Track pool
+                <select
+                  value={scrimmageTrackPool}
+                  onChange={(event) => {
+                    const pool = event.target.value;
+                    if (isScrimmageTrackPool(pool)) updateMatch({ scrimmage_track_pool: pool });
+                  }}
+                  className="rounded-md border border-white/20 bg-black/70 px-3 py-2 text-white focus:outline-none league-focus-ring"
+                >
+                  {Object.entries(scrimmageTrackPools).map(([pool, { label }]) => (
+                    <option key={pool} value={pool}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : !editMatchId ? (
+              <LeagueHeaderControls className="mr-1" />
+            ) : null}
             <input
               ref={fileInput}
               type="file"
@@ -2110,7 +2223,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
                   onClick={() => fileInput.current?.click()}
                   className="rounded-md border border-white/20 bg-white/10 px-4 py-2 font-semibold disabled:cursor-not-allowed disabled:opacity-40"
                 >
-                  Upload JSON
+                  {scrimmage ? "Open JSON" : "Upload JSON"}
                 </button>
                 <button
                   type="button"
@@ -2151,6 +2264,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
               <button
                 type="button"
                 disabled={
+                  scrimmage ||
                   previewLoading ||
                   (Boolean(editMatchId) && !sourceFingerprint) ||
                   identityChecksPending ||
@@ -2159,7 +2273,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
                   Boolean(commitResult)
                 }
                 onClick={requestTablePreview}
-                className="rounded-md bg-emerald-500 px-4 py-2 font-bold text-black hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
+                className={reviewButtonClass}
               >
                 {reviewButtonLabel}
               </button>
@@ -2176,8 +2290,9 @@ export default function MatchJsonEditor(): React.JSX.Element {
               Raw match JSON
             </label>
             <p className="mt-1 text-xs text-gray-400">
-              The pasted value must be one match object. It will receive the same editor validation
-              as an uploaded file before preview or upload.
+              {scrimmage
+                ? "Paste one match object to load it into the editor."
+                : "The pasted value must be one match object. It will receive the same editor validation as an uploaded file before preview or upload."}
             </p>
             <textarea
               id="raw-match-json"
@@ -2333,23 +2448,28 @@ export default function MatchJsonEditor(): React.JSX.Element {
           <div className="grid gap-3 md:grid-cols-4">
             <div className="text-sm font-semibold text-gray-200">
               <span>League</span>
-              <ReadOnlyControl label="League" locked value={league} />
-              <span
-                className={`mt-1 block text-xs ${leagueValid ? "text-emerald-300" : isApprovedNewEntry("league", (entry) => normalized(entry.value) === league) ? "text-amber-300" : scopesLoaded ? "text-red-300" : "text-gray-400"}`}
-              >
-                {leagueValid
-                  ? "Confirmed in database"
-                  : isApprovedNewEntry("league", (entry) => normalized(entry.value) === league)
-                    ? "Approved as a new league"
-                    : scopesLoaded
-                      ? `New ${league.toUpperCase()} league requires approval`
-                      : "Checking database..."}
-              </span>
+              {scrimmage ? (
+                <input aria-label="League" disabled value="" className={disabledMetadataClass} />
+              ) : (
+                <>
+                  <ReadOnlyControl label="League" locked value={league} />
+                  <span
+                    className={`mt-1 block text-xs ${leagueValid ? "text-emerald-300" : isApprovedNewEntry("league", (entry) => normalized(entry.value) === league) ? "text-amber-300" : scopesLoaded ? "text-red-300" : "text-gray-400"}`}
+                  >
+                    {leagueValid
+                      ? "Confirmed in database"
+                      : isApprovedNewEntry("league", (entry) => normalized(entry.value) === league)
+                        ? "Approved as a new league"
+                        : scopesLoaded
+                          ? `New ${league.toUpperCase()} league requires approval`
+                          : "Checking database..."}
+                  </span>
+                </>
+              )}
             </div>
             {(["season", "division"] as const).map((field) => {
-              const missing = !String(match[field] ?? "").trim();
-              const valid =
-                field === "season" ? seasonValid : field === "division" ? divisionValid : null;
+              const missing = !scrimmage && !String(match[field] ?? "").trim();
+              const valid = scrimmage ? null : field === "season" ? seasonValid : divisionValid;
               const approved =
                 field === "season"
                   ? isApprovedNewEntry(
@@ -2381,10 +2501,11 @@ export default function MatchJsonEditor(): React.JSX.Element {
                     list={`${field}-options`}
                     value={String(match[field] ?? "")}
                     onChange={(e) => updateMatch({ [field]: metadataValue(field, e.target.value) })}
-                    required
-                    aria-required="true"
+                    disabled={scrimmage}
+                    required={!scrimmage}
+                    aria-required={scrimmage ? undefined : true}
                     aria-invalid={missing || undefined}
-                    className={`${inputClass} ${missing ? "border-red-400/70" : valid === true ? "border-emerald-400/70" : approved ? "border-amber-300/70" : valid === false && scopesLoaded ? "border-red-400/70" : ""}`}
+                    className={`${disabledMetadataClass} ${missing ? "border-red-400/70" : valid === true ? "border-emerald-400/70" : approved ? "border-amber-300/70" : valid === false && scopesLoaded ? "border-red-400/70" : ""}`}
                   />
                   {valid !== null && (
                     <span
@@ -2444,7 +2565,8 @@ export default function MatchJsonEditor(): React.JSX.Element {
             <label className="text-sm font-semibold text-gray-200">
               Match type
               <select
-                value={match.match_type ?? "regular"}
+                value={scrimmage ? "" : (match.match_type ?? "regular")}
+                disabled={scrimmage}
                 onChange={(event) => {
                   if (event.target.value === "playoff") {
                     updateMatch({
@@ -2468,13 +2590,19 @@ export default function MatchJsonEditor(): React.JSX.Element {
                     });
                   }
                 }}
-                className={inputClass}
+                className={disabledMetadataClass}
               >
-                <option value="regular">Regular season</option>
-                <option value="playoff">Playoff</option>
+                {scrimmage ? (
+                  <option value="" />
+                ) : (
+                  <>
+                    <option value="regular">Regular season</option>
+                    <option value="playoff">Playoff</option>
+                  </>
+                )}
               </select>
             </label>
-            {(match.match_type ?? "regular") === "regular" ? (
+            {!scrimmage && (match.match_type ?? "regular") === "regular" ? (
               <label className="text-sm font-semibold text-gray-200">
                 Result entry
                 <select
@@ -2530,7 +2658,8 @@ export default function MatchJsonEditor(): React.JSX.Element {
             {(match.match_type ?? "regular") === "regular" ? (
               <label className="text-sm font-semibold text-gray-200">
                 Match number
-                {numberValue(match.match_number) === "" && (
+                {scrimmage ? <span className="text-gray-400"> (optional)</span> : null}
+                {!scrimmage && numberValue(match.match_number) === "" && (
                   <>
                     <span
                       aria-hidden="true"
@@ -2552,14 +2681,14 @@ export default function MatchJsonEditor(): React.JSX.Element {
                       match_number: e.target.value ? Number(e.target.value) : undefined,
                     })
                   }
-                  required
-                  aria-required="true"
+                  required={!scrimmage}
+                  aria-required={scrimmage ? undefined : true}
                   aria-invalid={
-                    !Number.isInteger(match.match_number) ||
-                    Number(match.match_number) < 1 ||
+                    (!scrimmage &&
+                      (!Number.isInteger(match.match_number) || Number(match.match_number) < 1)) ||
                     undefined
                   }
-                  className={`${inputClass} ${!Number.isInteger(match.match_number) || Number(match.match_number) < 1 ? "border-red-400/70" : ""}`}
+                  className={`${inputClass} ${!scrimmage && (!Number.isInteger(match.match_number) || Number(match.match_number) < 1) ? "border-red-400/70" : ""}`}
                 />
               </label>
             ) : (
@@ -2836,6 +2965,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
           {!specialResult && pasteRosterOpen && Object.keys(match.teams ?? {}).length > 0 ? (
             <PasteRosterPanel
               match={match}
+              scrimmage={scrimmage}
               scopeValid={divisionValid}
               seasonTeams={availableTeams}
               disabled={previewLoading || commitLoading || editReloading || Boolean(commitResult)}
@@ -2867,7 +2997,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
                     <label className={smallLabel}>
                       Team name or tag
                       <input
-                        list="team-scope-options"
+                        list={scrimmage ? undefined : "team-scope-options"}
                         aria-label="Team name or tag"
                         value={currentTag}
                         onChange={(e) => {
@@ -2879,30 +3009,32 @@ export default function MatchJsonEditor(): React.JSX.Element {
                           }));
                         }}
                         placeholder="Enter a team name or tag"
-                        className={`${inputClass} ${resolvedTeam ? "border-emerald-400/70" : approvedTeam ? "border-amber-300/70" : teamsLoaded ? "border-red-400/70" : ""}`}
+                        className={`${inputClass} ${scrimmage ? "" : resolvedTeam ? "border-emerald-400/70" : approvedTeam ? "border-amber-300/70" : teamsLoaded ? "border-red-400/70" : ""}`}
                       />
-                      <span
-                        className={`mt-1 block text-xs ${resolvedTeam ? "text-emerald-300" : approvedTeam ? "text-amber-300" : teamsLoaded ? "text-red-300" : "text-gray-400"}`}
-                      >
-                        {resolvedTeam ? (
-                          <>
-                            Confirmed:{" "}
-                            <span className="normal-case">
-                              {resolvedTeam.display_name || resolvedTeam.canonical_name}
-                            </span>
-                          </>
-                        ) : approvedTeam ? (
-                          proposedTeamEntry?.kind === "existing_team_new_scope" ? (
-                            `Existing team; approved for ${match.season} ${match.division}`
+                      {!scrimmage ? (
+                        <span
+                          className={`mt-1 block text-xs ${resolvedTeam ? "text-emerald-300" : approvedTeam ? "text-amber-300" : teamsLoaded ? "text-red-300" : "text-gray-400"}`}
+                        >
+                          {resolvedTeam ? (
+                            <>
+                              Confirmed:{" "}
+                              <span className="normal-case">
+                                {resolvedTeam.display_name || resolvedTeam.canonical_name}
+                              </span>
+                            </>
+                          ) : approvedTeam ? (
+                            proposedTeamEntry?.kind === "existing_team_new_scope" ? (
+                              `Existing team; approved for ${match.season} ${match.division}`
+                            ) : (
+                              "Approved as a completely new team"
+                            )
+                          ) : teamsLoaded ? (
+                            "Not found in selected league/season/division"
                           ) : (
-                            "Approved as a completely new team"
-                          )
-                        ) : teamsLoaded ? (
-                          "Not found in selected league/season/division"
-                        ) : (
-                          "Checking database..."
-                        )}
-                      </span>
+                            "Checking database..."
+                          )}
+                        </span>
+                      ) : null}
                     </label>
                     <label className={smallLabel}>
                       Color
@@ -2991,6 +3123,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
                             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-[11rem_repeat(4,minmax(0,1fr))_auto]">
                               <label className={smallLabel}>
                                 Friend code
+                                {scrimmage ? " (optional)" : null}
                                 <input
                                   defaultValue={code.startsWith("NEW-") ? "" : code}
                                   onBlur={(e) => renamePlayer(teamKey, code, e.target.value.trim())}
@@ -3705,7 +3838,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
           </section>
         ) : null}
 
-        {!specialResult && !unaccounted && <LiveMatchTable compiled={compiled} />}
+        {!specialResult && (!unaccounted || scrimmage) && <LiveMatchTable compiled={compiled} />}
 
         <section className="grid gap-5 lg:grid-cols-2">
           <section
@@ -3724,6 +3857,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
                 <button
                   type="button"
                   disabled={
+                    scrimmage ||
                     previewLoading ||
                     (Boolean(editMatchId) && !sourceFingerprint) ||
                     identityChecksPending ||
@@ -3733,20 +3867,27 @@ export default function MatchJsonEditor(): React.JSX.Element {
                     Boolean(commitResult)
                   }
                   onClick={requestTablePreview}
-                  className="rounded-md bg-emerald-500 px-4 py-2 font-bold text-black hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
+                  className={reviewButtonClass}
                 >
                   {reviewButtonLabel}
                 </button>
               ) : null}
             </div>
-            {errorCount > 0 && (
+            {scrimmage ? (
+              <p className="mb-3 text-sm text-gray-300">
+                Scrimmage tables are available in the Live Match Table. Review and upload are
+                disabled.
+              </p>
+            ) : errorCount > 0 ? (
               <p className="mb-3 text-sm font-semibold text-red-300">
                 Resolve all errors before reviewing this match for upload.
               </p>
-            )}
+            ) : null}
             <div className="max-h-96 space-y-2 overflow-auto">
               {displayedIssues.length === 0 ? (
-                <p className="text-emerald-300">Ready to review and upload.</p>
+                <p className="text-emerald-300">
+                  {scrimmage ? "No validation issues." : "Ready to review and upload."}
+                </p>
               ) : (
                 displayedIssues.map((issue, index) => (
                   <p
@@ -3767,7 +3908,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
           </details>
         </section>
 
-        {(tablePreview || previewError) && (
+        {!scrimmage && (tablePreview || previewError) && (
           <section
             ref={previewSection}
             className="mt-5 scroll-mt-4 rounded-lg border border-white/10 bg-zinc-950/85 p-4 shadow-2xl"
@@ -3982,7 +4123,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
               )}
             </div>
           </section>
-        ) : (
+        ) : !scrimmage ? (
           <section className="mt-5 border border-white/10 bg-zinc-950/85 p-4 text-sm text-gray-300">
             Public submissions enter the review queue only. Administrator sign-in is required to
             import matches or view database addition details.{" "}
@@ -3990,7 +4131,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
               Administrator sign-in
             </Link>
           </section>
-        )}
+        ) : null}
 
         {bulkOpen && !specialResult && !unaccounted && (
           <BulkResultsImageDialog
@@ -4003,7 +4144,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
           />
         )}
 
-        {approvalModalOpen && (
+        {!scrimmage && approvalModalOpen && (
           <div
             className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4"
             role="dialog"

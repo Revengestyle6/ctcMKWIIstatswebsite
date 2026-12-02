@@ -5,6 +5,7 @@ import { parseRoster, type RosterAssignment, rosterTeamSuggestions } from "./ros
 
 type Props = {
   match: MatchJson;
+  scrimmage: boolean;
   scopeValid: boolean;
   seasonTeams: TeamScope[];
   disabled: boolean;
@@ -27,6 +28,7 @@ type RosterLookup = {
 
 export default function PasteRosterPanel({
   match,
+  scrimmage,
   scopeValid,
   seasonTeams,
   disabled,
@@ -190,7 +192,7 @@ export default function PasteRosterPanel({
             {currentLookup?.failed ? (
               <p>Season rosters could not be checked. You can still assign players.</p>
             ) : null}
-            {!scopeValid && newPlayers.length > 0 ? (
+            {!scrimmage && !scopeValid && newPlayers.length > 0 ? (
               <p>Set the league, season, and division for season roster suggestions.</p>
             ) : null}
           </div>
