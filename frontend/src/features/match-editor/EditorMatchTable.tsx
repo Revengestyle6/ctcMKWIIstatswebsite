@@ -8,6 +8,7 @@ import {
   VerticalScorecard,
 } from "../match-history/matchHistoryViews";
 import { draftMatchScorecard } from "./draftMatchScorecard";
+import { LorenziTableButton } from "./LorenziTableDialog";
 import type { MatchJson } from "./matchJsonEditorModel";
 
 type TableSettings = {
@@ -110,17 +111,31 @@ export function EditorMatchTable({
   );
 }
 
-function DraftMatchTable({ compiled, settings }: { compiled: MatchJson; settings: TableSettings }) {
+function DraftMatchTable({
+  compiled,
+  settings,
+  setSettings,
+}: {
+  compiled: MatchJson;
+  settings: TableSettings;
+  setSettings: (settings: TableSettings) => void;
+}) {
   const match = useMemo(() => draftMatchScorecard(compiled), [compiled]);
-  if (
-    compiled.result_type !== "free_win" &&
-    compiled.result_type !== "mutual_tie" &&
-    match.score_source !== "unaccounted" &&
-    !match.tracks.length
-  ) {
-    return <p className="text-sm text-gray-300">Enter a race to see it here.</p>;
-  }
-  return <EditorMatchTable match={match} settings={settings} />;
+  return (
+    <>
+      <div className="flex flex-wrap gap-2">
+        <MatchTableControls settings={settings} setSettings={setSettings} />
+        <LorenziTableButton
+          source={{ match, title: compiled.match_label, resultType: compiled.result_type }}
+        />
+      </div>
+      {match.tracks.length > 0 ? (
+        <EditorMatchTable match={match} settings={settings} />
+      ) : (
+        <p className="text-sm text-gray-300">Enter a race to see it here.</p>
+      )}
+    </>
+  );
 }
 
 export function LiveMatchTable({ compiled }: { compiled: MatchJson }) {
@@ -137,8 +152,7 @@ export function LiveMatchTable({ compiled }: { compiled: MatchJson }) {
           <p className="text-sm text-gray-300">
             This table shows match JSON data only, without database enrichment.
           </p>
-          <MatchTableControls settings={settings} setSettings={setSettings} />
-          <DraftMatchTable compiled={compiled} settings={settings} />
+          <DraftMatchTable compiled={compiled} settings={settings} setSettings={setSettings} />
         </div>
       )}
     </details>

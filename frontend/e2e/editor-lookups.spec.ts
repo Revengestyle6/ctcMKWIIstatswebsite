@@ -5,6 +5,10 @@ const codes = Array.from(
   (_, index) => `1000-2000-${String(index).padStart(4, "0")}`
 );
 const tracks = Array.from({ length: 12 }, (_, index) => `Track ${index + 1}`);
+const lorenziPng = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC",
+  "base64"
+);
 const match = {
   league: "gsc",
   season: "s16",
@@ -190,11 +194,68 @@ test("the live match table follows race entry without running review", async ({ 
   expect(reviewRequests).toEqual([]);
 });
 
+test("Lorenzi defaults to Legacy and generates a downloadable V2 table with custom settings", async ({
+  page,
+}) => {
+  const renders: string[] = [];
+  await prepare(page);
+  await page.route("**/api/matches/lorenzi-table", async (route) => {
+    renders.push(route.request().postData() ?? "");
+    await route.fulfill({ body: lorenziPng, contentType: "image/png" });
+  });
+  const draft = structuredClone(match);
+  Object.assign(draft.teams.A.players[codes[0]], { mii_name: "Fable", flag: "us", penalties: 2 });
+  await upload(page, draft);
+  const live = page.locator("details").filter({ hasText: "Live Match Table" });
+  await live.getByText("Live Match Table", { exact: true }).click();
+  await live.getByRole("button", { name: "Lorenzi Table" }).click();
+  const dialog = page.getByRole("dialog", { name: "Lorenzi Table" });
+  await expect(dialog.getByLabel("Renderer")).toHaveValue("legacy");
+  await expect(dialog.getByLabel("Score columns")).toHaveValue("gp");
+  await expect(dialog.getByLabel("Background image")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Generate table" }).click();
+  const download = dialog.getByRole("link", { name: "Download PNG" });
+  await expect(download).toBeVisible();
+  expect(renders[0]).toContain("Fable [us] 60|60|60-2");
+  expect(renders[0]).not.toContain(codes[0]);
+
+  await dialog.getByLabel("Renderer").selectOption("v2");
+  await expect(download).toHaveCount(0);
+  await dialog.getByLabel("Score columns").selectOption("race");
+  await dialog.getByLabel("Title", { exact: true }).fill("Cup final");
+  await dialog.getByLabel("Font").selectOption("Roboto");
+  await dialog.getByLabel("Resolution").selectOption("2");
+  await dialog.getByLabel("Background image", { exact: true }).setInputFiles({
+    name: "backdrop.png",
+    mimeType: "image/png",
+    buffer: lorenziPng,
+  });
+  await dialog.getByRole("button", { name: "Generate table" }).click();
+  const preview = dialog.getByRole("img", { name: "Generated Lorenzi match table" });
+  await expect(preview).toBeVisible();
+  await expect(preview).toHaveJSProperty("naturalWidth", 1);
+  await expect(download).toHaveAttribute("download", "Cup-final.png");
+  expect(renders[1]).toContain('"renderer":"v2"');
+  expect(renders[1]).toContain("#title Cup final");
+  expect(renders[1]).toContain(`Fable [us] ${Array(12).fill(15).join("|")} (-2)`);
+  expect(renders[1]).toContain('"font":"Roboto"');
+  expect(renders[1]).toContain('"resolutionScale":2');
+  expect(renders[1]).toContain('filename="backdrop.png"');
+  const downloadEvent = page.waitForEvent("download");
+  await download.click();
+  expect((await downloadEvent).suggestedFilename()).toBe("Cup-final.png");
+});
+
 test("review shows the database preview while race entry keeps its live table", async ({
   page,
 }) => {
   await prepare(page);
   const reviewRequests: string[] = [];
+  let lorenziRequest = "";
+  await page.route("**/api/matches/lorenzi-table", async (route) => {
+    lorenziRequest = route.request().postData() ?? "";
+    await route.fulfill({ body: lorenziPng, contentType: "image/png" });
+  });
   await page.route("**/api/matches/new-entries", (route) => {
     reviewRequests.push("new-entries");
     return route.fulfill({ json: { new_entries: [] } });
@@ -252,6 +313,13 @@ test("review shows the database preview while race entry keeps its live table", 
   const submit = review.getByRole("button", { name: "Submit for admin review", exact: true });
   await expect(review.getByRole("button", { name: "Draft (JSON)", exact: true })).toHaveCount(0);
   await expect(review.getByText("Database track", { exact: true })).toBeVisible();
+  await review.getByRole("button", { name: "Lorenzi Table" }).click();
+  const lorenzi = page.getByRole("dialog", { name: "Lorenzi Table" });
+  await lorenzi.getByRole("button", { name: "Generate table" }).click();
+  await expect(lorenzi.getByRole("link", { name: "Download PNG" })).toBeVisible();
+  expect(lorenziRequest).toContain("Database player 15");
+  expect(lorenziRequest).not.toContain(codes[0]);
+  await lorenzi.getByRole("button", { name: "Close" }).click();
   const databasePlayer = review.getByRole("link", { name: "Database player", exact: true });
   await expect(databasePlayer).toHaveClass(/hover:text-blue-200/);
   await expect(submit).toBeEnabled();
