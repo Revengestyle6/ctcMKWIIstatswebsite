@@ -1,3 +1,4 @@
+import type { LeagueCode } from "../../config/leagues";
 import {
   type AggregateAward,
   type AggregateScore,
@@ -44,17 +45,30 @@ export type TeamMissingPlayerResultJson = {
   reason: MissingPlayerReason;
 };
 
+export const scrimmageTrackPools = {
+  regular: { label: "Regular tracks", league: "gsc" },
+  custom: { label: "Custom tracks", league: "ctc" },
+  all: { label: "All tracks", league: "ctc" },
+} as const satisfies Record<string, { label: string; league: LeagueCode }>;
+
+export type ScrimmageTrackPool = keyof typeof scrimmageTrackPools;
+
+export function isScrimmageTrackPool(value: unknown): value is ScrimmageTrackPool {
+  return typeof value === "string" && Object.hasOwn(scrimmageTrackPools, value);
+}
+
 export type MatchJson = {
   score_source?: "accounted" | "unaccounted";
   entry_mode?: "gp" | "totals";
   title_str?: string;
   format?: string;
   races_played?: number;
-  league?: string;
-  season?: string;
-  division?: string;
+  league?: string | null;
+  season?: string | null;
+  division?: string | null;
   match_number?: number;
-  match_type?: "regular" | "playoff";
+  match_type?: "regular" | "playoff" | null;
+  scrimmage_track_pool?: ScrimmageTrackPool;
   result_type?: "played" | "free_win" | "mutual_tie";
   free_win_winner?: string;
   playoff_format?: "three_team" | "four_team";
@@ -69,6 +83,35 @@ export type MatchJson = {
   review_notes?: string;
   [key: string]: unknown;
 };
+
+export function isScrimmageMatch(match: MatchJson): boolean {
+  return (
+    match.league === null &&
+    match.season === null &&
+    match.division === null &&
+    match.match_type === null
+  );
+}
+
+export function scrimmageMatch(match: MatchJson, trackPool: ScrimmageTrackPool): MatchJson {
+  const wasSpecialResult = match.result_type === "free_win" || match.result_type === "mutual_tie";
+  return {
+    ...match,
+    league: null,
+    season: null,
+    division: null,
+    match_type: null,
+    scrimmage_track_pool: trackPool,
+    playoff_format: undefined,
+    playoff_stage: undefined,
+    playoff_series_number: undefined,
+    series_match_number: undefined,
+    best_of: undefined,
+    result_type: "played",
+    free_win_winner: undefined,
+    races_played: wasSpecialResult && !match.races_played ? 12 : match.races_played,
+  };
+}
 
 function isJsonObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -165,6 +208,7 @@ export function normalizeMatchForEditor(match: MatchJson): MatchJson {
     normalized.match_number = legacyWeek;
   }
   delete normalized.week;
+  if (!isScrimmageMatch(normalized)) delete normalized.scrimmage_track_pool;
   if (normalized.result_type === "free_win") {
     const teams = Object.entries(normalized.teams ?? {});
     const winner = teams.find(

@@ -45,7 +45,7 @@ function deferred() {
   return { promise, resolve };
 }
 
-async function upload(page: Page, document = match) {
+async function upload(page: Page, document: object = match) {
   await page.locator('input[type="file"]').setInputFiles({
     name: "match.json",
     mimeType: "application/json",
@@ -61,6 +61,7 @@ async function prepare(
     unknown?: string[];
     enrichment?: Promise<void>;
     staleFirstBatch?: boolean;
+    firstTrackLeague?: string;
   } = {}
 ) {
   const counts = { batches: 0, trackFallbacks: 0, enrichments: 0 };
@@ -97,7 +98,7 @@ async function prepare(
         json = tracks.map((name, index) => ({
           track_id: index + 1,
           name,
-          league: "gsc",
+          league: index === 0 ? (options.firstTrackLeague ?? "gsc") : "gsc",
           aliases: [],
         }));
         break;
@@ -246,6 +247,126 @@ test("Lorenzi defaults to Legacy and generates a downloadable V2 table with cust
   expect((await downloadEvent).suggestedFilename()).toBe("Cup-final.png");
 });
 
+test("scrimmages keep race validation and table exports without entering upload review", async ({
+  page,
+}) => {
+  const posts: string[] = [];
+  let renderedTable = "";
+  page.on("request", (request) => {
+    if (request.method() === "POST") posts.push(new URL(request.url()).pathname);
+  });
+  const { counts, memberships } = await prepare(page, { firstTrackLeague: "ctc" });
+  await page.route("**/api/matches/lorenzi-table", (route) => {
+    renderedTable = route.request().postData() ?? "";
+    return route.fulfill({ body: lorenziPng, contentType: "image/png" });
+  });
+
+  const mode = page.getByRole("group", { name: "Mode", exact: true });
+  const leagueMode = mode.getByRole("button", { name: "League", exact: true });
+  const scrimmageMode = mode.getByRole("button", { name: "Scrim", exact: true });
+  await expect(leagueMode).toHaveAttribute("aria-pressed", "true");
+  const backBounds = await page.getByRole("link", { name: "Back", exact: true }).boundingBox();
+  const pagesBounds = await page.getByRole("button", { name: "Pages", exact: true }).boundingBox();
+  const modeBounds = await mode.boundingBox();
+  if (!backBounds || !pagesBounds || !modeBounds)
+    throw new Error("Expected Back, Pages, and the switch to be visible.");
+  expect(modeBounds.x).toBeGreaterThan(pagesBounds.x + pagesBounds.width);
+  expect(modeBounds.y + modeBounds.height / 2).toBeCloseTo(pagesBounds.y + pagesBounds.height / 2);
+  expect(modeBounds.y + modeBounds.height / 2).toBeCloseTo(backBounds.y + backBounds.height / 2);
+  expect(modeBounds.height).toBe(42);
+  const leagueBounds = await leagueMode.boundingBox();
+  if (!leagueBounds) throw new Error("Expected the League button to be visible.");
+  expect(leagueBounds.width).toBe((await scrimmageMode.boundingBox())?.width);
+  await expect(leagueMode.getByText("League", { exact: true })).toHaveCSS(
+    "transform",
+    "matrix(1.15, 0, 0, 1.15, 0, 0)"
+  );
+  await expect(page.getByText("Mode", { exact: true })).toHaveCount(0);
+  await expect(leagueMode).toHaveCSS("background-color", "rgb(251, 191, 36)");
+  await scrimmageMode.click();
+  const pool = page.getByRole("combobox", { name: "Track pool", exact: true });
+  await expect(pool).toHaveValue("regular");
+  const draft = structuredClone(match);
+  draft.teams.A.table_tag_str = "Weekend Crew";
+  draft.teams.A.players["NEW-1"] = { ...draft.teams.A.players[codes[0]], mii_name: "Guest" };
+  delete draft.teams.A.players[codes[0]];
+  await upload(page, { ...draft, match_number: undefined, match_type: "regular" });
+  await expect(page.getByText("match.json", { exact: true })).toBeVisible();
+
+  for (const label of [/^league$/i, /^season$/i, /^division$/i, /^match type$/i]) {
+    const field = page.getByLabel(label, { exact: true });
+    await expect(field).toBeDisabled();
+    await expect(field).toHaveValue("");
+  }
+  await expect(page.getByLabel("Match number (optional)")).toBeEditable();
+  await expect(page.getByLabel("Match number (optional)")).toHaveValue("");
+  const validation = page.getByRole("region", { name: "Validation" });
+  const suggestedTracks = page.locator("#track-options option");
+  await expect(
+    validation.getByText(/Race 1 track Track 1 is outside.*Regular tracks/)
+  ).toBeVisible();
+  await expect(suggestedTracks).toHaveCount(11);
+  await expect(suggestedTracks.first()).toHaveAttribute("value", tracks[1]);
+
+  await pool.selectOption("custom");
+  await expect(page.locator("html")).toHaveAttribute("data-league", "ctc");
+  await expect(scrimmageMode).toHaveCSS("background-color", "rgb(96, 165, 250)");
+  await expect(
+    validation.getByText(/Race 2 track Track 2 is outside.*Custom tracks/)
+  ).toBeVisible();
+  await expect(suggestedTracks).toHaveCount(1);
+  await expect(suggestedTracks.first()).toHaveAttribute("value", tracks[0]);
+
+  await pool.selectOption("regular");
+  await expect(page.locator("html")).toHaveAttribute("data-league", "gsc");
+  await pool.selectOption("all");
+  await expect(page).toHaveURL(/\bleague=ctc\b/);
+  await expect(page.locator('img[src^="/media/leagues/ctc/backgrounds/"]')).toHaveCount(1);
+  await expect(suggestedTracks).toHaveCount(12);
+  await expect(validation.getByText("0 errors / 0 warnings")).toBeVisible();
+  const reviewButtons = page.getByRole("button", { name: "Review & Upload" });
+  await expect(reviewButtons).toHaveCount(2);
+  for (const button of await reviewButtons.all()) await expect(button).toBeDisabled();
+
+  await page.getByLabel("Race 1 track", { exact: true }).clear();
+  await expect(validation.getByText("Race 1 needs a track.", { exact: false })).toBeVisible();
+  const live = page.locator("details").filter({ hasText: "Live Match Table" });
+  await live.getByText("Live Match Table", { exact: true }).click();
+  await expect(live.getByRole("row").filter({ hasText: "Guest" })).toContainText("180");
+  await live.getByRole("button", { name: "Lorenzi Table" }).click();
+  const lorenzi = page.getByRole("dialog", { name: "Lorenzi Table" });
+  await lorenzi.getByRole("button", { name: "Generate table" }).click();
+  await expect(lorenzi.getByRole("link", { name: "Download PNG" })).toBeVisible();
+  expect(renderedTable).toContain("Guest 60|60|60");
+  await lorenzi.getByRole("button", { name: "Close" }).click();
+
+  const downloadEvent = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download JSON" }).click();
+  const stream = await (await downloadEvent).createReadStream();
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream) chunks.push(chunk);
+  const exported = JSON.parse(Buffer.concat(chunks).toString());
+  expect(exported).toMatchObject({
+    league: null,
+    season: null,
+    division: null,
+    match_type: null,
+    scrimmage_track_pool: "all",
+  });
+  expect(exported).not.toHaveProperty("match_number");
+
+  await page.goto("/json-editor?league=gsc");
+  await expect(leagueMode).toHaveAttribute("aria-pressed", "true");
+  await upload(page, exported);
+  await expect(scrimmageMode).toHaveAttribute("aria-pressed", "true");
+  await expect(pool).toHaveValue("all");
+  await expect(page.locator("html")).toHaveAttribute("data-league", "ctc");
+  await expect(validation.getByText("Race 1 needs a track.", { exact: false })).toBeVisible();
+  expect(memberships).toEqual([]);
+  expect(counts.batches).toBe(0);
+  expect(posts).toEqual(["/api/matches/lorenzi-table"]);
+});
+
 test("review shows the database preview while race entry keeps its live table", async ({
   page,
 }) => {
@@ -327,6 +448,17 @@ test("review shows the database preview while race entry keeps its live table", 
   await page.getByLabel("Race 1 track", { exact: true }).fill(tracks[1]);
   await expect(live.getByRole("row").filter({ hasText: /R1\s*Track 2/ })).toBeVisible();
   await expect(review.getByText("Database track", { exact: true })).toBeVisible();
+
+  const mode = page.getByRole("group", { name: "Mode", exact: true });
+  await mode.getByRole("button", { name: "Scrim", exact: true }).click();
+  await expect(review).toHaveCount(0);
+  await expect(submit).toHaveCount(0);
+  await mode.getByRole("button", { name: "League", exact: true }).click();
+  await expect(page.getByLabel(/^Season/i)).toHaveValue("");
+  await expect(page.getByLabel(/^Division/i)).toHaveValue("");
+  await expect(page.getByRole("button", { name: "Review & Upload" }).first()).toBeDisabled();
+  await expect(live.getByRole("row").filter({ hasText: /R1\s*Track 2/ })).toBeVisible();
+  await expect(submit).toHaveCount(0);
   expect(reviewRequests).toEqual(["new-entries", "preview"]);
 });
 

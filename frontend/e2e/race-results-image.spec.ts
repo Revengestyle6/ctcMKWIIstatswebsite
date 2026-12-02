@@ -77,6 +77,49 @@ async function copyResultsImage(page: Page, base64: string) {
   }, base64);
 }
 
+test("extracts an authorized scrimmage image into the live scorecard", async ({ page }) => {
+  await page.route("**/api/**", (route) => {
+    const request = route.request();
+    switch (new URL(request.url()).pathname) {
+      case "/api/auth/session":
+        return route.fulfill({ json: { authenticated: true, admin: { role: "admin" } } });
+      case "/api/admin/race-results-image":
+        return route.fulfill({
+          json:
+            request.method() === "GET"
+              ? { enabled: true }
+              : { rows: [{ position: 1, name: "Alice", suggestions: [] }] },
+        });
+      default:
+        return route.fulfill({ json: [] });
+    }
+  });
+  await page.goto("/json-editor?league=gsc");
+  await page.getByRole("button", { name: "Scrim", exact: true }).click();
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "scrimmage.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(
+      JSON.stringify({
+        tracks: ["First Track"],
+        teams: { A: { players: { alice: { mii_name: "Alice" } } } },
+      })
+    ),
+  });
+  const uploader = page.getByRole("region", { name: "Image extraction for Race 1" });
+  await uploader.getByLabel("Choose results image").setInputFiles({
+    name: "results.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(await drawResults(page, false), "base64"),
+  });
+  await uploader.getByRole("button", { name: "Run Extraction" }).click();
+  await expect(page.getByLabel("Player in position 1", { exact: true })).toHaveValue("A::alice");
+  const live = page.locator("details").filter({ hasText: "Live Match Table" });
+  await live.getByText("Live Match Table", { exact: true }).click();
+  await expect(live.getByRole("row").filter({ hasText: "Alice" })).toContainText("15");
+  await expect(page.getByRole("button", { name: "Review & Upload" }).first()).toBeDisabled();
+});
+
 test("extracts selected, pasted, and dropped images directly into the selected race", async ({
   page,
   context,

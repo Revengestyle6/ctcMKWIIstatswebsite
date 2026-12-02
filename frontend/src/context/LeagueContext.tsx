@@ -18,7 +18,7 @@ const LEAGUE_SCOPED_PARAMS = [
 interface LeagueContextValue {
   league: LeagueCode;
   config: LeagueConfig;
-  setLeague: (league: LeagueCode) => void;
+  setLeague: (league: LeagueCode, options?: { replace: boolean }) => void;
   leaguePath: (path: string) => string;
 }
 
@@ -87,12 +87,12 @@ export function LeagueProvider({ children }: { children: ReactNode }) {
   }, [config, league, location.pathname, location.search, navigate, queryLeague]);
 
   const setLeague = useCallback(
-    (nextLeague: LeagueCode) => {
+    (nextLeague: LeagueCode, options?: { replace: boolean }) => {
       if (nextLeague === league) return;
       const params = new URLSearchParams(location.search);
       params.set("league", nextLeague);
       for (const key of LEAGUE_SCOPED_PARAMS) params.delete(key);
-      navigate({ pathname: location.pathname, search: params.toString() });
+      navigate({ pathname: location.pathname, search: params.toString() }, options);
     },
     [league, location.pathname, location.search, navigate]
   );

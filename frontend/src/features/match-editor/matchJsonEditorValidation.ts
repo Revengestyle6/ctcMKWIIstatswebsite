@@ -10,9 +10,12 @@ import { identityTextKey } from "../../identityText";
 import type { MatchDetail } from "../match-history/matchHistoryViews";
 import {
   allPlayers,
+  isScrimmageMatch,
   type MatchJson,
   type RaceDraft,
   SCORE_TABLES,
+  type ScrimmageTrackPool,
+  scrimmageTrackPools,
   teamTag,
 } from "./matchJsonEditorModel";
 import { aggregateIssues } from "./unaccountedMatchModel";
@@ -237,8 +240,8 @@ export function metadataValue(field: "league" | "season" | "division", value: st
   return value;
 }
 
-export function normalized(value: string | undefined): string {
-  return identityTextKey(value);
+export function normalized(value: string | null | undefined): string {
+  return identityTextKey(value ?? undefined);
 }
 
 export function findTeamScope(scopes: TeamScope[], value: string): TeamScope | undefined {
@@ -264,6 +267,27 @@ export function isTrackIdentifier(value: string): boolean {
 export function trackOptionMatches(track: TrackOption, value: string): boolean {
   const expected = normalized(value);
   return [track.name, ...track.aliases].some((name) => normalized(name) === expected);
+}
+
+export function trackInScrimmagePool(track: TrackOption, pool: ScrimmageTrackPool): boolean {
+  const league = normalized(track.league);
+  return pool === "all"
+    ? league === "ctc" || league === "gsc"
+    : league === scrimmageTrackPools[pool].league;
+}
+
+export function scrimmageTrackStatus(
+  options: readonly TrackOption[],
+  name: string,
+  pool: ScrimmageTrackPool
+): "allowed" | "outside" | "unknown" {
+  let found = false;
+  for (const track of options) {
+    if (!trackOptionMatches(track, name)) continue;
+    if (trackInScrimmagePool(track, pool)) return "allowed";
+    found = true;
+  }
+  return found ? "outside" : "unknown";
 }
 
 export function newEntryDescription(entry: NewEntry): {
@@ -400,6 +424,7 @@ export function validation(
   compiledMatch: MatchJson = match
 ): Issue[] {
   const issues: Issue[] = [];
+  const scrimmage = isScrimmageMatch(match);
   const isSpecial = match.result_type === "free_win" || match.result_type === "mutual_tie";
   const players = isSpecial ? [] : allPlayers(match);
   const playersByKey = new Map(players.map((player) => [player.playerKey, player]));
@@ -433,9 +458,11 @@ export function validation(
     );
   const newEntryIssue = (approved: boolean, pendingMessage: string, approvedMessage: string) =>
     issues.push({ level: "warning", message: approved ? approvedMessage : pendingMessage });
-  if (!match.league) issues.push({ level: "error", message: "League is missing." });
-  if (!match.season) issues.push({ level: "error", message: "Season is missing." });
-  if (!match.division) issues.push({ level: "error", message: "Division is missing." });
+  if (!scrimmage) {
+    if (!match.league) issues.push({ level: "error", message: "League is missing." });
+    if (!match.season) issues.push({ level: "error", message: "Season is missing." });
+    if (!match.division) issues.push({ level: "error", message: "Division is missing." });
+  }
   const isPlayoff = match.match_type === "playoff";
   const teamCount = Object.keys(match.teams ?? {}).length;
   if (isSpecial && teamCount !== 2)
@@ -456,7 +483,11 @@ export function validation(
         message: "Select the team receiving the free win.",
       });
   }
-  if (!isPlayoff && (!Number.isInteger(match.match_number) || Number(match.match_number) < 1))
+  if (
+    !scrimmage &&
+    !isPlayoff &&
+    (!Number.isInteger(match.match_number) || Number(match.match_number) < 1)
+  )
     issues.push({
       level: "error",
       message: "Match number is required and must be a positive whole number.",
@@ -634,7 +665,7 @@ export function validation(
       issues.push({ level: "error", message: `Team tag ${tag} is configured more than once.` });
     configuredTeamTags.set(normalizedTag, teamKey);
   });
-  if (teamsLoaded) {
+  if (!scrimmage && teamsLoaded) {
     Object.entries(match.teams ?? {}).forEach(([teamKey, team]) => {
       const tag = teamTag(teamKey, team);
       const resolved = findTeamScope(selectedTeamScope, tag);
@@ -677,8 +708,8 @@ export function validation(
   });
   players.forEach(({ playerKey, friendCode, player }) => {
     const name = player.lounge_name || player.mii_name || friendCode;
-    const identity = identities[playerKey];
-    if (!validFriendCode(friendCode))
+    const identity = scrimmage ? undefined : identities[playerKey];
+    if (!scrimmage && !validFriendCode(friendCode))
       issues.push({
         level: "error",
         message:
@@ -696,6 +727,7 @@ export function validation(
       });
     friendCodes.set(friendCode, playerKey);
     if (
+      !scrimmage &&
       validFriendCode(friendCode) &&
       identity?.status !== "confirmed" &&
       identity?.status !== "new"
@@ -771,7 +803,21 @@ export function validation(
           level: "error",
           message: `${label} track ${race.trackName.trim()} is an unresolved track identifier. Replace it with the track's proper name.`,
         });
-      else if (tracksLoaded) {
+      else if (tracksLoaded && scrimmage) {
+        const pool = match.scrimmage_track_pool ?? "all";
+        const status = scrimmageTrackStatus(trackOptions, race.trackName, pool);
+        if (status === "outside") {
+          issues.push({
+            level: "error",
+            message: `${label} track ${race.trackName} is outside the selected track pool (${scrimmageTrackPools[pool].label}).`,
+          });
+        } else if (status === "unknown") {
+          issues.push({
+            level: "warning",
+            message: `${label} track ${race.trackName} was not found in the track catalog. Check the name.`,
+          });
+        }
+      } else if (tracksLoaded) {
         const matchingTrack = trackOptions.find((track) =>
           trackOptionMatches(track, race.trackName)
         );
