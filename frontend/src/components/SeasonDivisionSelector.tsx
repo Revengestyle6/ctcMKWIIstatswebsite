@@ -11,6 +11,7 @@ interface SeasonDivisionSelectorProps {
   onDivisionChange: (division: string) => void;
   className?: string;
   compact?: boolean;
+  children?: React.ReactNode;
 }
 
 export default function SeasonDivisionSelector({
@@ -23,8 +24,11 @@ export default function SeasonDivisionSelector({
   onDivisionChange,
   className = "",
   compact = false,
+  children,
 }: SeasonDivisionSelectorProps): React.JSX.Element {
-  const layout = compact ? "grid grid-cols-2 gap-2" : "flex flex-col gap-4 sm:flex-row";
+  const layout = compact
+    ? `grid grid-cols-2 gap-2 ${children ? "sm:grid-cols-3" : ""}`
+    : "flex flex-col gap-4 sm:flex-row";
   const labelClass = `mb-1 block font-semibold ${compact ? "text-xs" : ""}`;
   const selectClass = `rounded-md border border-gray-400 bg-white text-black focus:outline-none focus:ring-2 focus:ring-blue-500 ${compact ? "w-full min-w-0 px-2 py-1.5 text-sm" : "min-w-40 px-4 py-2"}`;
   return (
@@ -66,6 +70,7 @@ export default function SeasonDivisionSelector({
           ))}
         </select>
       </div>
+      {children}
     </div>
   );
 }

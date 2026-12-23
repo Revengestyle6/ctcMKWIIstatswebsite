@@ -1,4 +1,4 @@
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date
 from itertools import combinations
 from random import Random
@@ -73,19 +73,30 @@ def generate_schedule(format_code, roster, seed):
             for a, b in pairs:
                 _add_pair(document, week, (a, b), "generated")
     else:
-        home, away = groups
-        random.shuffle(home)
-        random.shuffle(away)
-        for week, left, right in zip(SAME_CONFERENCE_WEEKS, _circle(home), _circle(away)):
+        first_group, second_group = groups
+        random.shuffle(first_group)
+        random.shuffle(second_group)
+        for week, left, right in zip(
+            SAME_CONFERENCE_WEEKS, _circle(first_group), _circle(second_group)
+        ):
             for pair in left + right:
                 _add_pair(document, week, pair, "generated")
-        rounds = list(range(4))
+        group_size = len(second_group)
+        rounds = list(range(group_size))
         random.shuffle(rounds)
-        first_hosts = set(random.sample(rounds, 2))
+        # Draw disjoint host pairings independently of the fixture rounds. Each team
+        # in either conference hosts half of its cross-conference fixtures.
+        host_order = random.sample(second_group, group_size)
+        host_offsets = random.sample(range(group_size), group_size // 2)
+        first_group_hosts = {
+            (entry, host_order[(index + offset) % group_size])
+            for index, entry in enumerate(first_group)
+            for offset in host_offsets
+        }
         for number, offset in zip((3, 4, 7, 8), rounds):
-            for index, entry in enumerate(home):
-                pair = (entry, away[(index + offset) % 4])
-                if offset not in first_hosts:
+            for index, entry in enumerate(first_group):
+                pair = (entry, second_group[(index + offset) % group_size])
+                if pair not in first_group_hosts:
                     pair = pair[::-1]
                 document["weeks"][(number - 1) // 2]["fixtures"].append(
                     _fixture(number, pair, "generated", True)
@@ -368,3 +379,19 @@ def validate_schedule(document, roster, conference_based):
     if not complete and document["origin"] == "generated":
         raise ValueError("Generated schedules must include all matchups and byes.")
     return result, complete
+
+
+def validate_generated_hosting(document):
+    if document["origin"] != "generated":
+        return
+
+    balance = Counter()
+    for week in document["weeks"]:
+        for fixture in week["fixtures"]:
+            if not fixture["sides_known"]:
+                raise ValueError("Every generated fixture needs a home and away team.")
+            home, away = fixture["teams"]
+            balance[home] += 1
+            balance[away] -= 1
+    if any(balance.values()):
+        raise ValueError("Each team must host half of its fixtures in a generated schedule.")

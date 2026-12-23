@@ -41,10 +41,10 @@ export default function ScheduleWeekTable({
                 Match
               </th>
               <th scope="col" className="px-2 py-1 font-medium">
-                Team
+                Home
               </th>
               <th scope="col" className="px-2 py-1 font-medium">
-                Opponent
+                Away
               </th>
               <th scope="col" className="w-28 px-2 py-1 text-right font-medium sm:w-32">
                 Result
@@ -65,15 +65,25 @@ export default function ScheduleWeekTable({
                   <th scope="row" className="px-2 py-1.5 font-semibold tabular-nums">
                     M{fixture.number}
                   </th>
-                  <td className="break-words px-2 py-1.5">
-                    <TeamName team={teams.get(first)} id={first} />
-                    {fixture.sides_known ? (
-                      <span className="ml-1 text-[0.7rem] text-gray-400">Home</span>
-                    ) : null}
-                  </td>
-                  <td className="break-words px-2 py-1.5">
-                    <TeamName team={teams.get(second)} id={second} />
-                  </td>
+                  {fixture.sides_known ? (
+                    <>
+                      <td className="break-words px-2 py-1.5">
+                        <TeamName team={teams.get(first)} id={first} />
+                      </td>
+                      <td className="break-words px-2 py-1.5">
+                        <TeamName team={teams.get(second)} id={second} />
+                      </td>
+                    </>
+                  ) : (
+                    <td colSpan={2} className="break-words px-2 py-1.5">
+                      <TeamName team={teams.get(first)} id={first} />
+                      <span className="mx-1.5 text-gray-400">vs</span>
+                      <TeamName team={teams.get(second)} id={second} />
+                      <span className="ml-2 inline-block text-[0.7rem] text-gray-400">
+                        {result ? "Host unrecorded" : "Host TBD"}
+                      </span>
+                    </td>
+                  )}
                   <td className="px-2 py-1.5 text-right tabular-nums">
                     {result ? (
                       <span className="inline-flex items-baseline gap-1 whitespace-nowrap">

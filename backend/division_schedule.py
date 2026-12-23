@@ -8,6 +8,7 @@ from schedule_format import (
     fixture_key,
     generate_schedule,
     reconstruct_schedule,
+    validate_generated_hosting,
     validate_schedule,
 )
 from sqlalchemy import select
@@ -205,6 +206,7 @@ def preview_schedule(session, scope, action, draft=None):
             if isinstance(existing, dict):
                 week["start_date"] = existing.get("start_date")
     document, _ = validate_schedule(document, roster, division.is_conference_based)
+    validate_generated_hosting(document)
     return _response(division, season, entries, document, matches)
 
 
@@ -217,6 +219,7 @@ def save_schedule(session, scope, draft, revision, *, publish):
     document, complete = validate_schedule(
         draft, _roster(entries, division), division.is_conference_based
     )
+    validate_generated_hosting(document)
     document["complete"] = complete
     matches = _matches(session, division)
     if publish:
