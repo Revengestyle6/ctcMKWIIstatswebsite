@@ -29,6 +29,12 @@ export type ScheduleTeam = {
   conference_id: number | null;
 };
 
+export type ScheduleTeamLabels = "names" | "tags";
+
+export function scheduleTeamLabel(team: ScheduleTeam, labels: ScheduleTeamLabels): string {
+  return labels === "tags" ? team.tag || team.name : team.name || team.tag;
+}
+
 export type FixtureResult = {
   id: number;
   type: "played" | "free_win" | "mutual_tie";

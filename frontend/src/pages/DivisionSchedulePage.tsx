@@ -6,7 +6,12 @@ import { LeagueHeaderControls } from "../components/LeagueHeaderControls";
 import SeasonDivisionSelector from "../components/SeasonDivisionSelector";
 import { useLeague } from "../context/LeagueContext";
 import ScheduleWeekTable from "../features/schedule/ScheduleWeekTable";
-import { type PublicSchedule, schedulePath } from "../features/schedule/scheduleTypes";
+import {
+  type PublicSchedule,
+  type ScheduleTeamLabels,
+  schedulePath,
+  scheduleTeamLabel,
+} from "../features/schedule/scheduleTypes";
 import { useSeasonDivision } from "../hooks/useSeasonDivision";
 
 const weekDate = new Intl.DateTimeFormat(undefined, {
@@ -15,6 +20,7 @@ const weekDate = new Intl.DateTimeFormat(undefined, {
   year: "numeric",
   timeZone: "UTC",
 });
+const teamLabelOptions = ["names", "tags"] as const;
 
 function DivisionSchedule({
   season,
@@ -22,12 +28,14 @@ function DivisionSchedule({
   response,
   error,
   filter,
+  teamLabels,
 }: {
   season: string;
   division: string;
   response?: PublicSchedule;
   error?: string;
   filter: number | null;
+  teamLabels: ScheduleTeamLabels;
 }) {
   if (error)
     return (
@@ -79,12 +87,9 @@ function DivisionSchedule({
               <header className="flex flex-wrap items-baseline justify-between gap-x-3 border-b border-white/15 bg-white/5 px-3 py-1.5">
                 <h2 className="font-bold">{label}</h2>
                 {week.start_date ? (
-                  <span className="text-xs text-gray-300">
-                    Suggested start ·{" "}
-                    <time dateTime={week.start_date}>
-                      {weekDate.format(new Date(week.start_date))}
-                    </time>
-                  </span>
+                  <time dateTime={week.start_date} className="text-xs text-gray-300">
+                    {weekDate.format(new Date(week.start_date))}
+                  </time>
                 ) : null}
               </header>
               <ScheduleWeekTable
@@ -93,6 +98,7 @@ function DivisionSchedule({
                 results={response.results}
                 season={season}
                 division={division}
+                teamLabels={teamLabels}
               />
             </section>
           );
@@ -127,6 +133,7 @@ export default function DivisionSchedulePage() {
     error?: string;
   }>();
   const [filter, setFilter] = useState<number | null>(null);
+  const [teamLabels, setTeamLabels] = useState<ScheduleTeamLabels>("names");
   const current = schedule?.key === scopeKey ? schedule : undefined;
   const teams = current?.data?.schedule ? current.data.teams : [];
   const standingsPath = `/standings?${new URLSearchParams({ season, division })}`;
@@ -169,9 +176,10 @@ export default function DivisionSchedulePage() {
             <LeagueHeaderControls />
           </div>
           <h1 className="mt-1 text-3xl font-black sm:text-4xl">Division Schedule</h1>
-          <div className="mt-3 max-w-2xl">
+          <div className="mt-3 flex flex-wrap items-end gap-x-4 gap-y-2.5">
             <SeasonDivisionSelector
               compact
+              className="w-full max-w-2xl md:flex-1"
               season={season}
               division={division}
               seasons={scope.seasons}
@@ -206,12 +214,32 @@ export default function DivisionSchedulePage() {
                   <option value="">All teams</option>
                   {teams.map((team) => (
                     <option key={team.id} value={team.id}>
-                      {team.name || team.tag}
+                      {scheduleTeamLabel(team, teamLabels)}
                     </option>
                   ))}
                 </select>
               </div>
             </SeasonDivisionSelector>
+            <fieldset>
+              <legend className="mb-1 text-xs font-semibold">Team labels</legend>
+              <div className="inline-flex rounded-md border border-white/20 bg-black/40 p-0.5">
+                {teamLabelOptions.map((option) => (
+                  <label key={option} className="cursor-pointer">
+                    <input
+                      type="radio"
+                      name="schedule-team-labels"
+                      value={option}
+                      checked={teamLabels === option}
+                      onChange={() => setTeamLabels(option)}
+                      className="peer sr-only"
+                    />
+                    <span className="block rounded px-3 py-1 text-sm font-semibold capitalize text-gray-300 hover:ring-1 hover:ring-white/25 peer-checked:bg-[var(--league-accent)] peer-checked:text-black peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--league-focus)]">
+                      {option}
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
           </div>
         </header>
         {scope.scopeError ? (
@@ -226,6 +254,7 @@ export default function DivisionSchedulePage() {
             response={current?.data}
             error={current?.error}
             filter={current ? filter : null}
+            teamLabels={teamLabels}
           />
         ) : null}
       </div>

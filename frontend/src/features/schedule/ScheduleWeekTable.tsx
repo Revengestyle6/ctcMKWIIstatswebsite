@@ -2,12 +2,27 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useLeague } from "../../context/LeagueContext";
 import { matchHistoryPath } from "../match-history/matchHistoryLinks";
-import type { Fixture, FixtureResult, ScheduleTeam, ScheduleWeek } from "./scheduleTypes";
+import {
+  type Fixture,
+  type FixtureResult,
+  type ScheduleTeam,
+  type ScheduleTeamLabels,
+  type ScheduleWeek,
+  scheduleTeamLabel,
+} from "./scheduleTypes";
 
-function TeamName({ team, id }: { team: ScheduleTeam | undefined; id: number }) {
+function TeamName({
+  team,
+  id,
+  labels,
+}: {
+  team?: ScheduleTeam;
+  id: number;
+  labels: ScheduleTeamLabels;
+}) {
   return (
     <span>
-      {team?.name || team?.tag || `Entry #${id}`}
+      {(team && scheduleTeamLabel(team, labels)) || `Entry #${id}`}
       {team?.status === "dropped" ? (
         <span className="ml-1 text-xs text-amber-200">Dropped</span>
       ) : null}
@@ -22,6 +37,7 @@ export default function ScheduleWeekTable({
   season,
   division,
   fixtureAction,
+  teamLabels = "names",
 }: {
   week: ScheduleWeek;
   teams: Map<number, ScheduleTeam>;
@@ -29,6 +45,7 @@ export default function ScheduleWeekTable({
   season: string;
   division: string;
   fixtureAction?: (fixture: Fixture) => ReactNode;
+  teamLabels?: ScheduleTeamLabels;
 }) {
   const { leaguePath } = useLeague();
   return (
@@ -68,17 +85,17 @@ export default function ScheduleWeekTable({
                   {fixture.sides_known ? (
                     <>
                       <td className="break-words px-2 py-1.5">
-                        <TeamName team={teams.get(first)} id={first} />
+                        <TeamName team={teams.get(first)} id={first} labels={teamLabels} />
                       </td>
                       <td className="break-words px-2 py-1.5">
-                        <TeamName team={teams.get(second)} id={second} />
+                        <TeamName team={teams.get(second)} id={second} labels={teamLabels} />
                       </td>
                     </>
                   ) : (
                     <td colSpan={2} className="break-words px-2 py-1.5">
-                      <TeamName team={teams.get(first)} id={first} />
+                      <TeamName team={teams.get(first)} id={first} labels={teamLabels} />
                       <span className="mx-1.5 text-gray-400">vs</span>
-                      <TeamName team={teams.get(second)} id={second} />
+                      <TeamName team={teams.get(second)} id={second} labels={teamLabels} />
                       <span className="ml-2 inline-block text-[0.7rem] text-gray-400">
                         {result ? "Host unrecorded" : "Host TBD"}
                       </span>
@@ -122,7 +139,7 @@ export default function ScheduleWeekTable({
       ) : null}
       {week.byes.map((bye) => (
         <p key={bye.entry} className="border-t border-white/10 px-2 py-1.5 text-xs text-gray-300">
-          Bye · <TeamName team={teams.get(bye.entry)} id={bye.entry} />
+          Bye · <TeamName team={teams.get(bye.entry)} id={bye.entry} labels={teamLabels} />
         </p>
       ))}
     </>
