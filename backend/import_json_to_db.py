@@ -1255,8 +1255,11 @@ def import_editor_match(
     session.flush()
     if match.match_type == "regular":
         validate_regular_match_number(
-            session, division.division_id, match.match_number,
-            match_team_entries(session, match.match_id), exclude_match_id=match.match_id,
+            session,
+            division.division_id,
+            match.match_number,
+            match_team_entries(session, match.match_id),
+            exclude_match_id=match.match_id,
         )
     return match
 
