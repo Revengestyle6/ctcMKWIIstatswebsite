@@ -43,7 +43,7 @@ into the initial bundle.
 flowchart TB
   Entry["index.tsx / StrictMode"] --> App["App.tsx / BrowserRouter"]
   App --> League["LeagueProvider"]
-  League --> Media["BackgroundSlideshow + lazy MusicPlayer"]
+  League --> Media["BackgroundSlideshow + lazy SiteSettings"]
   League --> Routes["Suspense + lazy route modules"]
   Routes --> Public["pages: competition and analytics"]
   Routes --> History["features/match-history"]
@@ -282,7 +282,7 @@ flowchart LR
   Config --> Branding["LeagueBrand + favicon + theme"]
   Config --> Background["BackgroundSlideshow"]
   Public --> Background
-  Public --> Music["MusicPlayer / shared audio"]
+  Public --> Music["SiteSettings / shared audio"]
   Backend["Team logo URLs from Flask"] --> Resolve["resolveAssetUrl"]
   Resolve --> TeamLogo["TeamLogo and administrator previews"]
   Public --> Build["Vite build / Firebase Hosting"]
@@ -295,12 +295,15 @@ The manifest supplies background counts. `verify:media` checks required logos,
 contiguous background names/counts, and the expected audio inventory. These are
 intentional product assets, not disposable build output.
 
-The global slideshow selects a random background on league change and, with at
-least two images, a different random image every 15 seconds. Music starts paused,
-chooses from the shared track list, and enables playback only after interaction;
-the audio element uses `preload="metadata"`. Both remain mounted around route
-changes. The initial HTML resolves the favicon before React boots, then the
-league provider maintains it. Keep those two league-resolution behaviors aligned.
+The global slideshow selects a random background on league change and rotates
+every 15 seconds while enabled. Site settings can pause rotation, play or pause
+music, adjust volume, and step through songs or backgrounds in order. The browser
+saves playback, volume, and rotation preferences in local storage.
+Music defaults to off and uses `preload="none"`. When the saved preference is on,
+the player attempts to resume and offers a manual control if autoplay is blocked.
+Both remain mounted around route changes. The initial HTML resolves the favicon
+before React boots, then the league provider maintains it. Keep those two
+league-resolution behaviors aligned.
 
 Team logos are server-managed assets. `resolveAssetUrl()` resolves `/api/` paths
 against the configured server origin while leaving other paths unchanged. The

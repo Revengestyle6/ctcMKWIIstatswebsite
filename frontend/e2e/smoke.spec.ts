@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import mediaManifest from "../media-manifest.json" with { type: "json" };
 import type { MatchDetail, MatchSummary } from "../src/features/match-history/matchHistoryViews";
 
 const routes = [
@@ -18,25 +19,98 @@ const routes = [
   "/admin/review-queue",
 ];
 
-test("site loads without a music prompt and keeps an identifiable music control", async ({
+test("site settings pause the slideshow and remember slideshow and music preferences", async ({
   page,
 }) => {
+  await page.addInitScript(() => {
+    Math.random = () => 0;
+    const play = HTMLMediaElement.prototype.play;
+    let interacted = false;
+    window.addEventListener(
+      "pointerdown",
+      () => {
+        interacted = true;
+      },
+      { capture: true }
+    );
+    HTMLMediaElement.prototype.play = function () {
+      if (!interacted) {
+        document.documentElement.dataset.autoplayBlocked = "true";
+        return Promise.reject(new DOMException("Autoplay blocked", "NotAllowedError"));
+      }
+      return play.call(this);
+    };
+  });
+  await page.clock.install();
+  const audioRequests: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname.startsWith("/media/audio/")) {
+      audioRequests.push(request.url());
+    }
+  });
   await page.goto("/?league=gsc");
 
   await expect(page.getByRole("heading", { name: "Thanks for Visiting!" })).toHaveCount(0);
-  const musicControl = page.getByRole("button", { name: /music/i });
-  await expect(musicControl).toBeVisible();
-  await expect(musicControl).toHaveAttribute("aria-pressed", "false");
-  await expect(musicControl).toHaveAccessibleName("Play music");
-  await expect(musicControl).toContainText("Music");
+  const settings = page.getByRole("button", { name: "Settings", exact: true });
+  const panel = page.getByRole("region", { name: "Site settings" });
+  const background = page.locator(".league-page-fallback img");
+  const audio = page.locator("audio");
+  await expect(panel).toBeHidden();
+  await settings.click();
+  await expect(panel).toBeVisible();
+  await panel.getByRole("button", { name: "Close settings" }).click();
+  await expect(panel).toBeHidden();
+  await settings.click();
 
-  await musicControl.hover();
-  const volume = page.getByLabel("Volume");
-  await expect(volume).toBeVisible();
-  await volume.hover();
-  await expect(volume).toBeVisible();
+  const volume = panel.getByLabel("Volume");
   await volume.fill("0.6");
+  await panel.getByRole("button", { name: "Pause slideshow" }).click();
+  const pausedImage = await background.getAttribute("src");
+  await panel.getByRole("button", { name: "Previous image" }).click();
+  const lastImage = String(mediaManifest.leagues.gsc.backgroundCount).padStart(3, "0");
+  await expect(background).toHaveAttribute(
+    "src",
+    `/media/leagues/gsc/backgrounds/${lastImage}.webp`
+  );
+  await panel.getByRole("button", { name: "Next image" }).click();
+  await expect(background).toHaveAttribute("src", pausedImage ?? "");
+  await page.clock.fastForward(20_000);
+  expect(await background.getAttribute("src")).toBe(pausedImage);
+
+  await panel.getByRole("button", { name: "Previous song" }).click();
+  const lastTrack = String(mediaManifest.sharedAudioTrackCount).padStart(2, "0");
+  await expect(audio).toHaveAttribute("src", `/media/audio/shared/track-${lastTrack}.mp3`);
+  await expect(audio).toHaveJSProperty("paused", true);
+  expect(audioRequests).toHaveLength(0);
+
+  await panel.getByRole("button", { name: "Play music" }).click();
+  await expect(audio).toHaveJSProperty("paused", false);
+  await panel.getByRole("button", { name: "Next song" }).click();
+  await expect(audio).toHaveAttribute("src", "/media/audio/shared/track-01.mp3");
+  await expect(audio).toHaveJSProperty("paused", false);
+  await expect
+    .poll(() => audio.evaluate((element) => (element as HTMLAudioElement).currentTime))
+    .toBeGreaterThan(0);
+  await page.keyboard.press("Escape");
+  await expect(panel).toBeHidden();
+
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-autoplay-blocked", "true");
+  await settings.click();
   await expect(volume).toHaveValue("0.6");
+  await expect(panel.getByRole("button", { name: "Resume slideshow" })).toBeVisible();
+  const restoredImage = await background.getAttribute("src");
+  await page.clock.fastForward(20_000);
+  expect(await background.getAttribute("src")).toBe(restoredImage);
+  await panel.getByRole("button", { name: "Resume slideshow" }).click();
+  await page.clock.fastForward(16_000);
+  await expect(background).not.toHaveAttribute("src", restoredImage ?? "");
+
+  await expect(panel.getByText("Your browser needs a click to resume music.")).toBeVisible();
+  await panel.getByRole("button", { name: "Resume music" }).click();
+  await expect(audio).toHaveJSProperty("paused", false);
+  await panel.getByRole("button", { name: "Pause music" }).click();
+  await expect(audio).toHaveJSProperty("paused", true);
 });
 
 test("top-bar navigation follows the page hierarchy and opens direct destinations", async ({

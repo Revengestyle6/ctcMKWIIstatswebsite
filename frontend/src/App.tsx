@@ -1,8 +1,11 @@
-import { type JSX, lazy, Suspense } from "react";
+import { type JSX, lazy, Suspense, useRef } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 
-import BackgroundSlideshow from "./components/BackgroundSlideshow";
+import BackgroundSlideshow, {
+  type BackgroundSlideshowControls,
+} from "./components/BackgroundSlideshow";
 import { LeagueProvider } from "./context/LeagueContext";
+import { useSitePreference } from "./hooks/useSitePreference";
 
 const BestMatchups = lazy(() => import("./pages/BestMatchups"));
 const AdminAccessPage = lazy(() => import("./pages/AdminAccessPage"));
@@ -13,7 +16,7 @@ const DivisionSchedulePage = lazy(() => import("./pages/DivisionSchedulePage"));
 const HomePage = lazy(() => import("./pages/HomePage"));
 const MatchHistory = lazy(() => import("./features/match-history/MatchHistory"));
 const MatchJsonEditor = lazy(() => import("./features/match-editor/MatchJsonEditor"));
-const MusicPlayer = lazy(() => import("./components/MusicPlayer"));
+const SiteSettings = lazy(() => import("./components/SiteSettings"));
 const PlayerDashboard = lazy(() => import("./pages/PlayerDashboard"));
 const PlayerStats = lazy(() => import("./pages/PlayerStats"));
 const StandingsPage = lazy(() => import("./pages/StandingsPage"));
@@ -44,12 +47,19 @@ function RouteFallback(): JSX.Element {
 }
 
 export default function App(): JSX.Element {
+  const [slideshowPaused, setSlideshowPaused] = useSitePreference("slideshowPaused");
+  const slideshow = useRef<BackgroundSlideshowControls>(null);
+
   return (
     <BrowserRouter>
       <LeagueProvider>
-        <BackgroundSlideshow />
+        <BackgroundSlideshow paused={slideshowPaused} ref={slideshow} />
         <Suspense fallback={null}>
-          <MusicPlayer />
+          <SiteSettings
+            slideshowPaused={slideshowPaused}
+            setSlideshowPaused={setSlideshowPaused}
+            stepBackground={(direction) => slideshow.current?.step(direction)}
+          />
         </Suspense>
         <Suspense fallback={<RouteFallback />}>
           <Routes>

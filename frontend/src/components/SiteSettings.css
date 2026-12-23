@@ -1,0 +1,95 @@
+.settings-popover {
+  background: linear-gradient(155deg, rgb(29 35 48 / 97%), rgb(15 19 28 / 98%));
+  box-shadow:
+    0 18px 44px rgb(0 0 0 / 48%),
+    inset 0 1px rgb(255 255 255 / 7%);
+  backdrop-filter: blur(12px);
+}
+
+.settings-play-button,
+.settings-play-button:hover {
+  color: #111827;
+  background-color: var(--league-accent, #60a5fa);
+}
+
+.settings-play-button:hover {
+  filter: brightness(1.1);
+}
+
+.settings-play-button:active {
+  filter: brightness(0.94);
+}
+
+.settings-volume {
+  --volume-track: linear-gradient(
+    to right,
+    var(--league-accent, #60a5fa) var(--volume-fill),
+    #424b5a var(--volume-fill)
+  );
+  appearance: none;
+  background: transparent;
+}
+
+.settings-volume::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--volume-track);
+}
+
+.settings-volume::-moz-range-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--volume-track);
+}
+
+.settings-volume::-webkit-slider-thumb {
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: #f8fafc;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 45%);
+}
+
+.settings-volume::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: 0;
+  border-radius: 50%;
+  background: #f8fafc;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 45%);
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .settings-popover {
+    background: #141923;
+    backdrop-filter: none;
+  }
+}
+
+@media (prefers-contrast: more) {
+  .settings-popover {
+    border-color: #cbd5e1;
+  }
+}
+
+@media (forced-colors: active) {
+  .settings-volume {
+    appearance: auto;
+  }
+
+  .settings-volume::-webkit-slider-runnable-track,
+  .settings-volume::-webkit-slider-thumb {
+    all: revert;
+  }
+
+  .settings-volume::-moz-range-track,
+  .settings-volume::-moz-range-thumb {
+    all: revert;
+  }
+
+  .settings-popover :focus-visible {
+    outline: 2px solid Highlight;
+  }
+}
