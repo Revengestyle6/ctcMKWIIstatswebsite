@@ -1,26 +1,52 @@
-import type React from "react";
-import { useEffect, useState } from "react";
+import { type JSX, type Ref, useEffect, useImperativeHandle, useState } from "react";
 import { useLeague } from "../context/LeagueContext";
 
-export default function BackgroundSlideshow(): React.JSX.Element {
-  const { config } = useLeague();
-  const images = config.backgrounds;
-  const [current, setCurrent] = useState(0);
+export type BackgroundSlideshowControls = {
+  step: (direction: -1 | 1) => void;
+};
+
+type BackgroundSlideshowProps = {
+  paused: boolean;
+  ref: Ref<BackgroundSlideshowControls>;
+};
+
+export default function BackgroundSlideshow({
+  paused,
+  ref,
+}: BackgroundSlideshowProps): JSX.Element {
+  const { league, config } = useLeague();
+  return (
+    <LeagueBackgroundSlideshow key={league} images={config.backgrounds} paused={paused} ref={ref} />
+  );
+}
+
+function LeagueBackgroundSlideshow({
+  images,
+  paused,
+  ref,
+}: BackgroundSlideshowProps & { images: readonly string[] }): JSX.Element {
+  const count = images.length;
+  const [current, setCurrent] = useState(() => Math.floor(Math.random() * count));
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      step(direction) {
+        if (count < 2) return;
+        setCurrent((index) => (index + direction + count) % count);
+      },
+    }),
+    [count]
+  );
 
   useEffect(() => {
-    setCurrent(images.length > 0 ? Math.floor(Math.random() * images.length) : 0);
-  }, [images]);
-
-  useEffect(() => {
-    if (images.length < 2) return;
-    const interval = setInterval(() => {
-      setCurrent((previous) => {
-        const candidate = Math.floor(Math.random() * (images.length - 1));
-        return candidate >= previous ? candidate + 1 : candidate;
-      });
+    if (paused || count < 2) return;
+    const timeout = setTimeout(() => {
+      const candidate = Math.floor(Math.random() * (count - 1));
+      setCurrent(candidate >= current ? candidate + 1 : candidate);
     }, 15000);
-    return () => clearInterval(interval);
-  }, [images]);
+    return () => clearTimeout(timeout);
+  }, [count, current, paused]);
 
   const imageUrl = images[current];
 

@@ -29,7 +29,6 @@ import {
   fetchTeamRoster,
   fetchTeamTracks,
   type PlayerRoleMode,
-  prefetchTeamDashboardMatchSets,
   type TeamOverview,
   type TeamRoster,
   type TeamTracks,
@@ -165,16 +164,6 @@ export default function TeamDashboard() {
     })
       .then((response) => {
         if (!cancelled) setData(response);
-        prefetchTeamDashboardMatchSets(numericTeamId, {
-          league,
-          season: season || undefined,
-          division: division || undefined,
-          opponent_team_id: opponentId ? Number(opponentId) : undefined,
-          min_races: minRaces,
-          role,
-          match_set: matchSet,
-          include_unaccounted: includeUnaccounted ? "true" : undefined,
-        });
       })
       .catch((requestError: unknown) => {
         if (!cancelled)

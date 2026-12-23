@@ -32,7 +32,6 @@ import {
   type PlayerPerformance,
   type PlayerRoleMode,
   type PlayerTracks,
-  prefetchPlayerDashboardMatchSets,
 } from "../dashboardApi";
 import { matchHistoryPath } from "../features/match-history/matchHistoryLinks";
 
@@ -130,16 +129,6 @@ export default function PlayerDashboard() {
     })
       .then((response) => {
         if (!cancelled) setOverview({ key: overviewQueryKey, value: response });
-        prefetchPlayerDashboardMatchSets(numericPlayerId, {
-          league,
-          season: season || undefined,
-          division: division || undefined,
-          team_id: teamId ? Number(teamId) : undefined,
-          min_races: minRaces,
-          role,
-          match_set: matchSet,
-          include_unaccounted: includeUnaccounted ? "true" : undefined,
-        });
       })
       .catch((requestError: unknown) => {
         if (!cancelled) {

@@ -1,5 +1,5 @@
 import { type CompetitionStatus, fetchCachedJson } from "./api";
-import { MATCH_SETS, type MatchSet } from "./config/matchSets";
+import type { MatchSet } from "./config/matchSets";
 
 export type PlayerRoleMode = "runner" | "bagger";
 
@@ -390,28 +390,4 @@ export function fetchTeamRoster(teamId: number, query: DashboardQuery): Promise<
 
 export function fetchTeamTracks(teamId: number, query: DashboardQuery): Promise<TeamTracks> {
   return fetchCachedJson(`/api/teams/${teamId}/tracks`, query);
-}
-
-export function prefetchPlayerDashboardMatchSets(playerId: number, query: DashboardQuery): void {
-  for (const matchSet of MATCH_SETS) {
-    if (matchSet === query.match_set) continue;
-    const scopedQuery = { ...query, match_set: matchSet };
-    void Promise.allSettled([
-      fetchPlayerOverview(playerId, scopedQuery),
-      fetchPlayerPerformance(playerId, scopedQuery),
-      fetchPlayerTracks(playerId, scopedQuery),
-    ]);
-  }
-}
-
-export function prefetchTeamDashboardMatchSets(teamId: number, query: DashboardQuery): void {
-  for (const matchSet of MATCH_SETS) {
-    if (matchSet === query.match_set) continue;
-    const scopedQuery = { ...query, match_set: matchSet };
-    void Promise.allSettled([
-      fetchTeamOverview(teamId, scopedQuery),
-      fetchTeamRoster(teamId, scopedQuery),
-      fetchTeamTracks(teamId, scopedQuery),
-    ]);
-  }
 }
