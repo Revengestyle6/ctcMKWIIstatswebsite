@@ -27,7 +27,7 @@ export default function MusicPlayer() {
   const [currentTrack, setCurrentTrack] = useState<string>("");
   const audioRef = useRef<HTMLAudioElement>(null);
 
-  // Select a random track on mount so it is ready if the user enables music.
+  // Choose a track on mount. The audio element waits for Play before loading it.
   useEffect(() => {
     const randomTrack = musicTracks[Math.floor(Math.random() * musicTracks.length)];
     setCurrentTrack(randomTrack);
@@ -90,9 +90,8 @@ export default function MusicPlayer() {
 
   return (
     <>
-      {/* Hidden audio element - lazy load only when needed */}
       {currentTrack && (
-        <audio ref={audioRef} src={currentTrack} onEnded={handleTrackEnd} preload="metadata" />
+        <audio ref={audioRef} src={currentTrack} onEnded={handleTrackEnd} preload="none" />
       )}
 
       {/* Floating music control button */}
