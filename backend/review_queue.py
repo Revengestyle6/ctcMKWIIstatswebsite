@@ -29,7 +29,7 @@ def validate_submission(session, match_data: dict) -> tuple[bytes, str, list[str
         raise ValueError(f"Canonical JSON exceeds the {maximum_bytes}-byte submission limit.")
 
     warnings = []
-    new_entries = detect_new_entries(session, match_data)
+    new_entries = detect_new_entries(session, match_data, validate_regular_number=True)
     if new_entries:
         warnings.append(f"Administrators must review {len(new_entries)} new database entries.")
     tracks = match_data.get("tracks") or []

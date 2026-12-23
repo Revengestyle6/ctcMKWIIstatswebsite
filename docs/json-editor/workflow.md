@@ -156,7 +156,7 @@ sequenceDiagram
     end
 ```
 
-The import transaction writes match-owned records, any approved catalog additions, `SourceFile`, database addition logs, and administrator audit. An exact existing source is idempotent: the response is `duplicate`, and an incomplete archive may be repaired. A conflicting logical source path is rejected. Reusing a nonblank `rxx` table reference from another match in the same season/division is also rejected; regular match number alone is not a global or scope-wide uniqueness check.
+The import transaction writes match-owned records, any approved catalog additions, `SourceFile`, database addition logs, and administrator audit. An exact existing source is idempotent and returns `duplicate`. The transaction can repair an incomplete archive. It rejects a conflicting logical source path, a reused nonblank `rxx` table reference in the same season and division, and a regular-season match number already occupied by either team in that division. For divisions with a published schedule, the result must match one of its fixtures. Separate matchups can share a match number.
 
 Archive promotion follows commit so unaccepted data never becomes accepted archive data. A promotion failure does **not** roll back the accepted match. The UI can receive `archive_status: repair_required`; analytics already contains the match. Re-submitting blindly is unnecessary: maintenance reconstructs canonical JSON from accepted `Match.raw_json`, checks its stored fingerprint, and retries promotion. See [phase3_maintenance.py](../../backend/phase3_maintenance.py).
 

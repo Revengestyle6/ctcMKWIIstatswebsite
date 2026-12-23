@@ -3,7 +3,13 @@ import { Link, useLocation } from "react-router-dom";
 import { backDestination, isNavigationLinkActive, navigationGroups } from "../config/navigation";
 import { useLeague } from "../context/LeagueContext";
 
-export function BackToHomeLink({ className = "" }: { className?: string }) {
+export function BackToHomeLink({
+  backTo,
+  className = "",
+}: {
+  backTo?: string;
+  className?: string;
+}) {
   const { leaguePath } = useLeague();
   const { pathname } = useLocation();
   const [isOpen, setIsOpen] = useState(false);
@@ -31,7 +37,7 @@ export function BackToHomeLink({ className = "" }: { className?: string }) {
   return (
     <div ref={navigationRef} className={`relative flex items-center gap-1 ${className}`}>
       <Link
-        to={leaguePath(backDestination(pathname))}
+        to={leaguePath(backTo ?? backDestination(pathname))}
         className="inline-flex rounded-md px-2 py-2 font-semibold league-accent-text transition hover:bg-white/10 focus:outline-none league-focus-ring"
       >
         <span aria-hidden="true">&lt;&nbsp;</span>

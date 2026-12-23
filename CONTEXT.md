@@ -44,6 +44,16 @@ _Avoid_: Week (when referring to the match number)
 **Match label**: The human-readable description of a match, distinct from its
 number and identity.
 
+**Fixture**: A scheduled pairing of two team season entries at a regular-season
+match number. It can have an accepted result, linked by the division, match
+number, and pair of entries.
+
+**Schedule week**: A group of fixtures with an optional suggested calendar
+start. In the paired format, the two match numbers in a week are consecutive.
+
+**Bye**: A schedule assignment indicating that a team is idle for the listed
+match numbers.
+
 **Match set**: The selection of regular-season matches, playoff matches, or both
 used for an analytics comparison.
 

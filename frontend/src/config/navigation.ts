@@ -16,6 +16,11 @@ export const navigationGroups = [
     label: "Competition",
     links: [
       { to: "/standings", label: "Standings", description: "League tables and playoffs." },
+      {
+        to: "/standings/schedule",
+        label: "Division Schedule",
+        description: "Weekly matchups and results.",
+      },
       { to: "/matches", label: "Matches", description: "War tables and race results." },
       { to: "/players", label: "Players", description: "Player directory and dashboards." },
       { to: "/teams", label: "Teams", description: "Team directory and dashboards." },

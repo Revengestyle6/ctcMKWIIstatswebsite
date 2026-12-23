@@ -13,6 +13,10 @@ from typing import Any
 
 from database import BASE_DIR, get_session_factory
 from database_text import cache_database_text_keys, database_text_key
+from division_schedule import (
+    match_team_entries,
+    validate_regular_match_number,
+)
 from match_results import result_type
 from mkc_registry import lookup_mkc_player
 from models import (
@@ -1207,6 +1211,12 @@ def import_editor_match(
     division = get_or_create_division(session, season, division_code)
 
     source_file = existing_source_file or SourceFile()
+    if match_type(match_data) == "regular" and json_shape != "preview":
+        session.execute(
+            select(Division.division_id)
+            .where(Division.division_id == division.division_id)
+            .with_for_update()
+        )
     source_file.season_id = season.season_id
     source_file.division_id = division.division_id
     source_file.source_path = source_path
@@ -1222,7 +1232,7 @@ def import_editor_match(
     label = ensure_match_label(match_data) or "Match preview"
     raw_match_number = match_data.get("match_number", match_data.get("week"))
     match_number = int(raw_match_number) if isinstance(raw_match_number, (int, float)) else None
-    return import_match(
+    match = import_match(
         session,
         source_file,
         season,
@@ -1242,6 +1252,16 @@ def import_editor_match(
         player_mkc_profiles=player_mkc_profiles,
         match_id_override=match_id_override,
     )
+    session.flush()
+    if match.match_type == "regular":
+        validate_regular_match_number(
+            session,
+            division.division_id,
+            match.match_number,
+            match_team_entries(session, match.match_id),
+            exclude_match_id=match.match_id,
+        )
+    return match
 
 
 def _new_entry(session, entry_type: str, value: str, *scope: str, **details: Any) -> dict[str, Any]:
@@ -1307,6 +1327,7 @@ def detect_new_entries(
     player_identity_links: dict[str, Any] | None = None,
     team_identity_resolutions: dict[str, Any] | None = None,
     lookup_mkc_profiles: bool = False,
+    validate_regular_number: bool = False,
 ) -> list[dict[str, Any]]:
     competition_metadata = (
         validate_competition_metadata(match_data)
@@ -1359,12 +1380,13 @@ def detect_new_entries(
         entries[entry["key"]] = entry
         division = None
     else:
-        division = session.scalar(
-            select(Division).where(
-                Division.season_id == season.season_id,
-                Division.division_code == division_code,
-            )
+        division_query = select(Division).where(
+            Division.season_id == season.season_id,
+            Division.division_code == division_code,
         )
+        if competition_metadata["match_type"] == "regular" and validate_regular_number:
+            division_query = division_query.with_for_update()
+        division = session.scalar(division_query)
     if division is None:
         existing_division_seasons = session.scalars(
             select(Season.season_code)
@@ -1510,6 +1532,9 @@ def detect_new_entries(
 
     if competition_metadata["match_type"] == "playoff":
         validate_playoff_against_existing(session, division, match_data, existing_entry_ids)
+    elif validate_regular_number and division is not None:
+        number = match_data.get("match_number", match_data.get("week"))
+        validate_regular_match_number(session, division.division_id, number, existing_entry_ids)
 
     identities = load_player_identities()
     for team_data in (match_data.get("teams") or {}).values():

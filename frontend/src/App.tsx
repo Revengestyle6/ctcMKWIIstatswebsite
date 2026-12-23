@@ -9,6 +9,7 @@ const AdminAccessPage = lazy(() => import("./pages/AdminAccessPage"));
 const AdminAliasManagementPage = lazy(() => import("./pages/AdminAliasManagementPage"));
 const AdminReviewQueuePage = lazy(() => import("./pages/AdminReviewQueuePage"));
 const DatabaseHealthDashboard = lazy(() => import("./pages/DatabaseHealthDashboard"));
+const DivisionSchedulePage = lazy(() => import("./pages/DivisionSchedulePage"));
 const HomePage = lazy(() => import("./pages/HomePage"));
 const MatchHistory = lazy(() => import("./features/match-history/MatchHistory"));
 const MatchJsonEditor = lazy(() => import("./features/match-editor/MatchJsonEditor"));
@@ -55,6 +56,7 @@ export default function App(): JSX.Element {
             <Route path="/" element={<HomePage />} />
             <Route path="/stats" element={<PlayerStats />} />
             <Route path="/standings" element={<StandingsPage />} />
+            <Route path="/standings/schedule" element={<DivisionSchedulePage />} />
             <Route path="/standings/audit" element={<StandingsAuditPage />} />
             <Route path="/top-team-players" element={<TopTeamPlayers />} />
             <Route path="/top-tracks" element={<Navigate to="/tracks" replace />} />
