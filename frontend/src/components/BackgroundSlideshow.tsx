@@ -3,13 +3,12 @@ import { useEffect, useState } from "react";
 import { useLeague } from "../context/LeagueContext";
 
 export default function BackgroundSlideshow(): React.JSX.Element {
-  const { config } = useLeague();
-  const images = config.backgrounds;
-  const [current, setCurrent] = useState(0);
+  const { league, config } = useLeague();
+  return <LeagueBackgroundSlideshow key={league} images={config.backgrounds} />;
+}
 
-  useEffect(() => {
-    setCurrent(images.length > 0 ? Math.floor(Math.random() * images.length) : 0);
-  }, [images]);
+function LeagueBackgroundSlideshow({ images }: { images: readonly string[] }): React.JSX.Element {
+  const [current, setCurrent] = useState(() => Math.floor(Math.random() * images.length));
 
   useEffect(() => {
     if (images.length < 2) return;
