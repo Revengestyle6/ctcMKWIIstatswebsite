@@ -16,27 +16,19 @@ const weekDate = new Intl.DateTimeFormat(undefined, {
   timeZone: "UTC",
 });
 
-function DivisionSchedule({ season, division }: { season: string; division: string }) {
-  const { league } = useLeague();
-  const [response, setResponse] = useState<PublicSchedule | null>(null);
-  const [error, setError] = useState("");
-  const [filter, setFilter] = useState<number | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    fetchJson<PublicSchedule>("/api/schedule", { league, season, division })
-      .then((data) => {
-        if (active) setResponse(data);
-      })
-      .catch((caught) => {
-        if (active)
-          setError(caught instanceof Error ? caught.message : "Could not load the schedule.");
-      });
-    return () => {
-      active = false;
-    };
-  }, [league, season, division]);
-
+function DivisionSchedule({
+  season,
+  division,
+  response,
+  error,
+  filter,
+}: {
+  season: string;
+  division: string;
+  response?: PublicSchedule;
+  error?: string;
+  filter: number | null;
+}) {
   if (error)
     return (
       <p role="alert" className="rounded bg-black/75 p-3 text-red-200">
@@ -61,30 +53,11 @@ function DivisionSchedule({ season, division }: { season: string; division: stri
   const single = response.schedule.format === "single_round_robin";
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-white/15 bg-black/75 px-3 py-2">
-        <h2 className="text-base font-bold">
-          {response.season_name} · {response.division_name}
-        </h2>
-        <label className="flex items-center gap-2 text-sm">
-          Team
-          <select
-            aria-label="Filter by team"
-            className="max-w-[14rem] rounded border border-white/20 bg-zinc-900 px-2 py-1"
-            value={filter ?? ""}
-            onChange={(event) => setFilter(event.target.value ? Number(event.target.value) : null)}
-          >
-            <option value="">All teams</option>
-            {response.teams.map((team) => (
-              <option key={team.id} value={team.id}>
-                {team.name || team.tag}
-              </option>
-            ))}
-          </select>
-        </label>
-        {!response.complete ? (
-          <p className="text-xs text-amber-200">Some fixture placements are unknown.</p>
-        ) : null}
-      </div>
+      {!response.complete ? (
+        <p className="rounded bg-black/75 px-3 py-2 text-xs text-amber-200">
+          Some fixture placements are unknown.
+        </p>
+      ) : null}
       <div className="grid items-start gap-3 xl:grid-cols-2">
         {weeks.map((week, index) => {
           const filtered =
@@ -104,7 +77,7 @@ function DivisionSchedule({ season, division }: { season: string; division: stri
               className="overflow-hidden rounded-lg border border-white/15 bg-black/75"
             >
               <header className="flex flex-wrap items-baseline justify-between gap-x-3 border-b border-white/15 bg-white/5 px-3 py-1.5">
-                <h3 className="font-bold">{label}</h3>
+                <h2 className="font-bold">{label}</h2>
                 {week.start_date ? (
                   <span className="text-xs text-gray-300">
                     Suggested start ·{" "}
@@ -147,7 +120,39 @@ export default function DivisionSchedulePage() {
     initialDivision: params.get("division") ?? "",
   });
   const { season, division } = scope;
+  const scopeKey = `${league}:${season}:${division}`;
+  const [schedule, setSchedule] = useState<{
+    key: string;
+    data?: PublicSchedule;
+    error?: string;
+  }>();
+  const [filter, setFilter] = useState<number | null>(null);
+  const current = schedule?.key === scopeKey ? schedule : undefined;
+  const teams = current?.data?.schedule ? current.data.teams : [];
   const standingsPath = `/standings?${new URLSearchParams({ season, division })}`;
+
+  useEffect(() => {
+    setSchedule(undefined);
+    setFilter(null);
+    if (!season || !division) return;
+
+    let active = true;
+    fetchJson<PublicSchedule>("/api/schedule", { league, season, division })
+      .then((data) => {
+        if (active) setSchedule({ key: scopeKey, data });
+      })
+      .catch((caught) => {
+        if (active) {
+          setSchedule({
+            key: scopeKey,
+            error: caught instanceof Error ? caught.message : "Could not load the schedule.",
+          });
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [league, season, division, scopeKey]);
 
   function setScope(season: string, division: string) {
     const search = new URL(schedulePath(season, division), window.location.origin).searchParams;
@@ -164,7 +169,7 @@ export default function DivisionSchedulePage() {
             <LeagueHeaderControls />
           </div>
           <h1 className="mt-1 text-3xl font-black sm:text-4xl">Division Schedule</h1>
-          <div className="mt-3 max-w-md">
+          <div className="mt-3 max-w-2xl">
             <SeasonDivisionSelector
               compact
               season={season}
@@ -181,7 +186,32 @@ export default function DivisionSchedulePage() {
                 scope.setDivision(nextDivision);
                 setScope(season, nextDivision);
               }}
-            />
+            >
+              <div className="col-span-2 min-w-0 sm:col-span-1">
+                <label
+                  htmlFor="schedule-team-selector"
+                  className="mb-1 block text-xs font-semibold"
+                >
+                  Team
+                </label>
+                <select
+                  id="schedule-team-selector"
+                  className="w-full min-w-0 rounded-md border border-gray-400 bg-white px-2 py-1.5 text-sm text-black focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  value={current ? (filter ?? "") : ""}
+                  disabled={teams.length === 0 || scope.loadingScope}
+                  onChange={(event) =>
+                    setFilter(event.target.value ? Number(event.target.value) : null)
+                  }
+                >
+                  <option value="">All teams</option>
+                  {teams.map((team) => (
+                    <option key={team.id} value={team.id}>
+                      {team.name || team.tag}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </SeasonDivisionSelector>
           </div>
         </header>
         {scope.scopeError ? (
@@ -191,9 +221,11 @@ export default function DivisionSchedulePage() {
         ) : null}
         {season && division ? (
           <DivisionSchedule
-            key={`${league}:${season}:${division}`}
             season={season}
             division={division}
+            response={current?.data}
+            error={current?.error}
+            filter={current ? filter : null}
           />
         ) : null}
       </div>
