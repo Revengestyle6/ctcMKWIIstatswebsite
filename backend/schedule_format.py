@@ -199,7 +199,7 @@ def reconstruct_schedule(roster, conference_based, matches):
         entries = sorted(roster)
         if len(entries) % 2:
             entries.insert(0, 0)
-        options = list(_round_options(entries))
+        options = tuple(_round_options(entries))
         if format_code == CONFERENCES:
             inside = [draw for draw in options if all(roster[a] == roster[b] for a, b in draw)]
             outside = [draw for draw in options if all(roster[a] != roster[b] for a, b in draw)]
