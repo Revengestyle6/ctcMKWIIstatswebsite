@@ -29,6 +29,7 @@ import { LeagueHeaderControls } from "../../components/LeagueHeaderControls";
 import { useLeague } from "../../context/LeagueContext";
 import { useAdminSession } from "../../hooks/useAdminSession";
 import type { MatchDetail } from "../match-history/matchHistoryViews";
+import type { MatchEditorSchedule } from "../schedule/scheduleTypes";
 import BulkResultsImageDialog from "./BulkResultsImageDialog";
 import {
   defaultTableSettings,
@@ -347,6 +348,112 @@ export default function MatchJsonEditor(): React.JSX.Element {
     [players, identityStates, playerIdentityLinks]
   );
   const configuredPlayerIdsKey = [...configuredPlayerIds].sort((a, b) => a - b).join(",");
+  const availableTeams = useMemo(
+    () =>
+      teamScopes.filter(
+        (scope) =>
+          normalized(scope.league) === normalized(match.league) &&
+          normalized(scope.season) === normalized(match.season) &&
+          normalized(scope.division) === normalized(match.division)
+      ),
+    [match.division, match.league, match.season, teamScopes]
+  );
+  const assignedEntryIds = useMemo(
+    () =>
+      new Set(
+        Object.entries(match.teams ?? {}).flatMap(([teamKey, team]) => {
+          const resolved = findTeamScope(availableTeams, teamTag(teamKey, team));
+          return resolved ? [resolved.team_season_entry_id] : [];
+        })
+      ),
+    [availableTeams, match.teams]
+  );
+  const scheduleLeague = normalized(match.league);
+  const scheduleSeason = normalized(match.season);
+  const scheduleDivision = normalized(match.division);
+  const canLookUpFixtures =
+    !scrimmage && match.match_type !== "playoff" && availableTeams.length > 0;
+  const fixtureScope = canLookUpFixtures
+    ? `${scheduleLeague}:${scheduleSeason}:${scheduleDivision}`
+    : "";
+  const [publishedSchedule, setPublishedSchedule] = useState<{
+    scope: string;
+    data: MatchEditorSchedule;
+  } | null>(null);
+  useEffect(() => {
+    if (!fixtureScope || !scheduleLeague || !scheduleSeason || !scheduleDivision) return;
+    let active = true;
+    fetchJson<MatchEditorSchedule>("/api/schedule", {
+      league: scheduleLeague,
+      season: scheduleSeason,
+      division: scheduleDivision,
+      include_match_numbers: 1,
+    })
+      .then((data) => {
+        if (active) setPublishedSchedule({ scope: fixtureScope, data });
+      })
+      .catch(() => {
+        if (active) setPublishedSchedule(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [fixtureScope, scheduleLeague, scheduleSeason, scheduleDivision]);
+  const fixtureData = fixtureScope === publishedSchedule?.scope ? publishedSchedule.data : null;
+  const recordedMatches = (fixtureData?.recorded_matches ?? []).filter(
+    (recorded) =>
+      recorded.id !== editMatchId && recorded.teams.some((entry) => assignedEntryIds.has(entry))
+  );
+  const occupiedNumbers = new Set(recordedMatches.map((recorded) => recorded.number));
+  const enteredTeams = Object.entries(match.teams ?? {});
+  const hasEnteredPair =
+    enteredTeams.length === 2 && enteredTeams.every(([key, team]) => teamTag(key, team).trim());
+  const fixtureOptions =
+    fixtureData?.schedule && hasEnteredPair && assignedEntryIds.size === 2
+      ? fixtureData.schedule.weeks.flatMap((week, index) =>
+          week.fixtures.flatMap((fixture) => {
+            const existing = fixtureData.results[fixture.id];
+            if (
+              !fixture.teams.every((entry) => assignedEntryIds.has(entry)) ||
+              occupiedNumbers.has(fixture.number) ||
+              (existing && existing.id !== editMatchId)
+            )
+              return [];
+            const context =
+              fixtureData.schedule.format === "single_round_robin" ? "" : ` · Week ${index + 1}`;
+            return [{ number: fixture.number, context }];
+          })
+        )
+      : [];
+  const suggestedNumber = fixtureOptions.length === 1 ? fixtureOptions[0].number : undefined;
+  useEffect(() => {
+    if (suggestedNumber === undefined || editMatchId || reviewSubmissionId) return;
+    setMatch((current) =>
+      current.match_number == null ? { ...current, match_number: suggestedNumber } : current
+    );
+  }, [editMatchId, reviewSubmissionId, suggestedNumber]);
+  const enteredNumber = match.match_number ?? 0;
+  const occupiedInEnteredNumber = new Set(
+    recordedMatches
+      .filter(({ number }) => number === enteredNumber)
+      .flatMap(({ teams }) => teams.filter((entry) => assignedEntryIds.has(entry)))
+  );
+  const occupiedTeamTags = availableTeams
+    .filter((team) => occupiedInEnteredNumber.has(team.team_season_entry_id))
+    .map((team) => team.clan_tag || team.display_name);
+  const fixtureMismatch =
+    Number.isInteger(enteredNumber) &&
+    enteredNumber > 0 &&
+    fixtureData?.schedule &&
+    teamsLoaded &&
+    hasEnteredPair &&
+    !fixtureOptions.some(({ number }) => number === enteredNumber);
+  const matchNumberError = occupiedTeamTags.length
+    ? `M${enteredNumber} already has a result for ${occupiedTeamTags.join(", ")}.`
+    : fixtureMismatch
+      ? `M${enteredNumber} is unavailable for these teams on the published schedule.`
+      : null;
+
   const unusualTeamIssues = useMemo<Issue[]>(() => {
     if (scrimmage) return [];
     if (membershipStatus === "error") {
@@ -418,7 +525,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
     scrimmage,
     teamScopes,
   ]);
-  const issues = useMemo(
+  const issues = useMemo<Issue[]>(
     () => [
       ...validation(
         match,
@@ -437,11 +544,11 @@ export default function MatchJsonEditor(): React.JSX.Element {
         compiled
       ),
       ...unusualTeamIssues,
+      ...(matchNumberError
+        ? [{ level: "error" as const, field: "match_number" as const, message: matchNumberError }]
+        : []),
       ...(previewMetadata?.submission_warnings ?? []).map(
-        (message): Issue => ({
-          level: "warning",
-          message,
-        })
+        (message): Issue => ({ level: "warning", message })
       ),
     ],
     [
@@ -460,6 +567,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
       playoffContextStatus,
       compiled,
       unusualTeamIssues,
+      matchNumberError,
       previewMetadata?.submission_warnings,
     ]
   );
@@ -1034,6 +1142,9 @@ export default function MatchJsonEditor(): React.JSX.Element {
   }, [players, identityStates, scrimmage]);
 
   function updateMatch(patch: Partial<MatchJson>): void {
+    if (previewMetadata && "match_number" in patch && patch.match_number !== match.match_number) {
+      discardPreview();
+    }
     setMatch((current) => ({ ...current, ...patch }));
   }
   function updateTeam(teamKey: string, updater: (team: TeamJson) => TeamJson): void {
@@ -1803,6 +1914,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
       scrimmage ||
       !previewMetadata ||
       commitLoading ||
+      issues.some((issue) => issue.level === "error") ||
       (issues.some((issue) => issue.level === "warning") && !warningsAcknowledged)
     );
   }
@@ -2098,26 +2210,6 @@ export default function MatchJsonEditor(): React.JSX.Element {
         normalized(scope.season) === normalized(match.season) &&
         normalized(scope.division) === normalized(match.division)
     );
-  const availableTeams = useMemo(
-    () =>
-      teamScopes.filter(
-        (scope) =>
-          normalized(scope.league) === normalized(match.league) &&
-          normalized(scope.season) === normalized(match.season) &&
-          normalized(scope.division) === normalized(match.division)
-      ),
-    [match.division, match.league, match.season, teamScopes]
-  );
-  const assignedEntryIds = useMemo(
-    () =>
-      new Set(
-        Object.entries(match.teams ?? {}).flatMap(([teamKey, team]) => {
-          const resolved = findTeamScope(availableTeams, teamTag(teamKey, team));
-          return resolved ? [resolved.team_season_entry_id] : [];
-        })
-      ),
-    [availableTeams, match.teams]
-  );
   const isApprovedNewEntry = (type: NewEntry["type"], predicate: (entry: NewEntry) => boolean) =>
     newEntries.some(
       (entry) =>
@@ -2656,41 +2748,58 @@ export default function MatchJsonEditor(): React.JSX.Element {
               </label>
             ) : null}
             {(match.match_type ?? "regular") === "regular" ? (
-              <label className="text-sm font-semibold text-gray-200">
-                Match number
-                {scrimmage ? <span className="text-gray-400"> (optional)</span> : null}
-                {!scrimmage && numberValue(match.match_number) === "" && (
-                  <>
-                    <span
-                      aria-hidden="true"
-                      className="ml-1 text-red-400"
-                      data-required-marker="true"
-                    >
-                      *
-                    </span>
-                    <span className="sr-only"> required</span>
-                  </>
-                )}
-                <input
-                  type="number"
-                  min={1}
-                  step={1}
-                  value={numberValue(match.match_number)}
-                  onChange={(e) =>
-                    updateMatch({
-                      match_number: e.target.value ? Number(e.target.value) : undefined,
-                    })
-                  }
-                  required={!scrimmage}
-                  aria-required={scrimmage ? undefined : true}
-                  aria-invalid={
-                    (!scrimmage &&
-                      (!Number.isInteger(match.match_number) || Number(match.match_number) < 1)) ||
-                    undefined
-                  }
-                  className={`${inputClass} ${!scrimmage && (!Number.isInteger(match.match_number) || Number(match.match_number) < 1) ? "border-red-400/70" : ""}`}
-                />
-              </label>
+              <div className="text-sm font-semibold text-gray-200">
+                <label>
+                  Match number
+                  {scrimmage ? <span className="text-gray-400"> (optional)</span> : null}
+                  {!scrimmage && numberValue(match.match_number) === "" && (
+                    <>
+                      <span
+                        aria-hidden="true"
+                        className="ml-1 text-red-400"
+                        data-required-marker="true"
+                      >
+                        *
+                      </span>
+                      <span className="sr-only"> required</span>
+                    </>
+                  )}
+                  <input
+                    type="number"
+                    min={1}
+                    step={1}
+                    value={numberValue(match.match_number)}
+                    disabled={previewLoading || commitLoading}
+                    onChange={(e) =>
+                      updateMatch({
+                        match_number: e.target.value ? Number(e.target.value) : undefined,
+                      })
+                    }
+                    required={!scrimmage}
+                    aria-required={scrimmage ? undefined : true}
+                    aria-invalid={fieldHasError(issues, "match_number") || undefined}
+                    className={`${inputClass} ${fieldHasError(issues, "match_number") ? "border-red-400/70" : ""}`}
+                  />
+                </label>
+                <FieldIssues field="match_number" issues={issues} />
+                {fixtureOptions.length ? (
+                  <div className="mt-1 flex flex-wrap items-center gap-1 text-xs font-normal text-gray-300">
+                    {fixtureOptions.map(({ number, context }) => (
+                      <button
+                        key={number}
+                        type="button"
+                        disabled={previewLoading || commitLoading}
+                        className={`rounded border border-white/20 px-1.5 py-0.5 ${match.match_number === number ? "league-accent-text" : "hover:bg-white/10"}`}
+                        aria-pressed={match.match_number === number}
+                        onClick={() => updateMatch({ match_number: number })}
+                      >
+                        M{number}
+                        {context}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
             ) : (
               <>
                 <div className="text-sm font-semibold text-gray-200">

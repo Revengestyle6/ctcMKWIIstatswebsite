@@ -412,7 +412,7 @@ def create_division(session, payload):
 def update_division(session, division_id, payload):
     if not isinstance(payload, dict):
         raise ValueError("Division details must be a JSON object.")
-    division = session.get(Division, division_id)
+    division = session.get(Division, division_id, with_for_update=True)
     if division is None:
         raise LookupError("Division not found.")
     code = _required_text(payload, "code", "Division code", 32).casefold()
@@ -508,7 +508,7 @@ def create_team_season_entry(session, payload):
     division_id = _positive_int(payload, "division_id", "Division")
     team = session.get(Team, team_id)
     season = session.get(Season, season_id)
-    division = session.get(Division, division_id)
+    division = session.get(Division, division_id, with_for_update=True)
     if team is None:
         raise LookupError("Team not found.")
     if season is None:

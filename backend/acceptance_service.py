@@ -29,7 +29,7 @@ def _utc_now():
     return datetime.now(timezone.utc)
 
 
-def _finish_archive(
+def finish_archive(
     storage: ArchiveStorage,
     *,
     source_file_id: int,
@@ -150,7 +150,7 @@ def accept_match(
             existing_accepted_key = existing_source.storage_object_key or accepted_key
             transaction.commit()
             if archive_status != "complete":
-                archive_status, _generation = _finish_archive(
+                archive_status, _generation = finish_archive(
                     storage,
                     source_file_id=source_file_id,
                     temporary_key=temporary_key,
@@ -228,7 +228,7 @@ def accept_match(
     finally:
         session.close()
 
-    archive_status, _generation = _finish_archive(
+    archive_status, _generation = finish_archive(
         storage,
         source_file_id=source_file_id,
         temporary_key=temporary_key,

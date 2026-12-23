@@ -26,6 +26,7 @@ export type IdentityState = {
   message?: string;
 };
 export type IssueField =
+  | "match_number"
   | "playoff_format"
   | "playoff_stage"
   | "playoff_series_number"
@@ -490,6 +491,7 @@ export function validation(
   )
     issues.push({
       level: "error",
+      field: "match_number",
       message: "Match number is required and must be a positive whole number.",
     });
   if (isPlayoff) {

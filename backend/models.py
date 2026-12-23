@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 
 from database import Base
 from sqlalchemy import (
+    JSON,
     Boolean,
     CheckConstraint,
     Column,
@@ -81,6 +82,16 @@ class DivisionConference(Base):
         UniqueConstraint("division_id", "sort_order", name="uq_division_conference_order"),
         CheckConstraint("sort_order IN (1, 2)", name="ck_division_conference_order"),
     )
+
+
+class DivisionSchedule(Base):
+    __tablename__ = "division_schedules"
+
+    division_id = Column(Integer, ForeignKey("divisions.division_id"), primary_key=True)
+    revision = Column(Integer, nullable=False)
+    draft = Column(JSON, nullable=False)
+    published = Column(JSON(none_as_null=True))
+    last_update_at = last_update_column()
 
 
 class DivisionPlayoffConfig(Base):

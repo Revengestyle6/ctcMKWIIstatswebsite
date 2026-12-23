@@ -1,0 +1,120 @@
+import type { ReactNode } from "react";
+import { Link } from "react-router-dom";
+import { useLeague } from "../../context/LeagueContext";
+import { matchHistoryPath } from "../match-history/matchHistoryLinks";
+import type { Fixture, FixtureResult, ScheduleTeam, ScheduleWeek } from "./scheduleTypes";
+
+function TeamName({ team, id }: { team: ScheduleTeam | undefined; id: number }) {
+  return (
+    <span>
+      {team?.name || team?.tag || `Entry #${id}`}
+      {team?.status === "dropped" ? (
+        <span className="ml-1 text-xs text-amber-200">Dropped</span>
+      ) : null}
+    </span>
+  );
+}
+
+export default function ScheduleWeekTable({
+  week,
+  teams,
+  results,
+  season,
+  division,
+  fixtureAction,
+}: {
+  week: ScheduleWeek;
+  teams: Map<number, ScheduleTeam>;
+  results: Record<string, FixtureResult>;
+  season: string;
+  division: string;
+  fixtureAction?: (fixture: Fixture) => ReactNode;
+}) {
+  const { leaguePath } = useLeague();
+  return (
+    <>
+      {week.fixtures.length ? (
+        <table className="w-full table-fixed border-collapse text-left text-xs sm:text-sm">
+          <thead className="text-gray-400">
+            <tr>
+              <th scope="col" className="w-11 px-2 py-1 font-medium sm:w-14">
+                Match
+              </th>
+              <th scope="col" className="px-2 py-1 font-medium">
+                Team
+              </th>
+              <th scope="col" className="px-2 py-1 font-medium">
+                Opponent
+              </th>
+              <th scope="col" className="w-28 px-2 py-1 text-right font-medium sm:w-32">
+                Result
+              </th>
+              {fixtureAction ? (
+                <th scope="col" className="w-24 px-2 py-1">
+                  Edit
+                </th>
+              ) : null}
+            </tr>
+          </thead>
+          <tbody>
+            {week.fixtures.map((fixture) => {
+              const [first, second] = fixture.teams;
+              const result = results[fixture.id];
+              return (
+                <tr key={fixture.id} className="border-t border-white/10 align-top">
+                  <th scope="row" className="px-2 py-1.5 font-semibold tabular-nums">
+                    M{fixture.number}
+                  </th>
+                  <td className="break-words px-2 py-1.5">
+                    <TeamName team={teams.get(first)} id={first} />
+                    {fixture.sides_known ? (
+                      <span className="ml-1 text-[0.7rem] text-gray-400">Home</span>
+                    ) : null}
+                  </td>
+                  <td className="break-words px-2 py-1.5">
+                    <TeamName team={teams.get(second)} id={second} />
+                  </td>
+                  <td className="px-2 py-1.5 text-right tabular-nums">
+                    {result ? (
+                      <span className="inline-flex items-baseline gap-1 whitespace-nowrap">
+                        {result.adjusted || result.type !== "played" ? (
+                          <span className="text-[0.7rem] leading-none text-gray-400">
+                            {result.adjusted
+                              ? "Adjusted"
+                              : result.type === "free_win"
+                                ? "Free win"
+                                : "Mutual tie"}
+                          </span>
+                        ) : null}
+                        <Link
+                          to={leaguePath(
+                            matchHistoryPath({ season, division, matchId: result.id })
+                          )}
+                          className="font-semibold league-accent-text hover:underline"
+                        >
+                          {result.scores[first]}–{result.scores[second]}
+                        </Link>
+                      </span>
+                    ) : (
+                      <span className="text-gray-400">—</span>
+                    )}
+                  </td>
+                  {fixtureAction ? (
+                    <td className="px-2 py-1.5 text-right">{fixtureAction(fixture)}</td>
+                  ) : null}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      ) : week.byes.length === 0 ? (
+        <p className="px-2 py-2 text-sm text-gray-400">Fixture placements are unknown.</p>
+      ) : null}
+      {week.byes.map((bye) => (
+        <p key={bye.entry} className="border-t border-white/10 px-2 py-1.5 text-xs text-gray-300">
+          Bye · <TeamName team={teams.get(bye.entry)} id={bye.entry} />
+        </p>
+      ))}
+    </>
+  );
+}

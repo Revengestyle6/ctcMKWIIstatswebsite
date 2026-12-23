@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { type CompetitionStatus, patchJson } from "../api";
+import DropFixtureAwards from "../features/schedule/DropFixtureAwards";
 
 export type CompetitionStatusTeam = {
   team_season_entry_id: number;
@@ -112,6 +113,19 @@ export default function TeamCompetitionStatusManager({
         </button>
       </div>
       {message ? <p className="mt-3 text-sm text-amber-100">{message}</p> : null}
+      {selected.competition_status === "dropped" && status === "dropped" ? (
+        <DropFixtureAwards
+          key={selected.team_season_entry_id}
+          entryId={selected.team_season_entry_id}
+          onAwarded={() =>
+            onUpdated(
+              selected.team_season_entry_id,
+              selected.competition_status,
+              selected.competition_status_note
+            )
+          }
+        />
+      ) : null}
     </section>
   );
 }

@@ -10,13 +10,15 @@ import TeamLogoManager from "../components/admin/TeamLogoManager";
 import { BackToHomeLink } from "../components/BackToHomeLink";
 import { LeagueHeaderControls } from "../components/LeagueHeaderControls";
 import { useLeague } from "../context/LeagueContext";
+import ScheduleManager from "../features/schedule/ScheduleManager";
 import { useAdminSession } from "../hooks/useAdminSession";
 
 type EntityType = "players" | "teams" | "tracks";
-type ManagerTab = "competition" | "matches" | "aliases";
+type ManagerTab = "competition" | "schedule" | "matches" | "aliases";
 
 const managerTabs: Array<{ id: ManagerTab; label: string }> = [
   { id: "competition", label: "Competition Setup" },
+  { id: "schedule", label: "Schedule" },
   { id: "matches", label: "Match Data Management" },
   { id: "aliases", label: "Alias Management" },
 ];
@@ -395,6 +397,7 @@ export default function AdminAliasManagementPage(): React.JSX.Element {
   const [managerTab, setManagerTab] = useState<ManagerTab>("competition");
   const [visitedManagerTabs, setVisitedManagerTabs] = useState<Record<ManagerTab, boolean>>({
     competition: true,
+    schedule: false,
     matches: false,
     aliases: false,
   });
@@ -1116,7 +1119,7 @@ export default function AdminAliasManagementPage(): React.JSX.Element {
         {auth.session?.authenticated ? (
           <>
             <div
-              className="grid overflow-hidden rounded-lg border border-white/15 bg-zinc-950/90 p-1 sm:grid-cols-3"
+              className="grid grid-cols-2 overflow-hidden rounded-lg border border-white/15 bg-zinc-950/90 p-1 lg:grid-cols-4"
               role="tablist"
               aria-label="Database management sections"
             >
@@ -1131,7 +1134,7 @@ export default function AdminAliasManagementPage(): React.JSX.Element {
                   tabIndex={managerTab === tab.id ? 0 : -1}
                   onClick={() => chooseManagerTab(tab.id)}
                   onKeyDown={(event) => handleManagerTabKeyDown(event, index)}
-                  className={`min-h-12 rounded-md px-4 py-3 text-sm font-bold transition-colors sm:text-base ${
+                  className={`min-h-10 rounded-md px-2 py-2 text-sm font-bold transition-colors sm:text-base ${
                     managerTab === tab.id
                       ? "bg-blue-500 text-white shadow-lg shadow-blue-950/40"
                       : "text-gray-300 hover:bg-white/10 hover:text-white"
@@ -1162,6 +1165,16 @@ export default function AdminAliasManagementPage(): React.JSX.Element {
                 </p>
               </div>
               {visitedManagerTabs.competition ? <CompetitionSetupManager league={league} /> : null}
+            </section>
+
+            <section
+              id="database-manager-panel-schedule"
+              role="tabpanel"
+              aria-labelledby="database-manager-tab-schedule"
+              hidden={managerTab !== "schedule"}
+              className="border border-white/15 bg-zinc-950/90 p-3"
+            >
+              {visitedManagerTabs.schedule ? <ScheduleManager key={league} /> : null}
             </section>
 
             <section

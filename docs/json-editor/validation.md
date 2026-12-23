@@ -55,6 +55,8 @@ It does not validate every nested scalar or array item at load time. For example
 | --- | --- |
 | League, season, division present | League mode. |
 | Positive integer match number | Non-playoff drafts in League mode. |
+| Match number already used by either team | Error for a regular-season result involving either team season entry in the selected division. Editing excludes the current match. |
+| Published matchup | A regular-season result in a division with a published schedule must match the teams and match number on that schedule. |
 | Exactly two teams | Free wins, mutual ties, and playoff drafts. |
 | Free-win winner selected | Winner must match one configured draft team key or extracted tag. |
 | No regular-season match number | Playoff draft. |
@@ -203,7 +205,7 @@ The generic frontend transport currently exposes only the response `error` strin
 
 ## Acceptance, edit, and storage checks
 
-Acceptance requires administrator authentication, exact preview fingerprint, temporary object bytes equal to canonical reviewed bytes, current entry approvals, and no conflicting source. Source lookup checks canonical content hash or logical source path. Additional match-conflict detection rejects overlapping nonblank `rxx` references within the selected season/division; it does not reject a regular match number merely because some other matchup uses it. Review acceptance additionally locks the queue row, permits only pending/in-review status, and checks claim ownership. Identical accepted content is idempotent. Match/database constraints still run in the transaction.
+Acceptance requires administrator authentication, exact preview fingerprint, temporary object bytes equal to canonical reviewed bytes, current entry approvals, and no conflicting source. Source lookup checks canonical content hash or logical source path. Acceptance rejects overlapping nonblank `rxx` references and regular-season results where either team already has a result at the selected number in that division. If the division has a published schedule, acceptance also requires the matching fixture. Separate matchups can share a match number. Review acceptance locks the queue row, permits only pending/in-review status, and checks claim ownership. Identical accepted content is idempotent. Match/database constraints still run in the transaction.
 
 Edit mode additionally checks that the original source contains one match, the loaded source fingerprint is current, and the replacement does not conflict with another match. The match row is locked and both new-entry detection and importer checks run with the old match removed inside the same transaction. Rollback leaves the original data intact.
 

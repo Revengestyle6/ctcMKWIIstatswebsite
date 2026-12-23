@@ -7,6 +7,7 @@ import SeasonDivisionSelector from "../components/SeasonDivisionSelector";
 import TeamCompetitionStatusManager from "../components/TeamCompetitionStatusManager";
 import { useLeague } from "../context/LeagueContext";
 import { matchHistoryPath } from "../features/match-history/matchHistoryLinks";
+import { schedulePath } from "../features/schedule/scheduleTypes";
 import {
   formatQualification,
   type LeaderboardPlayer,
@@ -870,23 +871,33 @@ export default function StandingsPage(): React.JSX.Element {
             </div>
             <LeagueHeaderControls logoClassName="h-16 w-16" />
           </div>
-          <div className="mt-5 max-w-xl">
-            <SeasonDivisionSelector
-              season={scope.season}
-              division={scope.division}
-              seasons={scope.seasons}
-              divisions={scope.divisions}
-              disabled={scope.loadingScope}
-              onSeasonChange={(season) => {
-                scope.setSeason(season);
-                scope.setDivision("");
-                updateScope(season, "");
-              }}
-              onDivisionChange={(division) => {
-                scope.setDivision(division);
-                updateScope(scope.season, division);
-              }}
-            />
+          <div className="mt-5 flex flex-wrap items-end gap-3">
+            <div className="w-full max-w-xl">
+              <SeasonDivisionSelector
+                season={scope.season}
+                division={scope.division}
+                seasons={scope.seasons}
+                divisions={scope.divisions}
+                disabled={scope.loadingScope}
+                onSeasonChange={(season) => {
+                  scope.setSeason(season);
+                  scope.setDivision("");
+                  updateScope(season, "");
+                }}
+                onDivisionChange={(division) => {
+                  scope.setDivision(division);
+                  updateScope(scope.season, division);
+                }}
+              />
+            </div>
+            {scope.season && scope.division ? (
+              <Link
+                className="rounded border border-white/20 bg-white/5 px-3 py-2 text-sm font-semibold league-accent-text hover:bg-white/10"
+                to={leaguePath(schedulePath(scope.season, scope.division))}
+              >
+                View schedule
+              </Link>
+            ) : null}
           </div>
         </header>
         {error || scope.scopeError ? (

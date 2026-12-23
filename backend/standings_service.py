@@ -422,6 +422,27 @@ def _player_leaderboard(session, scope, records):
     return leaderboard
 
 
+def regular_match_rows(session, season_id, division_id):
+    return session.execute(
+        select(
+            Match.match_id,
+            Match.match_number,
+            Match.match_label,
+            Match.result_type,
+            MatchTeam.match_team_id,
+            MatchTeam.team_season_entry_id,
+            MatchTeam.final_score,
+        )
+        .join(MatchTeam, MatchTeam.match_id == Match.match_id)
+        .where(
+            Match.season_id == season_id,
+            Match.division_id == division_id,
+            Match.match_type == "regular",
+        )
+        .order_by(Match.match_number, Match.match_id, MatchTeam.match_team_id)
+    ).all()
+
+
 def get_division_standings(session, *, league, season, division):
     scope = _get_scope(session, season=season, division=division, league_code=league)
     division_record = session.get(Division, scope.division_id)
@@ -456,24 +477,7 @@ def get_division_standings(session, *, league, season, division):
         )
         for entry, team in team_rows
     }
-    match_rows = session.execute(
-        select(
-            Match.match_id,
-            Match.match_number,
-            Match.match_label,
-            Match.result_type,
-            MatchTeam.match_team_id,
-            MatchTeam.team_season_entry_id,
-            MatchTeam.final_score,
-        )
-        .join(MatchTeam, MatchTeam.match_id == Match.match_id)
-        .where(
-            Match.season_id == scope.season_id,
-            Match.division_id == scope.division_id,
-            Match.match_type == "regular",
-        )
-        .order_by(Match.match_number, Match.match_id, MatchTeam.match_team_id)
-    ).all()
+    match_rows = regular_match_rows(session, scope.season_id, scope.division_id)
     by_match = defaultdict(list)
     match_metadata = {}
     for row in match_rows:
