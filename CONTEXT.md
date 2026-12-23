@@ -48,6 +48,11 @@ number and identity.
 match number. It can have an accepted result, linked by the division, match
 number, and pair of entries.
 
+**Home team**: The team designated to host a fixture. Its opponent is the
+**away team**. A generated schedule gives each team one home fixture against
+each repeat opponent and balances home and away totals across the division.
+An accepted result can exist without a recorded host.
+
 **Schedule week**: A group of fixtures with an optional suggested calendar
 start. In the paired format, the two match numbers in a week are consecutive.
 

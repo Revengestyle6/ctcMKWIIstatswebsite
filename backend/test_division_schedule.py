@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from collections import Counter, defaultdict
 from pathlib import Path
 from unittest.mock import patch
 
@@ -28,11 +29,61 @@ from schedule_format import (  # noqa: E402
     PAIRED,
     generate_schedule,
     reconstruct_schedule,
+    validate_generated_hosting,
     validate_schedule,
 )
 
 
 class ScheduleFormatTests(unittest.TestCase):
+    def test_generated_hosts_balance_repeat_and_cross_conference_fixtures(self):
+        formats = [(PAIRED, dict.fromkeys(range(1, size + 1))) for size in (2, 6, 7, 8)] + [
+            (CONFERENCES, {entry: entry // 4 for entry in range(8, 16)})
+        ]
+        cross_hosts = defaultdict(set)
+        for format_code, roster in formats:
+            for seed in range(24):
+                with self.subTest(format=format_code, entries=len(roster), seed=seed):
+                    document = generate_schedule(format_code, roster, seed)
+                    self.assertEqual(
+                        document,
+                        generate_schedule(format_code, dict(reversed(roster.items())), seed),
+                    )
+                    hosts = Counter()
+                    visitors = Counter()
+                    rematch_hosts = defaultdict(list)
+                    cross_counts = Counter()
+                    for week in document["weeks"]:
+                        for fixture in week["fixtures"]:
+                            self.assertTrue(fixture["sides_known"])
+                            home, away = fixture["teams"]
+                            hosts[home] += 1
+                            visitors[away] += 1
+                            pair = tuple(sorted((home, away)))
+                            if roster[home] == roster[away]:
+                                rematch_hosts[pair].append(home)
+                            else:
+                                cross_hosts[pair].add(home)
+                                cross_counts[home] += 1
+                    self.assertEqual(hosts, visitors)
+                    for pair, actual_hosts in rematch_hosts.items():
+                        self.assertEqual(tuple(sorted(actual_hosts)), pair)
+                    if format_code == CONFERENCES:
+                        self.assertEqual(cross_counts, Counter(dict.fromkeys(roster, 2)))
+        self.assertEqual(len(cross_hosts), 16)
+        self.assertTrue(all(hosts == set(pair) for pair, hosts in cross_hosts.items()))
+
+    def test_hosting_validation_rejects_missing_sides_and_unbalanced_edits(self):
+        roster = {entry: entry // 4 for entry in range(8, 16)}
+        document = generate_schedule(CONFERENCES, roster, 0)
+        fixture = document["weeks"][1]["fixtures"][0]
+        fixture["teams"].reverse()
+        document, _ = validate_schedule(document, roster, True)
+        with self.assertRaisesRegex(ValueError, "must host half"):
+            validate_generated_hosting(document)
+        document["weeks"][1]["fixtures"][0]["sides_known"] = False
+        with self.assertRaisesRegex(ValueError, "needs a home and away team"):
+            validate_generated_hosting(document)
+
     def test_seeded_draws_round_trip_through_historical_reconstruction(self):
         formats = [(PAIRED, dict.fromkeys(range(1, size + 1))) for size in (2, 6, 7, 8)] + [
             (CONFERENCES, {i: i // 4 for i in range(8, 16)})
@@ -205,6 +256,14 @@ class DivisionScheduleWorkflowTests(unittest.TestCase):
         self.assertEqual(self.public()["results"], {})
         self.assertEqual(self.admin("publish", draft=draft, revision=3).status_code, 200)
         self.assertEqual(self.public()["schedule"]["weeks"][0]["start_date"], "2027-01-04")
+
+    def test_generated_draw_requires_known_hosts_before_publication(self):
+        draft = self.admin("generate").get_json()["schedule"]
+        draft["weeks"][0]["fixtures"][0]["sides_known"] = False
+        response = self.admin("publish", draft=draft, revision=0)
+        self.assertEqual(response.status_code, 400, response.get_json())
+        self.assertIn("needs a home and away team", response.get_json()["error"])
+        self.assertIsNone(self.public()["schedule"])
 
     def test_drop_award_keeps_pending_results_and_promotes_accepted_archive(self):
         schedule = self.publish_draw()
