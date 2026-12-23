@@ -16,10 +16,11 @@ from models import (  # noqa: E402
     Season,
     SourceFile,
     Team,
+    TeamLogo,
     TeamSeasonEntry,
 )
 from review_queue import validate_submission  # noqa: E402
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import event, select  # noqa: E402
 from standings_service import (  # noqa: E402
     _race_equivalent_gps,
     _rank_records,
@@ -162,6 +163,7 @@ class StandingsServiceTests(unittest.TestCase):
                 MatchTeam,
                 Match,
                 SourceFile,
+                TeamLogo,
                 TeamSeasonEntry,
                 DivisionConference,
                 DivisionPlayoffConfig,
@@ -210,6 +212,63 @@ class StandingsServiceTests(unittest.TestCase):
     def standings(self):
         with self.database.SessionLocal() as session:
             return get_division_standings(session, league="gsc", season="s99", division="d1")
+
+    def test_standings_batches_logos_and_preserves_entry_fallbacks(self):
+        with self.database.SessionLocal.begin() as session:
+            team_a = session.get(TeamSeasonEntry, self.entries["A"]).team_id
+            team_c = session.get(TeamSeasonEntry, self.entries["C"]).team_id
+            session.add(
+                TeamSeasonEntry(
+                    team_id=team_a,
+                    season_id=self.season_id,
+                    division_id=self.division_id,
+                    display_name="Team A Reserve",
+                    clan_tag="A2",
+                )
+            )
+            for team_id, season_id, entry_id, filename, priority, active in (
+                (team_a, self.season_id, self.entries["A"], "entry-old", 1, True),
+                (team_a, self.season_id, self.entries["A"], "entry-winner", 1, True),
+                (team_a, self.season_id, self.entries["A"], "entry-low", 0, True),
+                (team_a, self.season_id, self.entries["A"], "entry-inactive", 10, False),
+                (team_a, self.season_id, None, "season", 20, True),
+                (team_a, None, None, "unused-default", 30, True),
+                (team_c, None, None, "default", 0, True),
+            ):
+                session.add(
+                    TeamLogo(
+                        team_id=team_id,
+                        season_id=season_id,
+                        team_season_entry_id=entry_id,
+                        asset_path=f"images/team-logos/{filename}.webp",
+                        alt_text=filename,
+                        priority=priority,
+                        is_active=active,
+                    )
+                )
+
+        logo_queries = []
+
+        def record_logo_query(conn, cursor, statement, parameters, context, executemany):
+            if "FROM team_logos" in statement:
+                logo_queries.append(statement)
+
+        event.listen(self.database.engine, "before_cursor_execute", record_logo_query)
+        try:
+            logos = {row["tag"]: row["logo_url"] for row in self.standings()["standings"]}
+        finally:
+            event.remove(self.database.engine, "before_cursor_execute", record_logo_query)
+
+        self.assertEqual(len(logo_queries), 1)
+        self.assertEqual(
+            logos,
+            {
+                "A": "/images/team-logos/entry-winner.webp",
+                "A2": "/images/team-logos/season.webp",
+                "B": "/media/shared/team-logo-placeholder.svg",
+                "C": "/images/team-logos/default.webp",
+            },
+        )
 
     def test_points_bonus_tie_and_special_results(self):
         self.add_match(1, "A", 100, "B", 85)

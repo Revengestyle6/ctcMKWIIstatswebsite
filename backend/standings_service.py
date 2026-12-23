@@ -14,7 +14,7 @@ from models import (
     TeamSeasonEntry,
     UnaccountedMatch,
 )
-from player_dashboard_stats import _team_logo_url
+from player_dashboard_stats import team_logo_urls_for_entries
 from player_display_names import _display_names_for_players
 from player_role_analytics import confirmed_5v5_race_ids, role_coverage, valid_race_score
 from sqlalchemy import select
@@ -463,16 +463,16 @@ def get_division_standings(session, *, league, season, division):
         )
         .order_by(TeamSeasonEntry.display_name, TeamSeasonEntry.clan_tag)
     ).all()
+    logo_urls = team_logo_urls_for_entries(
+        session,
+        scope.season_id,
+        {entry.team_season_entry_id: team.team_id for entry, team in team_rows},
+    )
     records = {
         entry.team_season_entry_id: _empty_record(
             entry,
             team,
-            _team_logo_url(
-                session,
-                team.team_id,
-                scope.season_id,
-                entry.team_season_entry_id,
-            ),
+            logo_urls[entry.team_season_entry_id],
             conferences_by_id.get(entry.conference_id),
         )
         for entry, team in team_rows

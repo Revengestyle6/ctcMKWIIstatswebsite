@@ -30,7 +30,7 @@ from player_role_analytics import (
     valid_placement,
     valid_race_score,
 )
-from sqlalchemy import case, desc, select
+from sqlalchemy import and_, case, desc, or_, select
 from unaccounted_matches import add_aggregate_metrics, aggregate_player_rows
 
 SessionLocal = get_session_factory()
@@ -216,6 +216,48 @@ def _team_logo_url(session, team_id, season_id=None, team_season_entry_id=None):
         .limit(1)
     )
     return _stored_team_logo_url(latest_scoped_asset) if latest_scoped_asset else PLACEHOLDER_LOGO
+
+
+def team_logo_urls_for_entries(session, season_id, team_ids_by_entry_id):
+    """Resolve logos for entries in one season using the scoped fallback order."""
+    if not team_ids_by_entry_id:
+        return {}
+
+    logos = session.scalars(
+        select(TeamLogo)
+        .where(
+            TeamLogo.team_id.in_(set(team_ids_by_entry_id.values())),
+            TeamLogo.is_active.is_(True),
+            or_(
+                TeamLogo.team_season_entry_id.in_(team_ids_by_entry_id),
+                and_(
+                    TeamLogo.team_season_entry_id.is_(None),
+                    or_(TeamLogo.season_id == season_id, TeamLogo.season_id.is_(None)),
+                ),
+            ),
+        )
+        .order_by(desc(TeamLogo.priority), desc(TeamLogo.team_logo_id))
+    )
+    entry_logos = {}
+    season_logos = {}
+    default_logos = {}
+    for logo in logos:
+        if logo.team_season_entry_id is not None:
+            entry_logos.setdefault((logo.team_id, logo.team_season_entry_id), logo)
+        elif logo.season_id is not None:
+            season_logos.setdefault(logo.team_id, logo)
+        else:
+            default_logos.setdefault(logo.team_id, logo)
+
+    urls = {}
+    for entry_id, team_id in team_ids_by_entry_id.items():
+        logo = (
+            entry_logos.get((team_id, entry_id))
+            or season_logos.get(team_id)
+            or default_logos.get(team_id)
+        )
+        urls[entry_id] = _stored_team_logo_url(logo) if logo else PLACEHOLDER_LOGO
+    return urls
 
 
 def _player_identity(session, player, league_code="ctc"):
