@@ -88,7 +88,7 @@ export default function HomePage(): React.JSX.Element {
   const { config, leaguePath } = useLeague();
   return (
     <main className="relative min-h-screen text-white">
-      <section className="border-b border-white/10 bg-black/55 px-5 py-12 backdrop-blur-sm sm:px-8 sm:py-16">
+      <section className="border-b border-white/10 bg-black/55 px-5 py-12 sm:px-8 sm:py-16">
         <div className="mx-auto max-w-6xl text-center">
           <div className="mx-auto mb-5 w-fit">
             <HomeLeagueSelector />
@@ -184,7 +184,7 @@ export default function HomePage(): React.JSX.Element {
         </div>
       </section>
 
-      <section className="bg-black/85 px-5 py-10 backdrop-blur-sm sm:px-8">
+      <section className="bg-black/85 px-5 py-10 sm:px-8">
         <div className="mx-auto max-w-5xl">
           <div className="mb-5 flex flex-wrap items-end justify-between gap-2">
             <div>
