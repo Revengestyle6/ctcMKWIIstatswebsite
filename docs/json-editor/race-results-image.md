@@ -2,11 +2,11 @@
 
 The Gemini pilot fills placement slots for one race from a Mario Kart Wii results screenshot or phone photo. The importer reads the printed position and Mii name. The editor uses its [room-size score tables](json-format.md) to calculate points.
 
-The pilot is available to signed-in administrators where it has been enabled in local development or staging. Use synthetic or scrubbed test images and rosters. Google receives the full selected image and the roster Mii names when you run extraction. Keep personal or confidential information out of the pilot. Manual race entry is available to all editors. [Gemini Developer API terms](https://aistudio.google.com/docs/terms)
+The pilot also reads friend codes and Mii names from a Wiimmfi room screenshot in **Extract roster**. It is available to signed-in administrators where it has been enabled in local development or staging. Use synthetic or scrubbed test images and rosters. Google receives the full selected image for either type of extraction, plus the draft roster's Mii names for race results. Keep personal or confidential information out of the pilot. Manual entry is available to all editors. [Roster workflow](workflow.md) · [Gemini Developer API terms](https://aistudio.google.com/docs/terms)
 
 ## Enter a race
 
-1. Fill **Teams And Players**. You can use **Paste roster** to load a Wiimmfi or Table Bot roster.
+1. Fill **Teams And Players**. You can use **Extract roster** to load a Wiimmfi or Table Bot roster.
 2. In **Race Entry**, set the room size. The uploader opens automatically for the selected race when its finishing positions are empty. For a race with placements, choose **Extract from Image** below **Clear all positions**.
 3. Paste, select, or drop an image anywhere in the inline uploader. If the source site blocks a dragged image link, copy and paste the image or choose the downloaded file. Use **Paste image**, **Ctrl+V**, or **⌘V** for screenshots copied to the clipboard. Choose **View image** for a local preview or hover for the filename. Use **Remove image** to clear the selection.
 4. Choose **Run Extraction**. The green button dims while extraction runs. The uploader closes after a successful request and Race Entry shows how many placements were added. If extraction fails, the circled exclamation mark accompanies the full error and the image stays available for preview or **Retry extraction**. The retry button counts down when the server supplies a wait time. Correct any mistakes or fill gaps using the normal position selectors.
@@ -49,20 +49,31 @@ After every initial request finishes, bulk extraction retries failed requests on
 sequenceDiagram
     actor Editor
     participant Browser
-    participant Flask as Existing Flask service on Cloud Run
+    participant Flask as Shared image extraction service
     participant Gemini as Gemini Developer API
     Editor->>Browser: Paste, select, or drop an image
     Editor->>Browser: Run Extraction
-    Browser->>Flask: Send one resized image, room size, and Mii names
-    Flask->>Flask: Verify administrator, image, and quota
-    Flask->>Gemini: Request printed ranks, names, and suggested roster IDs
-    Gemini-->>Flask: Structured rows
-    Flask-->>Browser: Validated rows
-    Browser->>Browser: Match players and fill open Race Entry positions
-    Browser->>Editor: Close uploader and show placement count
+    alt Race results
+        Browser->>Flask: Send one resized image, room size, and Mii names
+        Flask->>Flask: Verify administrator, image, and quota
+        Flask->>Gemini: Request printed ranks, names, and suggested roster IDs
+        Gemini-->>Flask: Structured rows
+        Flask-->>Browser: Validated rows
+        Browser->>Browser: Match players and fill open Race Entry positions
+        Browser->>Editor: Close uploader and show placement count
+    else Wiimmfi roster
+        Browser->>Flask: Send one resized image
+        Flask->>Flask: Verify administrator, image, and quota
+        Flask->>Gemini: Request friend codes and Mii names from the same rows
+        Gemini-->>Flask: Structured rows
+        Flask-->>Browser: Validated rows
+        Browser->>Editor: Fill Roster text and open the roster review
+    end
 ```
 
-The browser resizes large images and encodes one JPEG. Flask strips metadata and sends the image, room size, and temporary roster IDs paired with nonempty Mii names. Friend codes and other match fields stay in the editor. The uploader releases the selected file after a successful extraction and drops the request on close. Successful imports retain placement fields only. The app does not archive input images or model responses.
+The browser resizes large images and encodes one JPEG. Flask strips metadata before forwarding it. Race extraction also sends the room size and temporary roster IDs paired with nonempty Mii names. Codes printed in a Wiimmfi screenshot are visible to Gemini during roster extraction. The uploader releases the selected file after a successful extraction and drops the request on close. The app does not archive input images or model responses.
+
+Both imports use the same browser uploader and Flask request handling. Each owns its prompt and validates its own response fields. [Shared uploader](../../frontend/src/features/match-editor/image-extraction/ImageExtractionUploader.tsx) · [Shared Flask handling](../../backend/routes/image_extraction.py) · [Race extraction](../../backend/race_results_image.py) · [Roster extraction](../../backend/roster_image.py)
 
 ## Configure and verify the pilot
 
@@ -104,6 +115,6 @@ Use **Cloud Monitoring** log-based counters for attempts and errors by `outcome`
 
 ### Evaluate recognition quality
 
-The [browser tests](../../frontend/e2e/race-results-image.spec.ts) stub Gemini responses and cover file selection, clipboard paste, drag and drop, direct placement, and selected-race isolation. The [Flask tests](../../backend/test_race_results_image.py) stub the provider and cover access, malformed input, quota rejection, provider errors, and result validation.
+The browser tests stub Gemini responses and cover image selection, clipboard paste, drag and drop, race placement, and roster review. The Flask tests cover access, malformed input, quota rejection, provider errors, and result validation. [Race browser tests](../../frontend/e2e/race-results-image.spec.ts) · [Roster browser tests](../../frontend/e2e/roster-image.spec.ts) · [Flask tests](../../backend/test_image_extraction.py)
 
 For a live pilot, record end-to-end processing time, wrong preselected placements, and how many manual edits are needed. Use scrubbed fixtures with different room sizes, original and compressed captures, slight phone tilt, cropped or unreadable ordinals, Greek and Japanese text, decorative symbols, and duplicate names. Compare the time to finish Race Entry to manual entry on a desktop and a typical phone.

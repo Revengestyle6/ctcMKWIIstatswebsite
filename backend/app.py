@@ -19,6 +19,7 @@ from routes.operations import operations_api
 from routes.public import public_api
 from routes.race_results import race_results_api
 from routes.reviews import reviews_api
+from routes.roster_image import roster_image_api
 from routes.schedules import schedule_api
 
 __all__ = ["app", "cache", "create_app", "dashboards", "database_health_service", "stats"]
@@ -45,6 +46,7 @@ def create_app(config=None):
     application.register_blueprint(reviews_api)
     application.register_blueprint(lorenzi_api)
     application.register_blueprint(race_results_api)
+    application.register_blueprint(roster_image_api)
     application.register_blueprint(operations_api)
     application.register_blueprint(schedule_api)
 

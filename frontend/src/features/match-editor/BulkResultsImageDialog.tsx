@@ -1,14 +1,13 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ApiError } from "../../api";
+import {
+  ImageExtractionAccessMessage,
+  useImageExtractionAccess,
+} from "./image-extraction/ImageExtractionAccess";
+import ImagePicker from "./image-extraction/ImagePicker";
 import type { RaceDraft } from "./matchJsonEditorModel";
 import RaceTrackField, { type RaceTrackCatalog, TrackSuggestions } from "./RaceTrackField";
-import {
-  imageDisclosure,
-  ResultsImageAccessMessage,
-  useResultsImageAccess,
-} from "./ResultsImageAccess";
-import ResultsImagePicker from "./ResultsImagePicker";
-import { scanResultsImage } from "./raceResultsImage";
+import { resultsImageCopy, resultsImportPath, scanResultsImage } from "./raceResultsImage";
 import type { RecognizedResultRow, ResultsRosterPlayer } from "./raceResultsImport";
 
 type Props = {
@@ -59,7 +58,7 @@ export default function BulkResultsImageDialog({
   const extraction = useRef<AbortController>(null);
   const id = useId();
   const trackListId = `${id}-tracks`;
-  const access = useResultsImageAccess();
+  const access = useImageExtractionAccess(resultsImportPath);
   const [slots, setSlots] = useState<Partial<Record<number, ImageSlot>>>({});
   const [running, setRunning] = useState(false);
   const [batch, setBatch] = useState<number[]>();
@@ -202,10 +201,10 @@ export default function BulkResultsImageDialog({
           <TrackSuggestions id={trackListId} catalog={trackCatalog} />
           <section
             aria-label="Race images"
-            data-race-images=""
+            data-image-extraction-scroll=""
             className="min-h-0 overflow-y-auto overscroll-contain px-4 pb-3 sm:px-6"
           >
-            <p className="mt-2 text-sm text-gray-300">{imageDisclosure}</p>
+            <p className="mt-2 text-sm text-gray-300">{resultsImageCopy.description}</p>
             <p className="mt-1 text-sm text-gray-300">
               Paste, drop, or choose an image for any race.
             </p>
@@ -222,9 +221,11 @@ export default function BulkResultsImageDialog({
                       const index = start + raceIndex;
                       const slot = slots[index];
                       return (
-                        <ResultsImagePicker
+                        <ImagePicker
                           key={race.raceNumber}
                           label={`Image for Race ${race.raceNumber}`}
+                          imageKind={resultsImageCopy.imageKind}
+                          previewAlt={resultsImageCopy.previewAlt}
                           file={slot?.file}
                           feedback={
                             slot?.status
@@ -324,7 +325,7 @@ export default function BulkResultsImageDialog({
         </>
       ) : (
         <div className="px-4 pb-4 sm:px-6 sm:pb-6">
-          <ResultsImageAccessMessage access={access} />
+          <ImageExtractionAccessMessage access={access} />
         </div>
       )}
     </dialog>

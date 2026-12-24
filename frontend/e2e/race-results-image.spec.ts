@@ -564,7 +564,7 @@ test("bulk extraction starts together and retries failures only after the first 
   if (!initialButton) throw new Error("The extraction button is unavailable.");
   expect(await raceList.evaluate((list) => list.scrollHeight > list.clientHeight)).toBe(true);
   await trackStatus(5).evaluate((icon) => {
-    const list = icon.closest("[data-race-images]");
+    const list = icon.closest("[data-image-extraction-scroll]");
     if (!list) throw new Error("The race list is unavailable.");
     list.scrollTop += icon.getBoundingClientRect().top - list.getBoundingClientRect().top - 4;
   });

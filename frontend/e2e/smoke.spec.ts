@@ -920,7 +920,7 @@ test("json editor imports a Wiimmfi roster and adds a substitute from Table Bot 
   page,
 }) => {
   await page.goto("/json-editor?league=ctc");
-  const pasteRoster = page.getByRole("button", { name: "Paste roster", exact: true });
+  const extractRoster = page.getByRole("button", { name: "Extract roster", exact: true });
   const rosterText = page.getByRole("textbox", { name: "Roster text" });
   const readRoster = page.getByRole("button", { name: "Read roster" });
   const names = [
@@ -939,7 +939,7 @@ test("json editor imports a Wiimmfi roster and adds a substitute from Table Bot 
     (name, index) =>
       `| [0001-0000-00${index}0](https://wiimmfi.de/stats/mkw/list/p600000001) | ${index + 1}. guest | — | ${name} |`
   );
-  await pasteRoster.click();
+  await extractRoster.click();
   await rosterText.fill(
     [
       "| friend code | role | versus<br>points | Mii name |",
@@ -986,7 +986,7 @@ test("json editor imports a Wiimmfi roster and adds a substitute from Table Bot 
   await expect(secondTeam.getByLabel("Team name or tag")).toHaveValue("ωZ");
   await expect(secondTeam.locator("[data-player-key]")).toHaveCount(5);
 
-  await pasteRoster.click();
+  await extractRoster.click();
   await rosterText.fill(
     [
       "- Room GY80: No Race Started Yet -",
@@ -1057,7 +1057,7 @@ test("json editor adds season roster suggestions after metadata is set", async (
     });
   });
   await page.goto("/json-editor?league=ctc");
-  await page.getByRole("button", { name: "Paste roster", exact: true }).click();
+  await page.getByRole("button", { name: "Extract roster", exact: true }).click();
   await page
     .getByRole("textbox", { name: "Roster text" })
     .fill(

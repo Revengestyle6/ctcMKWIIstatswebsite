@@ -38,6 +38,7 @@ import {
   MatchTableControls,
 } from "./EditorMatchTable";
 import ExistingPlayerPicker from "./ExistingPlayerPicker";
+import ImageExtractionUploader from "./image-extraction/ImageExtractionUploader";
 import { LorenziTableButton } from "./LorenziTableDialog";
 import {
   allPlayers,
@@ -88,7 +89,7 @@ import {
 } from "./matchJsonEditorValidation";
 import PasteRosterPanel from "./PasteRosterPanel";
 import RaceTrackField, { type RaceTrackCatalog, TrackSuggestions } from "./RaceTrackField";
-import ResultsImageUploader from "./ResultsImageUploader";
+import { resultsImageCopy, resultsImportPath, scanResultsImage } from "./raceResultsImage";
 import { planExtractedResults, type RecognizedResultRow } from "./raceResultsImport";
 import { addPastedRoster } from "./rosterImport";
 import TeamRosterPool from "./TeamRosterPool";
@@ -3067,7 +3068,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
                 onClick={() => setPasteRosterOpen((open) => !open)}
                 className="rounded-md border border-white/20 px-3 py-2 text-sm font-semibold hover:bg-white/10 disabled:opacity-40"
               >
-                Paste roster
+                Extract roster
               </button>
             ) : null}
           </div>
@@ -3597,13 +3598,16 @@ export default function MatchJsonEditor(): React.JSX.Element {
                       </div>
                     </div>
                     {uploaderOpen && (
-                      <ResultsImageUploader
+                      <ImageExtractionUploader
                         id={uploaderId}
+                        label={`Image extraction for Race ${race.raceNumber}`}
+                        {...resultsImageCopy}
+                        path={resultsImportPath}
                         focusOnMount={uploaderPreference === true}
                         blocked={previewLoading || commitLoading}
-                        raceNumber={race.raceNumber}
-                        roomSize={race.roomSize}
-                        roster={extractionRoster}
+                        scanImage={(file, signal) =>
+                          scanResultsImage(file, extractionRoster, race.roomSize, signal)
+                        }
                         onExtracted={(rows) => {
                           const result = applyRaceImage(raceIndex, race, rows);
                           setExtractionResult(result);

@@ -1,20 +1,9 @@
-"""Gemini Developer API client and input validation for the race-image pilot."""
+"""Prompt and validation for race result screenshots."""
 
-import base64
-import io
 import json
-from datetime import datetime, timedelta, timezone
-from math import ceil
 
-import requests
-from models import SubmissionRateLimit
-from PIL import Image
-from sqlalchemy import func, select
-from sqlalchemy.dialects.postgresql import insert
+from image_extraction import ImageExtraction, InvalidGeminiResponse, parse_image, response_rows
 
-MODEL = "gemini-3.1-flash-lite"
-MAX_IMAGE_BYTES = 1_500_000
-MAX_IMAGE_SIDE = 2048
 MAX_ROSTER = 36
 
 SYSTEM_INSTRUCTION = """Read the in-game Mario Kart Wii race results from the image.
@@ -56,22 +45,12 @@ RESULT_SCHEMA = {
 }
 
 
-class ImportLimitReached(Exception):
-    def __init__(self, retry_after_seconds: int | None = None):
-        super().__init__()
-        self.retry_after_seconds = retry_after_seconds
-
-
-class InvalidGeminiResponse(ValueError):
-    pass
-
-
-def parse_import(image_file, raw_roster, raw_room_size):
+def prepare_results(image_file, fields):
     if image_file is None:
         raise ValueError("Choose a results image.")
     try:
-        roster = json.loads(raw_roster)
-        room_size = int(raw_room_size)
+        roster = json.loads(fields.get("roster"))
+        room_size = int(fields.get("roomSize"))
     except (ValueError, TypeError) as error:
         raise ValueError("Provide the selected room size and Mii roster.") from error
     if not isinstance(roster, list) or not 1 <= len(roster) <= MAX_ROSTER:
@@ -83,112 +62,23 @@ def parse_import(image_file, raw_roster, raw_room_size):
     if not any(name.strip() for name in roster):
         raise ValueError("Add Mii names before importing a results image.")
 
-    image_bytes = image_file.read(MAX_IMAGE_BYTES + 1)
-    if len(image_bytes) > MAX_IMAGE_BYTES:
-        raise ValueError("The prepared image is too large. Choose a smaller image.")
-    try:
-        with Image.open(io.BytesIO(image_bytes), formats=["JPEG", "PNG", "WEBP"]) as image:
-            if not 20 <= min(image.size) <= max(image.size) <= MAX_IMAGE_SIDE or getattr(
-                image, "is_animated", False
-            ):
-                raise ValueError
-            # Re-encode to strip metadata and enforce a single decoded frame.
-            output = io.BytesIO()
-            image = image.convert("RGB")
-            image.info.clear()
-            image.save(output, format="JPEG", quality=92)
-    except (OSError, ValueError, Image.DecompressionBombError) as error:
-        raise ValueError("Use a valid PNG, JPEG, or WebP results image.") from error
-    return output.getvalue(), roster, room_size
-
-
-def reserve_attempt(
-    session, environment, admin_id, requests_per_minute, requests_per_day, user_per_hour
-):
-    day, minute, hour = session.execute(
-        select(
-            func.date_trunc("day", func.now(), "America/Los_Angeles"),
-            func.date_trunc("minute", func.now(), "UTC"),
-            func.date_trunc("hour", func.now(), "UTC"),
-        )
-    ).one()
-    for scope, window, duration, limit in (
-        ("day", day, timedelta(days=2), requests_per_day),
-        ("minute", minute, timedelta(minutes=1), requests_per_minute),
-        (f"user:{admin_id}", hour, timedelta(hours=1), user_per_hour),
-    ):
-        statement = insert(SubmissionRateLimit).values(
-            network_key=f"race-image:{environment}:{scope}",
-            window_started_at=window,
-            request_count=1,
-            expires_at=window + duration,
-        )
-        count = session.scalar(
-            statement.on_conflict_do_update(
-                index_elements=["network_key", "window_started_at"],
-                set_={"request_count": SubmissionRateLimit.request_count + 1},
-                where=SubmissionRateLimit.request_count < limit,
-            ).returning(SubmissionRateLimit.request_count)
-        )
-        if count is None:
-            if scope == "minute":
-                remaining = (window + duration - datetime.now(timezone.utc)).total_seconds()
-                raise ImportLimitReached(retry_after_seconds=max(1, ceil(remaining)))
-            raise ImportLimitReached
-
-
-def request_results(api_key, image, roster, room_size):
+    image = parse_image(image_file, "results image")
     roster_context = [
         {"id": index, "miiName": name} for index, name in enumerate(roster) if name.strip()
     ]
-    return requests.post(
-        f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent",
-        headers={"x-goog-api-key": api_key},
-        json={
-            "systemInstruction": {"parts": [{"text": SYSTEM_INSTRUCTION}]},
-            "contents": [
-                {
-                    "parts": [
-                        {
-                            "text": json.dumps(
-                                {"roomSize": room_size, "roster": roster_context},
-                                ensure_ascii=False,
-                            )
-                        },
-                        {
-                            "inlineData": {
-                                "mimeType": "image/jpeg",
-                                "data": base64.b64encode(image).decode("ascii"),
-                            }
-                        },
-                    ]
-                }
-            ],
-            "generationConfig": {
-                "responseMimeType": "application/json",
-                "responseJsonSchema": RESULT_SCHEMA,
-                "maxOutputTokens": 2048,
-                "thinkingConfig": {"thinkingLevel": "MINIMAL"},
-            },
-        },
-        timeout=(3, 18),
-        allow_redirects=False,
+    return ImageExtraction(
+        image=image,
+        instruction=SYSTEM_INSTRUCTION,
+        schema=RESULT_SCHEMA,
+        context=json.dumps({"roomSize": room_size, "roster": roster_context}, ensure_ascii=False),
+        read_rows=lambda data: read_results(data, roster, room_size),
     )
 
 
 def read_results(data, roster, room_size):
     try:
-        candidate = data["candidates"][0]
-        if candidate["finishReason"] != "STOP":
-            raise ValueError
-        parts = candidate["content"]["parts"]
-        rows = json.loads("".join(part["text"] for part in parts if not part.get("thought")))[
-            "rows"
-        ]
-        if not isinstance(rows, list) or len(rows) > 12:
-            raise ValueError
         results = []
-        for row in rows:
+        for row in response_rows(data, 12):
             position, name, suggestions = (row[field] for field in ROW_FIELDS)
             if position is not None and (type(position) is not int or not 1 <= position <= 12):
                 raise ValueError
