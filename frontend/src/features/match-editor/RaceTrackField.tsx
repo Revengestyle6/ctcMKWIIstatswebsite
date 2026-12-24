@@ -1,5 +1,6 @@
 import { useId } from "react";
 import type { TrackOption } from "../../api";
+import EditorStatusTooltip from "./EditorStatusTooltip";
 import { type ScrimmageTrackPool, scrimmageTrackPools } from "./matchJsonEditorModel";
 import { editorInputBaseClass, editorInputClass } from "./matchJsonEditorStyles";
 import {
@@ -9,7 +10,6 @@ import {
   trackInScrimmagePool,
   trackOptionMatches,
 } from "./matchJsonEditorValidation";
-import RaceStatusTooltip from "./RaceStatusTooltip";
 
 export type RaceTrackCatalog = {
   league: string;
@@ -147,7 +147,7 @@ export default function RaceTrackField({
       />
       {track &&
         (compact ? (
-          <RaceStatusTooltip
+          <EditorStatusTooltip
             id={statusId}
             label="Track status"
             message={message}
@@ -160,7 +160,7 @@ export default function RaceTrackField({
             >
               {statusIcons[status]}
             </span>
-          </RaceStatusTooltip>
+          </EditorStatusTooltip>
         ) : (
           <span
             id={statusId}

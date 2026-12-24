@@ -1,34 +1,36 @@
 import { useEffect, useRef, useState } from "react";
-import { ApiError } from "../../api";
-import {
-  imageDisclosure,
-  ResultsImageAccessMessage,
-  useResultsImageAccess,
-} from "./ResultsImageAccess";
-import ResultsImagePicker, { ExtractionWarningIcon } from "./ResultsImagePicker";
-import { scanResultsImage } from "./raceResultsImage";
-import type { RecognizedResultRow, ResultsRosterPlayer } from "./raceResultsImport";
+import { ApiError } from "../../../api";
+import { ImageExtractionAccessMessage, useImageExtractionAccess } from "./ImageExtractionAccess";
+import ImagePicker, { ExtractionWarningIcon } from "./ImagePicker";
 
-type Props = {
+type Props<T> = {
   id: string;
+  label: string;
+  imageKind: string;
+  pickerLabel: string;
+  previewAlt: string;
+  path: string;
+  description: string;
   focusOnMount: boolean;
   blocked: boolean;
-  raceNumber: number;
-  roomSize: number;
-  roster: ResultsRosterPlayer[];
-  onExtracted: (rows: RecognizedResultRow[]) => void;
+  scanImage: (file: File, signal: AbortSignal) => Promise<T>;
+  onExtracted: (result: T) => void;
 };
 
-export default function ResultsImageUploader({
+export default function ImageExtractionUploader<T>({
   id,
+  label,
+  imageKind,
+  pickerLabel,
+  previewAlt,
+  path,
+  description,
   focusOnMount,
   blocked,
-  raceNumber,
-  roomSize,
-  roster,
+  scanImage,
   onExtracted,
-}: Props) {
-  const access = useResultsImageAccess();
+}: Props<T>) {
+  const access = useImageExtractionAccess(path);
   const extraction = useRef<AbortController>(null);
   const [file, setFile] = useState<File>();
   const [running, setRunning] = useState(false);
@@ -39,7 +41,7 @@ export default function ResultsImageUploader({
   const busy = blocked || running || loadingImage;
   const readyLabel = error ? "Retry extraction" : "Run Extraction";
   const runLabel = running
-    ? "Extracting results…"
+    ? `Extracting ${imageKind}…`
     : retry && file
       ? `Retry in ${retry.seconds}s`
       : readyLabel;
@@ -66,14 +68,16 @@ export default function ResultsImageUploader({
     setRunning(true);
     setError(undefined);
     try {
-      const rows = await scanResultsImage(file, roster, roomSize, controller.signal);
+      const result = await scanImage(file, controller.signal);
       if (!controller.signal.aborted) {
-        onExtracted(rows);
+        onExtracted(result);
         setFile(undefined);
       }
     } catch (failure) {
       if (!controller.signal.aborted) {
-        setError(failure instanceof Error ? failure.message : "Could not extract the results.");
+        setError(
+          failure instanceof Error ? failure.message : `Could not extract the ${imageKind}.`
+        );
         const seconds =
           failure instanceof ApiError && failure.status === 429
             ? failure.details.retry_after_seconds
@@ -89,17 +93,19 @@ export default function ResultsImageUploader({
   }
 
   return (
-    <section id={id} className="mb-4" aria-label={`Image extraction for Race ${raceNumber}`}>
+    <section id={id} className="mb-4" aria-label={label}>
       {access === "ready" ? (
-        <ResultsImagePicker
-          label="Results image"
+        <ImagePicker
+          label={pickerLabel}
+          previewAlt={previewAlt}
+          imageKind={imageKind}
           file={file}
           disabled={blocked || running}
           submitted={running}
           focusOnMount={focusOnMount}
           onFile={selectImage}
           onLoading={setLoadingImage}
-          description={<p className="text-xs text-gray-300">{imageDisclosure}</p>}
+          description={<p className="text-xs text-gray-300">{description}</p>}
           removeAction={
             file &&
             !running && (
@@ -122,9 +128,9 @@ export default function ResultsImageUploader({
           >
             {runLabel}
           </button>
-        </ResultsImagePicker>
+        </ImagePicker>
       ) : (
-        <ResultsImageAccessMessage access={access} />
+        <ImageExtractionAccessMessage access={access} />
       )}
       {error && (
         <div className="mt-2 flex items-start gap-2 text-sm text-amber-200" role="alert">

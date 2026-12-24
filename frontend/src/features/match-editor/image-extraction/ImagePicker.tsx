@@ -1,9 +1,11 @@
 import { type DragEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
-import RaceStatusTooltip from "./RaceStatusTooltip";
-import { readDroppedImage } from "./raceResultsImage";
+import EditorStatusTooltip from "../EditorStatusTooltip";
+import { readDroppedImage } from "./imageExtraction";
 
 type Props = {
   label: string;
+  imageKind: string;
+  previewAlt: string;
   file?: File;
   disabled: boolean;
   compact?: boolean;
@@ -31,7 +33,15 @@ export function ExtractionWarningIcon() {
   );
 }
 
-function QueuedImagePreview({ file, onClose }: { file: File; onClose: () => void }) {
+function QueuedImagePreview({
+  file,
+  alt,
+  onClose,
+}: {
+  file: File;
+  alt: string;
+  onClose: () => void;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const image = useRef<HTMLImageElement>(null);
   const id = useId();
@@ -77,7 +87,7 @@ function QueuedImagePreview({ file, onClose }: { file: File; onClose: () => void
       ) : (
         <img
           ref={image}
-          alt="Queued race results"
+          alt={alt}
           onError={() => setFailed(true)}
           className="mx-auto max-h-[70dvh] max-w-full object-contain"
         />
@@ -86,8 +96,10 @@ function QueuedImagePreview({ file, onClose }: { file: File; onClose: () => void
   );
 }
 
-export default function ResultsImagePicker({
+export default function ImagePicker({
   label,
+  imageKind,
+  previewAlt,
   file,
   disabled,
   compact = false,
@@ -156,7 +168,7 @@ export default function ResultsImagePicker({
         if (!controller.signal.aborted) selectImage(new File([image], "Pasted image", { type }));
         return;
       }
-      if (!controller.signal.aborted) setError("Copy a results image first.");
+      if (!controller.signal.aborted) setError(`Copy a ${imageKind} image first.`);
     } catch {
       if (!controller.signal.aborted) setError("Use Ctrl+V or ⌘V, or choose an image file.");
     } finally {
@@ -289,14 +301,14 @@ export default function ResultsImagePicker({
           </p>
           {extractionError && (
             <div className="flex min-w-0 grow">
-              <RaceStatusTooltip
+              <EditorStatusTooltip
                 label="Extraction error"
                 message={extractionError}
                 align="left"
                 buttonClassName="w-6 text-amber-200"
               >
                 <ExtractionWarningIcon />
-              </RaceStatusTooltip>
+              </EditorStatusTooltip>
             </div>
           )}
           {compact && removeAction}
@@ -320,7 +332,7 @@ export default function ResultsImagePicker({
             <input
               type="file"
               accept="image/*"
-              aria-label="Choose results image"
+              aria-label={`Choose ${imageKind} image`}
               disabled={disabled}
               onChange={(event) => {
                 const selected = event.currentTarget.files?.[0];
@@ -339,7 +351,11 @@ export default function ResultsImagePicker({
         </p>
       )}
       {previewFile && (
-        <QueuedImagePreview file={previewFile} onClose={() => setPreviewFile(undefined)} />
+        <QueuedImagePreview
+          file={previewFile}
+          alt={previewAlt}
+          onClose={() => setPreviewFile(undefined)}
+        />
       )}
     </section>
   );

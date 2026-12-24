@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { ApiError, fetchJson } from "../../api";
-import { resultsImportPath } from "./raceResultsImage";
+import { ApiError, fetchJson } from "../../../api";
 
 type Access = "checking" | "ready" | "sign-in" | "unavailable" | "failed";
 
-export function useResultsImageAccess(): Access {
-  const accessRequest = useRef<Promise<{ enabled: boolean }>>(null);
+export function useImageExtractionAccess(path: string): Access {
+  const accessRequest = useRef<{ path: string; request: Promise<{ enabled: boolean }> }>(null);
   const [access, setAccess] = useState<Access>("checking");
   useEffect(() => {
     let current = true;
-    accessRequest.current ??= fetchJson<{ enabled: boolean }>(resultsImportPath);
-    void accessRequest.current
+    if (accessRequest.current?.path !== path) {
+      accessRequest.current = { path, request: fetchJson<{ enabled: boolean }>(path) };
+    }
+    void accessRequest.current.request
       .then(({ enabled }) => {
         if (current) setAccess(enabled ? "ready" : "unavailable");
       })
@@ -28,12 +29,12 @@ export function useResultsImageAccess(): Access {
     return () => {
       current = false;
     };
-  }, []);
+  }, [path]);
 
   return access;
 }
 
-export function ResultsImageAccessMessage({ access }: { access: Access }) {
+export function ImageExtractionAccessMessage({ access }: { access: Access }) {
   return (
     <>
       {access === "checking" && (
@@ -62,6 +63,3 @@ export function ResultsImageAccessMessage({ access }: { access: Access }) {
     </>
   );
 }
-
-export const imageDisclosure =
-  "The image and roster Mii names are sent to Google Gemini. Use images without personal or confidential information.";

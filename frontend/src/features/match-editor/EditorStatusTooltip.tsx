@@ -1,6 +1,6 @@
 import { type ReactNode, useId, useRef } from "react";
 
-export default function RaceStatusTooltip({
+export default function EditorStatusTooltip({
   id,
   label,
   message,
@@ -24,7 +24,7 @@ export default function RaceStatusTooltip({
   function positionTooltip() {
     const tip = tooltip.current;
     const icon = tip?.parentElement;
-    const list = tip?.closest("[data-race-images]");
+    const list = tip?.closest("[data-image-extraction-scroll]");
     if (!tip || !icon || !list) return;
     const spaceAbove = icon.getBoundingClientRect().top - list.getBoundingClientRect().top;
     tip.dataset.below = String(spaceAbove < tip.offsetHeight);

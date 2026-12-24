@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { fetchPlayerIdentities, fetchPlayerTeamMemberships, type TeamScope } from "../../api";
+import ImageExtractionUploader from "./image-extraction/ImageExtractionUploader";
 import { allPlayers, type MatchJson } from "./matchJsonEditorModel";
+import { rosterImageCopy, rosterImportPath, scanRosterImage } from "./rosterImage";
 import { parseRoster, type RosterAssignment, rosterTeamSuggestions } from "./rosterImport";
 
 type Props = {
@@ -36,6 +38,7 @@ export default function PasteRosterPanel({
   onClose,
 }: Props) {
   const [text, setText] = useState("");
+  const textRevision = useRef(0);
   const [preview, setPreview] = useState<ReturnType<typeof parseRoster> | null>(null);
   const [overrides, setOverrides] = useState<Record<string, string>>({});
   const [tagEdits, setTagEdits] = useState<Record<string, string>>({});
@@ -111,9 +114,18 @@ export default function PasteRosterPanel({
     };
   }, [preview, lookupKey, league, season, division, friendCodes]);
 
-  function readRoster() {
+  function updateText(value: string) {
+    setText(value);
+    setPreview(null);
+    setOverrides({});
+    setLockedTags(undefined);
+    setLookup(undefined);
+    setError("");
+  }
+
+  function readRoster(rosterText: string) {
     try {
-      setPreview(parseRoster(text));
+      setPreview(parseRoster(rosterText));
       setLookup(undefined);
       setError("");
     } catch (error) {
@@ -125,53 +137,90 @@ export default function PasteRosterPanel({
   return (
     <section
       id="paste-roster-panel"
-      aria-label="Paste roster"
+      aria-label="Extract roster"
       className="mb-4 rounded-lg border border-blue-300/25 bg-zinc-950/90 p-4"
     >
-      <label htmlFor="roster-text" className="text-sm font-semibold text-gray-200">
-        Roster text
-      </label>
-      <p id="roster-paste-help" className="mt-1 text-xs text-gray-400">
-        Copy one Wiimmfi room table or the Table Bot VR output, including the column headings.
-      </p>
-      <textarea
-        id="roster-text"
-        aria-describedby="roster-paste-help"
-        value={text}
-        onChange={(event) => {
-          setText(event.target.value);
-          setPreview(null);
-          setOverrides({});
-          setLockedTags(undefined);
-          setLookup(undefined);
-          setError("");
-        }}
-        disabled={disabled}
-        spellCheck={false}
-        rows={5}
-        className={`mt-1 w-full resize-y font-mono text-xs ${inputClass}`}
-      />
-      <div className="mt-3 flex flex-wrap gap-2">
-        <button
-          type="button"
-          onClick={readRoster}
-          disabled={disabled || !text.trim()}
-          className={primaryButton}
+      <div className="grid gap-4 md:grid-cols-2">
+        <section
+          aria-labelledby="roster-image-heading"
+          className="min-w-0 rounded-md border border-white/15 p-3"
         >
-          Read roster
-        </button>
-        <button type="button" onClick={onClose} className={secondaryButton}>
-          Cancel
-        </button>
+          <h3 id="roster-image-heading" className="font-semibold text-gray-100">
+            Upload an image
+          </h3>
+          <p className="mt-1 text-sm text-gray-300">
+            Choose, paste, or drop a Wiimmfi screenshot that shows the friend code and Mii name
+            columns. Choose Run Extraction to fill the roster text for review.
+          </p>
+          <div className="mt-3">
+            <ImageExtractionUploader
+              id="roster-image-uploader"
+              label="Image extraction for roster"
+              {...rosterImageCopy}
+              path={rosterImportPath}
+              focusOnMount
+              blocked={disabled}
+              scanImage={async (image, signal) => {
+                const revision = textRevision.current;
+                const rosterText = await scanRosterImage(image, signal);
+                return revision === textRevision.current ? rosterText : undefined;
+              }}
+              onExtracted={(rosterText) => {
+                if (rosterText === undefined) return;
+                updateText(rosterText);
+                readRoster(rosterText);
+              }}
+            />
+          </div>
+        </section>
+        <section
+          aria-labelledby="roster-text-heading"
+          className="min-w-0 rounded-md border border-white/15 p-3"
+        >
+          <h3 id="roster-text-heading" className="font-semibold text-gray-100">
+            Paste text
+          </h3>
+          <p id="roster-paste-help" className="mt-1 text-sm text-gray-300">
+            Paste one Wiimmfi room table or Table Bot VR listing with its column headings, then
+            choose Read roster to review the players.
+          </p>
+          <label htmlFor="roster-text" className="sr-only">
+            Roster text
+          </label>
+          <textarea
+            id="roster-text"
+            aria-describedby="roster-paste-help"
+            value={text}
+            onChange={(event) => {
+              textRevision.current += 1;
+              updateText(event.target.value);
+            }}
+            disabled={disabled}
+            spellCheck={false}
+            rows={5}
+            className={`mt-3 block w-full resize-y font-mono text-xs ${inputClass}`}
+          />
+          <button
+            type="button"
+            onClick={() => {
+              textRevision.current += 1;
+              readRoster(text);
+            }}
+            disabled={disabled || !text.trim()}
+            className={`mt-3 ${primaryButton}`}
+          >
+            Read roster
+          </button>
+          {error ? (
+            <p role="alert" className="mt-3 text-sm text-red-300">
+              {error}
+            </p>
+          ) : null}
+        </section>
       </div>
-      {error ? (
-        <p role="alert" className="mt-3 text-sm text-red-300">
-          {error}
-        </p>
-      ) : null}
-      {preview ? (
-        <div className="mt-4 space-y-3">
-          <div role="status" className="space-y-1 text-sm text-gray-300">
+      <div className="mt-3 flex items-start gap-3">
+        {preview ? (
+          <div role="status" className="min-w-0 flex-1 space-y-1 text-sm text-gray-300">
             {existingCount ? <p>Already in this match ({existingCount})</p> : null}
             {preview.duplicates ? <p>Duplicate rows skipped ({preview.duplicates})</p> : null}
             {preview.conflicts ? (
@@ -196,105 +245,104 @@ export default function PasteRosterPanel({
               <p>Set the league, season, and division for season roster suggestions.</p>
             ) : null}
           </div>
-          {newPlayers.length > 0 ? (
-            <>
-              {teamOptions.some(({ editable }) => editable) ? (
-                <fieldset className="rounded-md border border-white/15 px-3 pb-3">
-                  <legend className="px-1 text-sm font-semibold text-gray-200">
-                    Available teams
-                  </legend>
-                  <p className="mb-2 text-xs text-gray-400">
-                    Copy a tag from a Mii name below. Assignments update as you type.
-                  </p>
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    {teamOptions.map(({ key, label, editable }) => (
-                      <label key={key} className="text-xs font-semibold text-gray-300">
-                        {editable ? `${key} tag` : "Team tag"}
-                        <input
-                          value={editable ? (tagEdits[key] ?? label) : label}
-                          onChange={(event) => {
-                            const value = event.target.value;
-                            setTagEdits((current) => ({ ...current, [key]: value }));
-                          }}
-                          readOnly={!editable}
-                          disabled={disabled}
-                          spellCheck={false}
-                          className={`mt-1 w-full ${inputClass}`}
-                        />
-                      </label>
-                    ))}
-                  </div>
-                  {duplicateTags ? (
-                    <p className="mt-2 text-xs text-amber-300">
-                      Enter a different tag for each team.
+        ) : null}
+        <button type="button" onClick={onClose} className={`ml-auto shrink-0 ${secondaryButton}`}>
+          Cancel
+        </button>
+      </div>
+      {newPlayers.length > 0 ? (
+        <div className="mt-3 space-y-3">
+          {teamOptions.some(({ editable }) => editable) ? (
+            <fieldset className="rounded-md border border-white/15 px-3 pb-3">
+              <legend className="px-1 text-sm font-semibold text-gray-200">Available teams</legend>
+              <p className="mb-2 text-xs text-gray-400">
+                Copy a tag from a Mii name below. Assignments update as you type.
+              </p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {teamOptions.map(({ key, label, editable }) => (
+                  <label key={key} className="text-xs font-semibold text-gray-300">
+                    {editable ? `${key} tag` : "Team tag"}
+                    <input
+                      value={editable ? (tagEdits[key] ?? label) : label}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setTagEdits((current) => ({ ...current, [key]: value }));
+                      }}
+                      readOnly={!editable}
+                      disabled={disabled}
+                      spellCheck={false}
+                      className={`mt-1 w-full ${inputClass}`}
+                    />
+                  </label>
+                ))}
+              </div>
+              {duplicateTags ? (
+                <p className="mt-2 text-xs text-amber-300">Enter a different tag for each team.</p>
+              ) : null}
+            </fieldset>
+          ) : null}
+          <ul className="space-y-1">
+            {newPlayers.map(({ friendCode, miiName, loungeName }) => (
+              <li
+                key={friendCode}
+                className="grid grid-cols-[minmax(0,1fr)_minmax(7rem,auto)] items-center gap-x-3 border-t border-white/10 py-1.5 text-sm sm:grid-cols-[minmax(0,1fr)_9rem_10rem]"
+              >
+                <div className="min-w-0 break-words">
+                  <span className="select-text font-semibold">{miiName}</span>
+                  {loungeName && loungeName !== miiName ? (
+                    <span className="ml-2 text-xs text-gray-400">{loungeName}</span>
+                  ) : null}
+                  {rosterHints[friendCode] ? (
+                    <p className="text-xs text-amber-300">
+                      Season roster · {rosterHints[friendCode]}
                     </p>
                   ) : null}
-                </fieldset>
-              ) : null}
-              <ul className="space-y-1">
-                {newPlayers.map(({ friendCode, miiName, loungeName }) => (
-                  <li
-                    key={friendCode}
-                    className="grid grid-cols-[minmax(0,1fr)_minmax(7rem,auto)] items-center gap-x-3 border-t border-white/10 py-1.5 text-sm sm:grid-cols-[minmax(0,1fr)_9rem_10rem]"
-                  >
-                    <div className="min-w-0 break-words">
-                      <span className="select-text font-semibold">{miiName}</span>
-                      {loungeName && loungeName !== miiName ? (
-                        <span className="ml-2 text-xs text-gray-400">{loungeName}</span>
-                      ) : null}
-                      {rosterHints[friendCode] ? (
-                        <p className="text-xs text-amber-300">
-                          Season roster · {rosterHints[friendCode]}
-                        </p>
-                      ) : null}
-                      {overlappingTags.has(friendCode) ? (
-                        <p className="text-xs text-amber-300">
-                          Multiple tags in this Mii name. Review the assignment.
-                        </p>
-                      ) : null}
-                    </div>
-                    <span className="col-start-1 font-mono text-xs text-gray-400 sm:col-start-2">
-                      {friendCode}
-                    </span>
-                    <select
-                      aria-label={`Team for ${miiName} (${friendCode})`}
-                      value={overrides[friendCode] ?? assignments[friendCode]}
-                      onChange={(event) => {
-                        const key = event.target.value;
-                        setOverrides((current) => ({ ...current, [friendCode]: key }));
-                        // Keep the team labels behind a manual selection stable when lookup finishes.
-                        if (key && lockedTags === undefined) setLockedTags(inferred);
-                      }}
-                      disabled={disabled}
-                      className={`col-start-2 row-span-2 row-start-1 bg-zinc-900 sm:col-start-3 sm:row-span-1 ${inputClass}`}
-                    >
-                      <option value="">Skip player</option>
-                      {teamOptions.map(({ key, label }) => (
-                        <option key={key} value={key}>
-                          {label}
-                        </option>
-                      ))}
-                    </select>
-                  </li>
-                ))}
-              </ul>
-              <button
-                type="button"
-                onClick={() =>
-                  onApply(
-                    selected,
-                    Object.fromEntries(
-                      teamOptions.flatMap(({ key, newTag }) => (newTag ? [[key, newTag]] : []))
-                    )
-                  )
-                }
-                disabled={disabled || duplicateTags || selected.length === 0}
-                className={primaryButton}
-              >
-                Add {selected.length} {selected.length === 1 ? "player" : "players"}
-              </button>
-            </>
-          ) : null}
+                  {overlappingTags.has(friendCode) ? (
+                    <p className="text-xs text-amber-300">
+                      Multiple tags in this Mii name. Review the assignment.
+                    </p>
+                  ) : null}
+                </div>
+                <span className="col-start-1 font-mono text-xs text-gray-400 sm:col-start-2">
+                  {friendCode}
+                </span>
+                <select
+                  aria-label={`Team for ${miiName} (${friendCode})`}
+                  value={overrides[friendCode] ?? assignments[friendCode]}
+                  onChange={(event) => {
+                    const key = event.target.value;
+                    setOverrides((current) => ({ ...current, [friendCode]: key }));
+                    // Keep the team labels behind a manual selection stable when lookup finishes.
+                    if (key && lockedTags === undefined) setLockedTags(inferred);
+                  }}
+                  disabled={disabled}
+                  className={`col-start-2 row-span-2 row-start-1 bg-zinc-900 sm:col-start-3 sm:row-span-1 ${inputClass}`}
+                >
+                  <option value="">Skip player</option>
+                  {teamOptions.map(({ key, label }) => (
+                    <option key={key} value={key}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </li>
+            ))}
+          </ul>
+          <button
+            type="button"
+            onClick={() =>
+              onApply(
+                selected,
+                Object.fromEntries(
+                  teamOptions.flatMap(({ key, newTag }) => (newTag ? [[key, newTag]] : []))
+                )
+              )
+            }
+            disabled={disabled || duplicateTags || selected.length === 0}
+            className={primaryButton}
+          >
+            Add {selected.length} {selected.length === 1 ? "player" : "players"}
+          </button>
         </div>
       ) : null}
     </section>
