@@ -665,12 +665,16 @@ def get_or_create_player_entry(
     match_id: int,
 ) -> PlayerSeasonEntry:
     entry = session.scalar(
-        select(PlayerSeasonEntry).where(
+        select(PlayerSeasonEntry)
+        .where(
             PlayerSeasonEntry.player_id == player.player_id,
             PlayerSeasonEntry.team_season_entry_id == team_entry.team_season_entry_id,
         )
+        .with_for_update()
     )
     if entry:
+        if entry.first_seen_match_id is None:
+            entry.first_seen_match_id = match_id
         entry.last_seen_match_id = match_id
         lounge_name = player_data.get("lounge_name") or player_data.get("table_name")
         if lounge_name:

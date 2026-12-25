@@ -515,6 +515,32 @@ class Phase3WorkflowTests(unittest.TestCase):
             self.assertIsNone(session.get(PlayerSeasonEntry, season_entry_id))
             self.assertIsNotNone(session.get(Player, player_id))
 
+    def test_registered_players_return_to_preseason_status_after_last_match_deletion(self):
+        match_id = self._accept_match().payload["match_id"]
+        with self.SessionLocal.begin() as session:
+            entry = session.scalar(
+                select(PlayerSeasonEntry).where(PlayerSeasonEntry.first_seen_match_id == match_id)
+            )
+            entry.roster_active = True
+            from match_editor_catalog import roster_players
+
+            appearances = roster_players(session, entry.team_season_entry_id, include_inactive=True)
+            self.assertTrue(all(player["appearances"] == 1 for player in appearances))
+            entry_id = entry.player_season_entry_id
+            player_id = entry.player_id
+            label = session.get(Match, match_id).match_label
+        with self.SessionLocal.begin() as session:
+            match_management.delete_match_from_database(session, match_id, self.actor, label)
+        with self.SessionLocal() as session:
+            retained = session.get(PlayerSeasonEntry, entry_id)
+            self.assertTrue(retained.roster_active)
+            self.assertIsNone(retained.first_seen_match_id)
+            self.assertIsNone(retained.last_seen_match_id)
+            self.assertIsNone(retained.primary_lounge_name)
+            self.assertIsNone(retained.primary_mii_name)
+            self.assertEqual(session.query(PlayerSeasonEntry).count(), 1)
+            self.assertEqual(retained.player_id, player_id)
+
     def test_match_delete_removes_only_owned_rows_and_preserves_catalog(self):
         accepted = self._accept_match()
         match_id = accepted.payload["match_id"]

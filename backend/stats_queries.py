@@ -452,6 +452,16 @@ def _player_identity_summaries(session, player_ids):
     ]
 
 
+def friend_code_owners(session, friend_codes):
+    return dict(
+        session.execute(
+            select(PlayerFriendCode.friend_code, PlayerFriendCode.player_id).where(
+                PlayerFriendCode.friend_code.in_(friend_codes)
+            )
+        ).all()
+    )
+
+
 def find_player_identities_batch(friend_codes):
     """Resolve a bounded group with four SELECTs; external enrichment is separate."""
     if not friend_codes or len(friend_codes) > 24:
@@ -460,15 +470,8 @@ def find_player_identities_batch(friend_codes):
         raise ValueError("Friend codes must use 0000-0000-0000 format.")
     friend_codes = list(dict.fromkeys(friend_codes))
     with SessionLocal() as session:
-        rows = session.execute(
-            select(PlayerFriendCode.friend_code, PlayerFriendCode.player_id).where(
-                PlayerFriendCode.friend_code.in_(friend_codes)
-            )
-        ).all()
-        ids_by_code = {code: [] for code in friend_codes}
-        for row in rows:
-            ids_by_code[row.friend_code].append(row.player_id)
-        player_ids = sorted({row.player_id for row in rows})
+        owners = friend_code_owners(session, friend_codes)
+        player_ids = sorted(set(owners.values()))
         summaries = (
             {row["player_id"]: row for row in _player_identity_summaries(session, player_ids)}
             if player_ids
@@ -476,8 +479,8 @@ def find_player_identities_batch(friend_codes):
         )
         return {
             code: {
-                "reason": "exact_friend_code" if ids_by_code[code] else "none",
-                "results": [summaries[player_id] for player_id in ids_by_code[code]],
+                "reason": "exact_friend_code" if code in owners else "none",
+                "results": [summaries[owners[code]]] if code in owners else [],
             }
             for code in friend_codes
         }

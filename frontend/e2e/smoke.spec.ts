@@ -695,6 +695,74 @@ test("competition setup keeps actions independent and browses registered teams b
   await expect(directory.getByText("TT", { exact: true })).toBeVisible();
   await expect(directory.getByText("Canonical team: Test Team")).toBeVisible();
   await expect(directory.getByText(/0 matches|0 points/)).toHaveCount(0);
+  const rosterPath = "/api/admin/competition-setup/team-season-entries/12/roster";
+  const scope = { league: "gsc", season: "s3", division: "d2" };
+  const member = { player_id: 3, friend_code: "0123-4567-8901" };
+  const player = {
+    ...member,
+    canonical_name: "June",
+    active: true,
+    registered: true,
+    appearances: 0,
+  };
+  await page.route(`**${rosterPath}**`, async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (request.method() === "GET") {
+      expect(Object.fromEntries(url.searchParams)).toEqual(scope);
+      return route.fulfill({ json: { players: [] } });
+    }
+    const body = request.postDataJSON();
+    if (url.pathname.endsWith("/preview")) {
+      expect(body).toEqual({ ...scope, codes: "012345678901 222222222222 888888888888" });
+      return route.fulfill({
+        json: {
+          rows: [
+            { ...member, name: "June", input: "012345678901", status: "add" },
+            {
+              ...member,
+              friend_code: "2222-2222-2222",
+              name: "June",
+              input: "222222222222",
+              status: "duplicate",
+            },
+            {
+              name: null,
+              player_id: null,
+              friend_code: "8888-8888-8888",
+              input: "888888888888",
+              status: "unknown",
+            },
+          ],
+        },
+      });
+    }
+    if (body.action === "remove") {
+      expect(body).toEqual({ ...scope, action: "remove", members: [{ player_id: 3 }] });
+      return route.fulfill({ json: { changed: [3], unchanged: [], rejected: [], players: [] } });
+    }
+    expect(body).toEqual({ ...scope, action: "add", members: [member] });
+    return route.fulfill({
+      json: { changed: [3], unchanged: [], rejected: [], players: [player] },
+    });
+  });
+  await directory.getByRole("button", { name: "Manage roster" }).click();
+  const roster = directory.getByRole("region", { name: "Team roster" });
+  await roster
+    .getByLabel("Bulk register by friend code")
+    .fill("012345678901 222222222222 888888888888");
+  await roster.getByRole("button", { name: "Preview codes" }).click();
+  await expect(roster.getByText("Duplicate player")).toBeVisible();
+  await expect(roster.getByRole("button", { name: "Register new player" })).toBeVisible();
+  await roster.getByRole("button", { name: "Add selected (1)" }).click();
+  await expect(roster.getByText(/Awaiting debut/)).toBeVisible();
+  await expect(roster.getByRole("status")).toContainText("1 added");
+  page.once("dialog", (dialog) => dialog.accept());
+  await roster.getByRole("button", { name: "Remove", exact: true }).click();
+  await expect(roster.getByRole("status")).toContainText("1 removed");
+  await expect(roster.getByText(/Awaiting debut/)).toHaveCount(0);
+  await directory.getByLabel(/^Division/).selectOption("4");
+  await expect(roster).toHaveCount(0);
 });
 
 test("competition setup suggests the next season for the selected league", async ({ page }) => {

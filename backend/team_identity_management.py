@@ -577,6 +577,8 @@ def _merge_player_memberships(session, source_entry, target_entry):
             existing.primary_lounge_name or membership.primary_lounge_name
         )
         existing.primary_mii_name = existing.primary_mii_name or membership.primary_mii_name
+        if existing.roster_active is None or membership.roster_active is True:
+            existing.roster_active = membership.roster_active
         existing.flag = existing.flag or membership.flag
         existing.first_seen_match_id = _minimum_optional(
             existing.first_seen_match_id, membership.first_seen_match_id

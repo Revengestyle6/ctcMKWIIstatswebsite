@@ -591,6 +591,8 @@ def merge_player(session, source_player_id, payload):
         )
         existing.primary_lounge_name = existing.primary_lounge_name or entry.primary_lounge_name
         existing.primary_mii_name = existing.primary_mii_name or entry.primary_mii_name
+        if existing.roster_active is None or entry.roster_active is True:
+            existing.roster_active = entry.roster_active
         existing.flag = existing.flag or entry.flag
         existing.first_seen_match_id = _minimum_optional(
             existing.first_seen_match_id, entry.first_seen_match_id

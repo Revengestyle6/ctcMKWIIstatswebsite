@@ -382,6 +382,8 @@ class PlayerSeasonEntry(Base):
     )
     season_id = Column(Integer, ForeignKey("seasons.season_id"), nullable=False)
     division_id = Column(Integer, ForeignKey("divisions.division_id"), nullable=False)
+    # NULL follows match discovery. Explicit choices survive match corrections.
+    roster_active = Column(Boolean)
     primary_lounge_name = Column(Text)
     primary_mii_name = Column(Text)
     flag = Column(Text)

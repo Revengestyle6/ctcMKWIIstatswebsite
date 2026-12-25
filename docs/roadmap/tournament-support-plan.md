@@ -1,6 +1,6 @@
 # Tournament support implementation plan
 
-Phase 1 implemented. Later phases remain planned. CT World Cup 2027 is the first acceptance scenario. All event information, including the supplied logo, will be entered through Database Manager once the tools exist.
+Phases 1 and 2 implemented. Later phases remain planned. CT World Cup 2027 is the first acceptance scenario. All event information, including the supplied logo, will be entered through Database Manager once the tools exist.
 
 ## Design decision
 
@@ -87,14 +87,14 @@ Index event-scoped joins, pairing lookups and uniqueness keys. Inspect PostgreSQ
 
 ## 3. Deliver roster management independently
 
-The existing `PlayerSeasonEntry` permits null first/last match references and already enforces one row per player and team entry. It supports advance additions today. In `import_json_to_db.py` the existing-entry path updates last seen only. Populate missing first seen on debut and recompute both references after edits or removals using existing history conventions.
+Phase 2 delivers league roster management in **Database Manager → Competition Setup → Teams by division → Manage roster**. Select the host league, season, division and exact team entry. After creating a team entry, the directory opens its roster. Admins can also manage any existing registered team, including sibling entries.
 
-Add an admin **Rosters** panel under competition setup. Select league → season → division → team entry, or host → tournament → team entry. Show registered players, prior appearances and inactive members. Keep manual selection and paste in the same panel.
+1. Search the shared player directory by name, alias or friend code and select a specific identity, or paste up to 100 twelve-digit codes. Preserve leading zeroes and accept common dash variants. The preview identifies valid players, repeated identities, existing registrations, unknown or malformed codes and competing entries in the same division.
+2. Select the valid rows and confirm. The server resolves ownership again, locks selected players and rechecks memberships in one transaction. It reports added, unchanged and rejected rows and audits changes by team entry and player ID. If a player is unknown, explicitly create a player in the panel or link the code to an existing player under Alias Management. The paste remains available for another preview.
+3. The nullable `PlayerSeasonEntry.roster_active` records automatic discovery (null), manual registration (true) or removal with history (false). Existing rows retain automatic discovery. Manual additions immediately appear in the match editor. Directory and appearance calculations require a recorded debut. An import fills missing first seen and updates last seen. Corrections and deletions recompute provenance and retain active registrations when the last appearance disappears.
+4. Removing an unused registration deletes just the entry. Removing a player who has played keeps their history, hides them from current editor suggestions and allows reinstatement on the same entry. Admin audit timestamps record membership changes. An active registration with another team in the same division must be resolved before a manual transfer. A different division, season or league has independent membership. League imports still accept unregistered players and discover their participation.
 
-1. Accept one or more friend codes separated by whitespace or commas. Normalize supported hyphens and preserve leading zeroes. Reuse batch identity lookup and require exact twelve-digit matches.
-2. Preview each input with resolved canonical name, existing membership, duplicate code or second code for the same person, invalid/unknown code and conflicting registration. Never infer a player by name. Preserve the paste while the admin registers an unknown player in Database Manager and retries.
-3. Confirm the selected valid rows, recheck under a transaction and report added, unchanged and rejected counts. Deduplicate by player ID. Make retries safe and audit the target entry and changes.
-4. Remove unused registrations safely. Keep effective membership dates and audited changes for binding rosters. On removal, close the membership interval and retain participation and match links. Reuse the entry on reinstatement. Check all friend codes against the resolved player. Block off-roster acceptance until an admin updates the roster for the relevant fixture and revalidates. Preview conflicts with accepted lineups before backdating changes. Preserve league auto-discovery and check conflicts only within the relevant competition.
+**Tournament integration** — Add the event team selector once Phase 3 exposes tournament entries. For binding rosters, store fixture-effective intervals, preview historical conflicts before backdating, and block acceptance until the admin corrects eligibility and revalidates the document.
 
 Create or select the canonical team using existing identity tools. Default the name, tag, color and logo from the intended identity, with event overrides stored on the entry. Do not infer identity from a shared tag or create a permanent host league tag for a regional team automatically. Resolve logos by override then canonical default. Validate that tournament edits cannot overwrite league presentation.
 

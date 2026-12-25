@@ -96,8 +96,9 @@ season and division, including its season-specific name and tag.
 **Player season entry**: A player's participation with a particular team season
 entry. A player can have multiple entries when their participation changes.
 
-**Roster**: The known player participation for a team season entry; it is not a
-promise that every listed player appears in an individual match.
+**Roster**: The players currently registered or discovered through matches for
+one team season entry. An administrator may register someone before their debut,
+remove them or reinstate them. Past appearances survive changes to the roster.
 
 **Runner**: A player's racing role focused on finishing position and race points.
 

@@ -389,7 +389,10 @@ def _recompute_provenance(session, affected):
         entry.first_seen_match_id = rows[0].match_id if rows else None
         entry.last_seen_match_id = rows[-1].match_id if rows else None
         if not rows:
-            session.delete(entry)
+            if entry.roster_active is not True:
+                session.delete(entry)
+            else:
+                entry.primary_lounge_name = entry.primary_mii_name = entry.flag = None
             continue
         latest = rows[-1][1]
         entry.primary_lounge_name = latest.lounge_name_raw or latest.table_name_raw

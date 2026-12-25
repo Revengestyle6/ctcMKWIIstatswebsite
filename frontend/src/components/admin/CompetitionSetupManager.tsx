@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-
 import {
   type CompetitionStatus,
   deleteJson,
@@ -11,6 +10,7 @@ import {
 } from "../../api";
 import type { LeagueCode } from "../../config/leagues";
 import { identityTextKey } from "../../identityText";
+import RosterManager from "./RosterManager";
 
 type SetupConference = { id: number; code: string; name: string; sort_order: number };
 type SetupDivision = {
@@ -93,6 +93,7 @@ export default function CompetitionSetupManager({
   const [registrationLogoAltText, setRegistrationLogoAltText] = useState("");
   const [registrationLogosLoading, setRegistrationLogosLoading] = useState(false);
   const [registrationLogoError, setRegistrationLogoError] = useState("");
+  const [rosterId, setRosterId] = useState<number | null>(null);
   const [browserSeasonId, setBrowserSeasonId] = useState("");
   const [browserDivisionId, setBrowserDivisionId] = useState("");
   const [seasonCode, setSeasonCode] = useState("");
@@ -243,6 +244,7 @@ export default function CompetitionSetupManager({
     () => catalog?.seasons.find((season) => String(season.id) === editDivisionSeasonId) ?? null,
     [catalog, editDivisionSeasonId]
   );
+  const rosterEntry = browserEntries.find((entry) => entry.id === rosterId);
   const editDivisionEntries = useMemo(
     () => catalog?.entries.filter((entry) => String(entry.division.id) === editDivisionId) ?? [],
     [catalog, editDivisionId]
@@ -390,6 +392,9 @@ export default function CompetitionSetupManager({
         body
       );
       setCatalog(response.catalog);
+      setBrowserSeasonId(registrationSeasonId);
+      setBrowserDivisionId(registrationDivisionId);
+      setRosterId(response.created_id);
       setEntryColor("");
       setRegistrationLogoMode("none");
       setRegistrationExistingLogoId("");
@@ -1371,8 +1376,8 @@ export default function CompetitionSetupManager({
         <p className="text-xs font-bold uppercase tracking-wider text-amber-200">Team directory</p>
         <h3 className="mt-1 text-lg font-bold">Teams by division</h3>
         <p className="mt-1 text-sm text-gray-400">
-          Choose a {league.toUpperCase()} division to see its registered teams. Remove an incorrect
-          entry here after deleting any associated matches.
+          Choose a {league.toUpperCase()} division to manage team rosters. Players can be registered
+          before their first match.
         </p>
         <div className="mt-4 grid max-w-3xl gap-3 sm:grid-cols-2">
           <label className="text-sm font-bold text-gray-200">
@@ -1380,6 +1385,7 @@ export default function CompetitionSetupManager({
             <select
               value={browserSeasonId}
               onChange={(event) => {
+                setRosterId(null);
                 setBrowserSeasonId(event.target.value);
                 setBrowserDivisionId("");
               }}
@@ -1398,7 +1404,10 @@ export default function CompetitionSetupManager({
             <select
               disabled={!browserSeason}
               value={browserDivisionId}
-              onChange={(event) => setBrowserDivisionId(event.target.value)}
+              onChange={(event) => {
+                setRosterId(null);
+                setBrowserDivisionId(event.target.value);
+              }}
               className={inputClass}
             >
               <option value="">
@@ -1423,7 +1432,18 @@ export default function CompetitionSetupManager({
                 {browserEntries.length} {browserEntries.length === 1 ? "team" : "teams"}
               </span>
             </div>
-            <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {rosterEntry && (
+              <button
+                type="button"
+                className="mt-3 font-bold text-amber-200 hover:underline"
+                onClick={() => setRosterId(null)}
+              >
+                ← Back to teams
+              </button>
+            )}
+            <div
+              className={rosterEntry ? "hidden" : "mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3"}
+            >
               {browserEntries.length ? (
                 browserEntries.map((entry) => (
                   <article
@@ -1450,6 +1470,14 @@ export default function CompetitionSetupManager({
                     <button
                       type="button"
                       disabled={saving !== ""}
+                      onClick={() => setRosterId(entry.id)}
+                      className="mt-3 mr-2 rounded border border-amber-200/50 px-3 py-1.5 text-sm font-bold text-amber-200"
+                    >
+                      Manage roster
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving !== ""}
                       onClick={() => void removeEntry(entry)}
                       className="mt-3 rounded border border-red-400/40 px-3 py-1.5 text-sm text-red-300 disabled:opacity-40"
                     >
@@ -1466,6 +1494,9 @@ export default function CompetitionSetupManager({
                 <p className="text-sm text-gray-400">No teams are registered in this division.</p>
               )}
             </div>
+            {rosterEntry && (
+              <RosterManager key={rosterEntry.id} entry={rosterEntry} league={league} />
+            )}
           </div>
         ) : null}
       </section>

@@ -1,5 +1,6 @@
 from models import (
     Division,
+    MatchPlayer,
     Player,
     PlayerFriendCode,
     PlayerSeasonEntry,
@@ -7,7 +8,7 @@ from models import (
     Team,
     TeamSeasonEntry,
 )
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, select
 
 
 def list_team_roster_pool(session, league, season, division, team_id, team_season_entry_id=None):
@@ -37,13 +38,34 @@ def list_team_roster_pool(session, league, season, division, team_id, team_seaso
         return []
     team_entry = team_entries[0]
 
-    rows = session.execute(
+    return roster_players(session, team_entry.team_season_entry_id)
+
+
+def roster_players(session, entry_id, *, include_inactive=False):
+    statement = (
         select(PlayerSeasonEntry, Player)
         .join(Player, Player.player_id == PlayerSeasonEntry.player_id)
-        .where(PlayerSeasonEntry.team_season_entry_id == team_entry.team_season_entry_id)
+        .where(PlayerSeasonEntry.team_season_entry_id == entry_id)
         .order_by(Player.canonical_name, Player.player_id)
-    ).all()
+    )
+    if not include_inactive:
+        statement = statement.where(PlayerSeasonEntry.roster_active.is_not(False))
+    rows = session.execute(statement).all()
     player_ids = [player.player_id for _entry, player in rows]
+    # Count accepted lineups once for the whole admin panel. The public editor only needs the pool.
+    appearances = {}
+    if include_inactive and rows:
+        appearances = dict(
+            session.execute(
+                select(MatchPlayer.player_season_entry_id, func.count(MatchPlayer.match_player_id))
+                .where(
+                    MatchPlayer.player_season_entry_id.in_(
+                        [member.player_season_entry_id for member, _ in rows]
+                    )
+                )
+                .group_by(MatchPlayer.player_season_entry_id)
+            ).all()
+        )
     friend_codes_by_player = {}
     if player_ids:
         friend_codes = session.scalars(
@@ -62,6 +84,15 @@ def list_team_roster_pool(session, league, season, division, team_id, team_seaso
 
     return [
         {
+            **(
+                {
+                    "active": entry.roster_active is not False,
+                    "appearances": appearances.get(entry.player_season_entry_id, 0),
+                    "registered": entry.roster_active is True,
+                }
+                if include_inactive
+                else {}
+            ),
             "player_id": player.player_id,
             "player_season_entry_id": entry.player_season_entry_id,
             "canonical_name": player.canonical_name,
@@ -103,6 +134,7 @@ def list_player_team_memberships(session, league, season, division, player_ids):
             Season.league_code == league_code,
             Season.season_code == season_code,
             Division.division_code == division_code,
+            PlayerSeasonEntry.roster_active.is_not(False),
             PlayerSeasonEntry.player_id.in_(unique_player_ids),
         )
         .order_by(

@@ -8,6 +8,7 @@ import competition_setup
 import database_health as database_health_service
 import match_management
 import mkc_name_sync
+import roster_management
 import stats_db as stats
 import team_competition
 import team_identity_management
@@ -20,6 +21,7 @@ from database_health_reviews import set_issue_review
 from extensions import cache
 from flask import Blueprint, g, jsonify, request
 from import_json_to_db import detect_new_entries, import_preview_match
+from match_editor_catalog import roster_players
 from match_review import mkc_profiles_from_entries, unapproved_entries
 from match_upload import (
     prepare_upload_document,
@@ -84,6 +86,82 @@ def api_competition_setup_catalog():
     try:
         with stats.SessionLocal() as session:
             return jsonify(competition_setup.get_catalog(session, request.args.get("league", "")))
+    except Exception as error:
+        return _competition_setup_error(error)
+
+
+@admin_api.get("/api/admin/competition-setup/team-season-entries/<int:entry_id>/roster")
+@require_admin
+def api_team_roster(entry_id):
+    try:
+        with stats.SessionLocal() as session:
+            roster_management.roster_target(session, entry_id, request.args.to_dict())
+            return jsonify(players=roster_players(session, entry_id, include_inactive=True))
+    except Exception as error:
+        return _competition_setup_error(error)
+
+
+@admin_api.post("/api/admin/competition-setup/team-season-entries/<int:entry_id>/roster/preview")
+@require_admin
+def api_preview_roster(entry_id):
+    try:
+        payload = request.get_json(silent=True) or {}
+        competition_host(payload)
+        with stats.SessionLocal() as session:
+            team = roster_management.roster_target(session, entry_id, payload)
+            return jsonify(
+                rows=roster_management.preview_roster(session, team, payload.get("codes"))
+            )
+    except Exception as error:
+        return _competition_setup_error(error)
+
+
+@admin_api.post("/api/admin/competition-setup/team-season-entries/<int:entry_id>/roster")
+@require_admin
+def api_change_roster(entry_id):
+    try:
+        payload = request.get_json(silent=True) or {}
+        competition_host(payload)
+        with stats.SessionLocal.begin() as session:
+            team = roster_management.roster_target(session, entry_id, payload, lock=True)
+            result = roster_management.change_roster(session, team, payload)
+            if result["changed"]:
+                record_audit(
+                    session,
+                    g.admin_actor,
+                    "roster.updated",
+                    target_type="team_season_entry",
+                    target_id=entry_id,
+                    details={
+                        "action": payload["action"],
+                        "player_ids": result["changed"],
+                        "season_id": team.season_id,
+                        "division_id": team.division_id,
+                        "team_id": team.team_id,
+                    },
+                )
+        cache.clear()
+        return jsonify(result)
+    except Exception as error:
+        return _competition_setup_error(error)
+
+
+@admin_api.post("/api/admin/aliases/players")
+@require_admin
+def api_register_player():
+    try:
+        with stats.SessionLocal.begin() as session:
+            player = roster_management.register_player(session, request.get_json(silent=True) or {})
+            record_audit(
+                session,
+                g.admin_actor,
+                "player.created",
+                target_type="player",
+                target_id=player["id"],
+                details={"canonical_name": player["name"]},
+            )
+        cache.clear()
+        return jsonify(player), 201
     except Exception as error:
         return _competition_setup_error(error)
 

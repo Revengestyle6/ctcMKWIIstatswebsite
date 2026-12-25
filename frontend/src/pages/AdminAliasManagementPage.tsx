@@ -1164,7 +1164,9 @@ export default function AdminAliasManagementPage(): React.JSX.Element {
                   ready before match JSON is submitted.
                 </p>
               </div>
-              {visitedManagerTabs.competition ? <CompetitionSetupManager league={league} /> : null}
+              {visitedManagerTabs.competition ? (
+                <CompetitionSetupManager key={league} league={league} />
+              ) : null}
             </section>
 
             <section
