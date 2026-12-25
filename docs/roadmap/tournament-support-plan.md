@@ -1,6 +1,6 @@
 # Tournament support implementation plan
 
-Phases 1 and 2 implemented. Later phases remain planned. CT World Cup 2027 is the first acceptance scenario. All event information, including the supplied logo, will be entered through Database Manager once the tools exist.
+Phases 1–3 are implemented. Phase 4 covers fixture construction and standings. CT World Cup 2027 is the first acceptance scenario. Admins will enter the event details and supplied logo in Database Manager during the release rehearsal.
 
 ## Design decision
 
@@ -64,7 +64,15 @@ An isolated PostgreSQL fixture reused the same S1/D1 codes, teams and players in
 
 ### Schema migration gate
 
-Phase 3 adds tournament ownership columns and publication state. Before allowing writes, extend the shared filters to require null tournament ownership for leagues and an exact verified tournament ID for events. Resolve host and slug together and check draft access. Seed two tournaments with overlapping teams, players, tracks and labels in a restored staging database. Repeat the response comparison and check both tournaments independently. Include aggregate stats, setup catalogs, raw SQL, health reports, maintenance and archive replay. Add the tournament ID to cache and draft keys when event selection becomes available.
+**Phase 3 implemented.** [Revision 0023](../../backend/migrations/versions/20261226_0023_tournaments.py) adds the tournament, revision and pairing tables. It validates existing season and division keys before allowing tournament ownership. League reads require null tournament ownership. The private editor resolves host and slug under admin authentication and scopes its transaction to the resolved tournament ID. The editor saves a versioned snapshot and audit record under a revision lock. In Database Manager, select **Tournament Setup** in either league to edit branding, field size, time zone, order, team overrides and registrations. A partially filled field can be saved and reloaded.
+
+**Restore and compatibility rehearsal.** Used PostgreSQL 18 in a disposable container. Restored the local CTC backup, advanced it to 0022, and imported an isolated GSC S2/D1 example. The copy included earlier GSC S15 rows. For the comparison only, lowered the empty CTC S4 season's sort number in both copies so the baseline script could open a populated default division. Backed up that fixture, restored into a separate database, and applied 0023. Ran the previous readers on the widened schema before creating drafts. All 66 normalized responses matched. One CTC player directory team list had a different order. Keep old writers drained before any event result writes. Recovery uses the pre-change backup and a scope-aware build.
+
+**Isolation results.** The restored fixture retained 251 league matches, 251 sources, 73 team entries and 533 player registrations. All foreign keys validated. The ordered match IDs, source links, raw JSON digests and source hashes matched. Created CTC and GSC private cups with the same slug, team, tag and player. Direct SQL fixtures added one match per event with the same label and shared track. Each verified scope saw its own match. [PostgreSQL and HTTP coverage](../../backend/test_tournament_setup.py) exercises authentication, host mismatches, revision conflicts, independent edits, media and invalid cross-owner links. [Browser coverage](../../frontend/e2e/tournament.spec.ts) exercises draft selection, registration, reload and revision updates.
+
+All 33 CTC and 33 GSC league responses matched the pre-migration capture byte for byte after stable JSON key ordering. Setup catalogs also matched. An explicit match-team ID sort stabilized playoff score ordering. Captured query counts remained 228 for CTC and 215 for GSC. Reviewed the response plans. PostgreSQL scanned 75 rows and sorted one registration for the GSC draft in under a millisecond. Recheck against a staging-sized field before tuning indexes. Health findings and league table counts matched, including 11 existing player identity findings and one orphan archive file. There were zero missing objects or hash mismatches with the combined fixture archive. Replay skipped the duplicate GSC source and archive repair found no pending objects.
+
+**Rollout boundary.** Apply 0023 before deploying readers that reference tournament ownership. Keep tournament publication, public selection and result ingestion disabled. The definitions store draft settings and the schema reserves pairing and submission ownership. Phase 4 builds the draw. Phase 5 adds event document normalization, pairing-specific storage keys and fingerprints, eligibility checks and acceptance. Use tournament ID in public cache and editor keys when Phase 6 introduces event selection. Rehearse publication and rollback in staging in Phase 7.
 
 ## 2. Storage and protection of existing data
 
@@ -94,7 +102,7 @@ Phase 2 delivers league roster management in **Database Manager → Competition 
 3. The nullable `PlayerSeasonEntry.roster_active` records automatic discovery (null), manual registration (true) or removal with history (false). Existing rows retain automatic discovery. Manual additions immediately appear in the match editor. Directory and appearance calculations require a recorded debut. An import fills missing first seen and updates last seen. Corrections and deletions recompute provenance and retain active registrations when the last appearance disappears.
 4. Removing an unused registration deletes just the entry. Removing a player who has played keeps their history, hides them from current editor suggestions and allows reinstatement on the same entry. Admin audit timestamps record membership changes. An active registration with another team in the same division must be resolved before a manual transfer. A different division, season or league has independent membership. League imports still accept unregistered players and discover their participation.
 
-**Tournament integration** — Add the event team selector once Phase 3 exposes tournament entries. For binding rosters, store fixture-effective intervals, preview historical conflicts before backdating, and block acceptance until the admin corrects eligibility and revalidates the document.
+**Tournament integration** — Private drafts now support player registration by team. For binding rosters, store fixture-effective intervals, preview historical conflicts before backdating, and block acceptance until the admin corrects eligibility and revalidates the document.
 
 Create or select the canonical team using existing identity tools. Default the name, tag, color and logo from the intended identity, with event overrides stored on the entry. Do not infer identity from a shared tag or create a permanent host league tag for a regional team automatically. Resolve logos by override then canonical default. Validate that tournament edits cannot overwrite league presentation.
 
@@ -152,7 +160,7 @@ Extend `LeagueContext.tsx` with URL-owned tournament selection, for example `?le
 | --- | --- |
 | 1. Baselines and scope | Capture league responses and audit all unfiltered reads. Test explicit scope rejection and league defaults. |
 | 2. League roster tool | Register, remove, re-add and debut an existing player. Verify historical participation and optional auto-discovery. Can ship independently. |
-| 3. Schema and draft setup | Rehearse migration and restore. Create two private events with overlapping identities. Verify database and route rejection of mixed ownership. |
+| 3. Schema and draft setup | **Complete.** Restored and migrated PostgreSQL, verified two overlapping private events, and exercised route and database ownership rejection. See [migration gate](#schema-migration-gate). |
 | 4. Construction and standings | Generate and manually enter the eight-team schedule. Verify 28 unique pairs, five series, two byes, dates, tie handling and seed confirmation. Check that only semifinals offer reseeding in CTWC. Test both paths after an upset, a pending quarterfinal and a corrected winner. |
 | 5. Entry and progression | Exercise public preview, queue, admin approval, rejection, corrections, duplicate accepts, archive repair and replay. Test both a sweep and deciding match. |
 | 6. Analytics and public mode | Compare all league baselines after importing both events. Verify tournament-only totals, team/player links, compact bracket, mobile navigation, refresh, exit and browser history. |

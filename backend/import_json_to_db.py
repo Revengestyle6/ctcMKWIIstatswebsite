@@ -1725,7 +1725,9 @@ def import_file(
 
 
 def table_count(session, model) -> int:
-    return session.scalar(select(func.count()).select_from(model)) or 0
+    from competition_scope import league_count
+
+    return session.scalar(league_count(model.__table__)) or 0
 
 
 def print_summary(session, imported_matches: int, skipped_files: int):

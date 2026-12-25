@@ -51,6 +51,11 @@ def get_engine(database_target: str | None = None):
 
 
 def get_session_factory(database_target: str | None = None):
-    return sessionmaker(
+    from competition_scope import scope_statement
+    from sqlalchemy import event
+
+    factory = sessionmaker(
         bind=get_engine(database_target), autoflush=False, expire_on_commit=False, future=True
     )
+    event.listen(factory, "do_orm_execute", scope_statement)
+    return factory

@@ -1708,3 +1708,123 @@ def api_database_health_review():
 @require_admin
 def api_database_additions_stream():
     return jsonify({"error": "Use bounded polling on /api/database-additions."}), 410
+
+
+@admin_api.get("/api/admin/tournaments/<host>")
+@require_admin
+def tournament_catalog(host):
+    from competition_scope import SUPPORTED_LEAGUES
+    from models import Player, Team, Tournament
+
+    if host not in SUPPORTED_LEAGUES or request.args.get("league", host) != host:
+        return jsonify(error="Invalid host."), 400
+    with stats.SessionLocal() as session:
+        return jsonify(
+            drafts=[
+                dict(row)
+                for row in session.execute(
+                    select(Tournament.slug, Tournament.name)
+                    .where(Tournament.host == host, Tournament.status == "draft")
+                    .order_by(Tournament.name)
+                ).mappings()
+            ],
+            teams=[
+                dict(row)
+                for row in session.execute(
+                    select(Team.team_id, Team.canonical_name, Team.canonical_tag).order_by(
+                        Team.canonical_name
+                    )
+                ).mappings()
+            ],
+            players=[
+                dict(row)
+                for row in session.execute(
+                    select(
+                        Player.player_id, Player.canonical_name, Player.primary_friend_code
+                    ).order_by(Player.canonical_name)
+                ).mappings()
+            ],
+        )
+
+
+@admin_api.route("/api/admin/tournaments/<host>/<slug>", methods=["GET", "POST"])
+@require_admin
+def tournament_draft(host, slug):
+    import tournament_setup
+    from sqlalchemy.exc import IntegrityError
+
+    try:
+        if request.args.get("league", host) != host:
+            raise ValueError("Host mismatch.")
+        with stats.SessionLocal.begin() as session:
+            if request.method == "GET":
+                event = tournament_setup.resolve(session, host, slug)
+                return jsonify(tournament_setup.snapshot(session, event))
+            event, result = tournament_setup.save(
+                session, host, slug, request.get_json(silent=True)
+            )
+            record_audit(
+                session,
+                g.admin_actor,
+                "tournament.draft_saved",
+                target_type="tournament",
+                target_id=event.tournament_id,
+                details={"revision": event.revision, "host": host, "slug": slug},
+            )
+        return jsonify(result)
+    except IntegrityError:
+        return jsonify(error="Check the host slug, team tags and registrations for conflicts."), 409
+    except Exception as error:
+        return _competition_setup_error(error)
+
+
+@admin_api.post("/api/admin/tournaments/<host>/assets/upload")
+@require_admin
+def tournament_upload(host):
+    import hashlib
+
+    from competition_scope import SUPPORTED_LEAGUES
+    from media_storage import get_media_storage
+
+    try:
+        if host not in SUPPORTED_LEAGUES or request.args.get("league", host) != host:
+            raise ValueError("Invalid host.")
+        image = request.files.get("image")
+        if image is None:
+            raise ValueError("Choose a logo.")
+        content = team_logo_management.normalize_logo(
+            image.read(team_logo_management.MAX_UPLOAD_BYTES + 1)
+        )
+        digest = hashlib.sha256(content).hexdigest()
+        key = f"tournament-logos/{host}/{digest}.webp"
+        get_media_storage().put(key, content, "image/webp")
+        with stats.SessionLocal.begin() as session:
+            record_audit(
+                session,
+                g.admin_actor,
+                "tournament.logo_uploaded",
+                target_type="tournament_logo",
+                target_id=key,
+            )
+        return jsonify(logo_ref=f"/api/admin/tournaments/{host}/assets/{digest}")
+    except Exception as error:
+        return _team_logo_error(error)
+
+
+@admin_api.get("/api/admin/tournaments/<host>/assets/<digest>")
+@require_admin
+def tournament_asset(host, digest):
+    import base64
+    import re
+
+    from competition_scope import SUPPORTED_LEAGUES
+    from media_storage import get_media_storage
+
+    if (
+        host not in SUPPORTED_LEAGUES
+        or request.args.get("league", host) != host
+        or not re.fullmatch("[a-f0-9]{64}", digest)
+    ):
+        return jsonify(error="Unknown logo."), 404
+    media = get_media_storage().read(f"tournament-logos/{host}/{digest}.webp")
+    return jsonify(preview="data:image/webp;base64," + base64.b64encode(media.content).decode())

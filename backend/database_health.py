@@ -119,8 +119,10 @@ def _database_integrity(session):
 
 
 def _table_counts(session):
+    from competition_scope import league_count
+
     return {
-        table.name: session.scalar(select(func.count()).select_from(table)) or 0
+        table.name: session.scalar(league_count(table)) or 0
         for table in Base.metadata.sorted_tables
     }
 
@@ -405,7 +407,7 @@ def _catalog_issues(session):
                    lower(trim(mp.lounge_name_raw)) AS alias_key
             FROM match_players mp
             JOIN match_teams mt ON mt.match_team_id = mp.match_team_id
-            JOIN matches m ON m.match_id = mt.match_id
+            JOIN matches m ON m.tournament_id IS NULL AND m.match_id = mt.match_id
             WHERE trim(coalesce(mp.lounge_name_raw, '')) != ''
 
             UNION ALL
@@ -415,7 +417,7 @@ def _catalog_issues(session):
                    lower(trim(mp.mii_name_raw)) AS alias_key
             FROM match_players mp
             JOIN match_teams mt ON mt.match_team_id = mp.match_team_id
-            JOIN matches m ON m.match_id = mt.match_id
+            JOIN matches m ON m.tournament_id IS NULL AND m.match_id = mt.match_id
             WHERE trim(coalesce(mp.mii_name_raw, '')) != ''
 
             UNION ALL
@@ -425,7 +427,7 @@ def _catalog_issues(session):
                    lower(trim(mp.table_name_raw)) AS alias_key
             FROM match_players mp
             JOIN match_teams mt ON mt.match_team_id = mp.match_team_id
-            JOIN matches m ON m.match_id = mt.match_id
+            JOIN matches m ON m.tournament_id IS NULL AND m.match_id = mt.match_id
             WHERE trim(coalesce(mp.table_name_raw, '')) != ''
         )
         SELECT DISTINCT s.season_code, d.division_code, aa.alias_type, aa.alias_key,
@@ -488,7 +490,7 @@ def _match_and_result_issues(session):
             """
                 SELECT m.match_id AS id, m.match_label AS label, count(mt.match_team_id) AS value
                 FROM matches m LEFT JOIN match_teams mt ON mt.match_id = m.match_id
-                GROUP BY m.match_id HAVING count(mt.match_team_id) != 2
+                WHERE m.tournament_id IS NULL GROUP BY m.match_id HAVING count(mt.match_team_id) != 2
             """,
             "Expected exactly two match-team rows.",
         ),
@@ -500,7 +502,7 @@ def _match_and_result_issues(session):
             """
                 SELECT m.match_id AS id, m.match_label AS label, count(r.race_id) AS value
                 FROM matches m LEFT JOIN races r ON r.match_id = m.match_id
-                WHERE NOT EXISTS (SELECT 1 FROM unaccounted_matches u WHERE u.match_id = m.match_id)
+                WHERE m.tournament_id IS NULL AND NOT EXISTS (SELECT 1 FROM unaccounted_matches u WHERE u.match_id = m.match_id)
                 GROUP BY m.match_id HAVING count(r.race_id) != m.races_played
             """,
             "The number of race rows differs from matches.races_played.",
@@ -516,7 +518,7 @@ def _match_and_result_issues(session):
                        count(*) AS value
                 FROM race_player_results rpr
                 JOIN races r ON r.race_id = rpr.race_id
-                JOIN matches m ON m.match_id = r.match_id
+                JOIN matches m ON m.tournament_id IS NULL AND m.match_id = r.match_id
                 WHERE rpr.position IS NOT NULL
                 GROUP BY rpr.race_id, rpr.position, m.match_label, r.race_number
                 HAVING count(*) > 1
@@ -536,7 +538,7 @@ def _match_and_result_issues(session):
                        ', position=' || coalesce(CAST(rpr.position AS TEXT), 'null') AS value
                 FROM race_player_results rpr
                 JOIN races r ON r.race_id = rpr.race_id
-                JOIN matches m ON m.match_id = r.match_id
+                JOIN matches m ON m.tournament_id IS NULL AND m.match_id = r.match_id
                 JOIN players p ON p.player_id = rpr.player_id
                 WHERE (rpr.score IS NOT NULL AND (rpr.score < 0 OR rpr.score > 15))
                    OR (rpr.position IS NOT NULL AND (rpr.position < 1 OR rpr.position > 12))
@@ -555,7 +557,7 @@ def _match_and_result_issues(session):
                        'position=' || rpr.position || ', role=' || rpr.role AS value
                 FROM race_player_results rpr
                 JOIN races r ON r.race_id = rpr.race_id
-                JOIN matches m ON m.match_id = r.match_id
+                JOIN matches m ON m.tournament_id IS NULL AND m.match_id = r.match_id
                 JOIN players p ON p.player_id = rpr.player_id
                 WHERE rpr.role_source = 'inferred' AND rpr.position BETWEEN 1 AND 10
                   AND rpr.role != CASE WHEN rpr.position >= 9 THEN 'bagger' ELSE 'runner' END
@@ -569,7 +571,7 @@ def _match_and_result_issues(session):
             "Match needs review",
             """
                 SELECT match_id AS id, match_label AS label, 1 AS value
-                FROM matches WHERE import_status = 'needs_review'
+                FROM matches WHERE tournament_id IS NULL AND import_status = 'needs_review'
             """,
             "The importer marked this match for manual review.",
         ),
@@ -585,7 +587,7 @@ def _match_and_result_issues(session):
                        'score=' || rpr.score AS value
                 FROM race_player_results rpr
                 JOIN races r ON r.race_id = rpr.race_id
-                JOIN matches m ON m.match_id = r.match_id
+                JOIN matches m ON m.tournament_id IS NULL AND m.match_id = r.match_id
                 JOIN players p ON p.player_id = rpr.player_id
                 WHERE rpr.score IS NOT NULL AND rpr.position IS NULL
             """,

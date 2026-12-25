@@ -28,6 +28,55 @@ def last_update_column():
     return Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
 
 
+class Tournament(Base):
+    __tablename__ = "tournaments"
+    tournament_id = Column(Integer, primary_key=True)
+    host = Column(Text, nullable=False)
+    slug = Column(Text, nullable=False)
+    name = Column(Text, nullable=False)
+    short_name = Column(Text)
+    logo_ref = Column(Text)
+    accent = Column(Text, nullable=False)
+    time_zone = Column(Text, nullable=False)
+    status = Column(Text, nullable=False, default="draft")
+    field_size = Column(Integer, nullable=False)
+    revision = Column(Integer, nullable=False, default=1)
+    published_revision = Column(Integer)
+    confirmed_seeds = Column(JSON)
+    standings_revision = Column(Integer)
+    __table_args__ = (
+        UniqueConstraint("host", "slug"),
+        CheckConstraint("host IN ('ctc','gsc') AND field_size >= 2"),
+        CheckConstraint("status IN ('draft','upcoming','in_progress','completed')"),
+        CheckConstraint("(confirmed_seeds IS NULL) = (standings_revision IS NULL)"),
+    )
+
+
+class TournamentDefinition(Base):
+    __tablename__ = "tournament_definitions"
+    tournament_id = Column(Integer, ForeignKey("tournaments.tournament_id"), primary_key=True)
+    revision = Column(Integer, primary_key=True)
+    settings = Column(JSON, nullable=False)
+
+
+class TournamentPairing(Base):
+    __tablename__ = "tournament_pairings"
+    pairing_id = Column(Integer, primary_key=True)
+    tournament_id = Column(Integer, ForeignKey("tournaments.tournament_id"), nullable=False)
+    stage = Column(Text, nullable=False)
+    round_number = Column(Integer, nullable=False)
+    position = Column(Integer, nullable=False)
+    starts_at = Column(DateTime(timezone=True))
+    ends_at = Column(DateTime(timezone=True))
+    home_source = Column(JSON, nullable=False)
+    away_source = Column(JSON, nullable=False)
+    __table_args__ = (
+        UniqueConstraint("tournament_id", "stage", "round_number", "position"),
+        CheckConstraint("stage IN ('round_robin','elimination','placement')"),
+        CheckConstraint("round_number > 0 AND position > 0"),
+    )
+
+
 class Season(Base):
     __tablename__ = "seasons"
 
@@ -115,10 +164,12 @@ class DivisionPlayoffConfig(Base):
 
 class PlayoffSeries(Base):
     __tablename__ = "playoff_series"
+    tournament_id = Column(Integer, ForeignKey("tournaments.tournament_id"), index=True)
+    pairing_id = Column(Integer, ForeignKey("tournament_pairings.pairing_id"))
 
     playoff_series_id = Column(Integer, primary_key=True)
-    season_id = Column(Integer, ForeignKey("seasons.season_id"), nullable=False)
-    division_id = Column(Integer, ForeignKey("divisions.division_id"), nullable=False)
+    season_id = Column(Integer, ForeignKey("seasons.season_id"))
+    division_id = Column(Integer, ForeignKey("divisions.division_id"))
     stage = Column(Text, nullable=False)
     series_number = Column(Integer, nullable=False, default=1)
     best_of = Column(Integer, nullable=False, default=3)
@@ -127,10 +178,17 @@ class PlayoffSeries(Base):
     last_update_at = last_update_column()
 
     __table_args__ = (
+        CheckConstraint(
+            "(tournament_id IS NULL AND season_id IS NOT NULL AND division_id IS NOT NULL) OR "
+            "(tournament_id IS NOT NULL AND season_id IS NULL AND division_id IS NULL)"
+        ),
         UniqueConstraint(
             "division_id", "stage", "series_number", name="uq_playoff_series_division_stage"
         ),
-        CheckConstraint("stage IN ('semifinals', 'finals')", name="ck_playoff_series_stage"),
+        CheckConstraint(
+            "(tournament_id IS NULL AND stage IN ('semifinals', 'finals')) OR (tournament_id IS NOT NULL AND stage IN ('elimination','placement'))",
+            name="ck_playoff_series_stage",
+        ),
         CheckConstraint("series_number >= 1", name="ck_playoff_series_number"),
         CheckConstraint("best_of >= 1 AND best_of % 2 = 1", name="ck_playoff_series_best_of"),
         Index("ix_playoff_series_scope", "season_id", "division_id"),
@@ -164,10 +222,11 @@ class PlayoffSeriesParticipant(Base):
 
 class SourceFile(Base):
     __tablename__ = "source_files"
+    tournament_id = Column(Integer, ForeignKey("tournaments.tournament_id"), index=True)
 
     source_file_id = Column(Integer, primary_key=True)
-    season_id = Column(Integer, ForeignKey("seasons.season_id"), nullable=False)
-    division_id = Column(Integer, ForeignKey("divisions.division_id"), nullable=False)
+    season_id = Column(Integer, ForeignKey("seasons.season_id"))
+    division_id = Column(Integer, ForeignKey("divisions.division_id"))
     source_path = Column(Text, nullable=False)
     original_source_path = Column(
         Text,
@@ -190,6 +249,10 @@ class SourceFile(Base):
     last_update_at = last_update_column()
 
     __table_args__ = (
+        CheckConstraint(
+            "(tournament_id IS NULL AND season_id IS NOT NULL AND division_id IS NOT NULL) OR "
+            "(tournament_id IS NOT NULL AND season_id IS NULL AND division_id IS NULL)"
+        ),
         UniqueConstraint("source_path", name="uq_source_file_path"),
         UniqueConstraint("file_sha256", name="uq_source_file_sha256"),
         CheckConstraint(
@@ -288,11 +351,14 @@ class TeamLogo(Base):
 
 class TeamSeasonEntry(Base):
     __tablename__ = "team_season_entries"
+    tournament_id = Column(Integer, ForeignKey("tournaments.tournament_id"), index=True)
+    starting_order = Column(Integer)
+    logo_ref = Column(Text)
 
     team_season_entry_id = Column(Integer, primary_key=True)
     team_id = Column(Integer, ForeignKey("teams.team_id"), nullable=False)
-    season_id = Column(Integer, ForeignKey("seasons.season_id"), nullable=False)
-    division_id = Column(Integer, ForeignKey("divisions.division_id"), nullable=False)
+    season_id = Column(Integer, ForeignKey("seasons.season_id"))
+    division_id = Column(Integer, ForeignKey("divisions.division_id"))
     conference_id = Column(Integer, ForeignKey("division_conferences.division_conference_id"))
     display_name = Column(Text, nullable=False)
     clan_tag = Column(Text, nullable=False)
@@ -303,6 +369,10 @@ class TeamSeasonEntry(Base):
     last_update_at = last_update_column()
 
     __table_args__ = (
+        CheckConstraint(
+            "(tournament_id IS NULL AND season_id IS NOT NULL AND division_id IS NOT NULL) OR "
+            "(tournament_id IS NOT NULL AND season_id IS NULL AND division_id IS NULL)"
+        ),
         UniqueConstraint(
             "season_id", "division_id", "clan_tag", name="uq_team_entry_season_division_tag"
         ),
@@ -374,14 +444,15 @@ class PlayerAlias(Base):
 
 class PlayerSeasonEntry(Base):
     __tablename__ = "player_season_entries"
+    tournament_id = Column(Integer, ForeignKey("tournaments.tournament_id"), index=True)
 
     player_season_entry_id = Column(Integer, primary_key=True)
     player_id = Column(Integer, ForeignKey("players.player_id"), nullable=False)
     team_season_entry_id = Column(
         Integer, ForeignKey("team_season_entries.team_season_entry_id"), nullable=False
     )
-    season_id = Column(Integer, ForeignKey("seasons.season_id"), nullable=False)
-    division_id = Column(Integer, ForeignKey("divisions.division_id"), nullable=False)
+    season_id = Column(Integer, ForeignKey("seasons.season_id"))
+    division_id = Column(Integer, ForeignKey("divisions.division_id"))
     # NULL follows match discovery. Explicit choices survive match corrections.
     roster_active = Column(Boolean)
     primary_lounge_name = Column(Text)
@@ -392,16 +463,22 @@ class PlayerSeasonEntry(Base):
     last_update_at = last_update_column()
 
     __table_args__ = (
+        CheckConstraint(
+            "(tournament_id IS NULL AND season_id IS NOT NULL AND division_id IS NOT NULL) OR "
+            "(tournament_id IS NOT NULL AND season_id IS NULL AND division_id IS NULL)"
+        ),
         UniqueConstraint("player_id", "team_season_entry_id", name="uq_player_entry_team"),
     )
 
 
 class Match(Base):
     __tablename__ = "matches"
+    tournament_id = Column(Integer, ForeignKey("tournaments.tournament_id"), index=True)
+    pairing_id = Column(Integer, ForeignKey("tournament_pairings.pairing_id"))
 
     match_id = Column(Integer, primary_key=True)
-    season_id = Column(Integer, ForeignKey("seasons.season_id"), nullable=False)
-    division_id = Column(Integer, ForeignKey("divisions.division_id"), nullable=False)
+    season_id = Column(Integer, ForeignKey("seasons.season_id"))
+    division_id = Column(Integer, ForeignKey("divisions.division_id"))
     source_file_id = Column(Integer, ForeignKey("source_files.source_file_id"), nullable=False)
     match_index_in_source = Column(Integer, nullable=False, default=0)
     match_type = Column(Text, nullable=False, default="regular")
@@ -420,6 +497,10 @@ class Match(Base):
     last_update_at = last_update_column()
 
     __table_args__ = (
+        CheckConstraint(
+            "(tournament_id IS NULL AND season_id IS NOT NULL AND division_id IS NOT NULL) OR "
+            "(tournament_id IS NOT NULL AND season_id IS NULL AND division_id IS NULL)"
+        ),
         UniqueConstraint("source_file_id", "match_index_in_source", name="uq_match_source_index"),
         CheckConstraint(
             "import_status IN ('imported', 'needs_review')", name="ck_match_import_status"
@@ -705,6 +786,8 @@ class AdminUser(Base):
 
 class ReviewSubmission(Base):
     __tablename__ = "review_submissions"
+    tournament_id = Column(Integer, ForeignKey("tournaments.tournament_id"), index=True)
+    pairing_id = Column(Integer, ForeignKey("tournament_pairings.pairing_id"))
 
     submission_id = Column(Text, primary_key=True, default=lambda: str(uuid.uuid4()))
     fingerprint = Column(Text, nullable=False)

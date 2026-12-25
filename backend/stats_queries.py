@@ -869,6 +869,7 @@ def list_playoff_series(season=None, division=None, team=None, league_code="ctc"
                 )
                 .join(Team, Team.team_id == TeamSeasonEntry.team_id)
                 .where(Match.playoff_series_id == series.playoff_series_id)
+                .order_by(MatchTeam.match_team_id)
             ).all()
             scores_by_match = {}
             wins = {row.team_season_entry_id: 0 for row in participants}
