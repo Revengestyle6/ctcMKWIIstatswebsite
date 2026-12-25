@@ -22,6 +22,7 @@ from models import (
     AdminUser,
     Division,
     Match,
+    MatchTeam,
     Player,
     PlayerSeasonEntry,
     Season,
@@ -156,11 +157,171 @@ class TournamentIsolation(unittest.TestCase):
             save(paths[0], edit)
             self.assertEqual(client.post(paths[0], headers=headers, json=edit).status_code, 400)
             self.assertEqual(client.get(paths[1], headers=headers).json, second)
+            with db.SessionLocal.begin() as session:
+                teams = [Team(canonical_name=f"Field {n}", canonical_tag=f"T{n}") for n in range(8)]
+                session.add_all(teams)
+            event_path = paths[0] + "-draw"
+            cup = save(
+                event_path,
+                data
+                | {
+                    "entries": [
+                        dict(
+                            team_id=t.team_id,
+                            tag=t.canonical_tag,
+                            name=t.canonical_name,
+                            players=[],
+                        )
+                        for t in teams
+                    ]
+                },
+            )
+            url = event_path + "/construction"
+            self.assertEqual(client.get(url).status_code, 401)
+
+            def construct(command=None, status=200, **options):
+                res = (
+                    client.post(url, headers=headers, json={"action": command, **options})
+                    if command
+                    else client.get(url, headers=headers)
+                )
+                self.assertEqual(res.status_code, status, res.data[:300])
+                return res.json
+
+            preview = construct()
+            self.assertEqual(len(preview["config"]["fixtures"]), 28)
+            self.assertEqual(len(preview["series"]), 5)
+            saved = construct("save", revision=cup["revision"], config=preview["config"])
+            self.assertEqual(len(saved["ids"]), 33)
+            self.assertEqual(saved["review"],construct()["review"])
+            self.assertEqual(client.get(paths[1]+"-draw/construction",headers=headers).status_code,404)
+            self.assertEqual(client.get(url+"?league=gsc",headers=headers).status_code,400)
+            construct("save",400,revision=2,scores={preview["config"]["fixtures"][0]["key"]:[[100,50]]})
+            construct("publish",400,revision=2,config=saved["config"]|{"meetings":2},review=saved["review"])
+            meetings=saved["config"]["fixtures"]
+            partial=construct("preview",revision=2,config=saved["config"]|{"fixtures":meetings[1:]})
+            construct("publish",400,revision=2,config=partial["config"],review=partial["review"])
+            self.assertEqual(len(partial["missing"]),1)
+            self.assertEqual(construct()["revision"],2)
+            construct("save", 400, revision=1, config=preview["config"])
+            current = construct()
+            config = current["config"]
+            key = config["fixtures"][0]["key"]
+            config["times"][key] = {"start": "2027-08-01T19:00"}
+            preview = construct("preview", revision=2, config=config)
+            live = construct("publish", revision=2, config=config, review=preview["review"])
+            self.assertEqual(live["ids"], saved["ids"])
+            self.assertEqual(live["calendar"][key]["start"], "2027-08-01T23:00:00+00:00")
+            construct("confirm", 400, revision=3, review=construct()["review"])
+            construct("save", 400, revision=3, config=config | {"qualifiers": 4})
+            res = construct("simulate", revision=3, trial_seeds=True)
+            self.assertEqual(len(res["seeds"]), 6)
+            self.assertEqual(construct()["seeds"], [])
+            # Load accepted fixtures through the existing score chain. No HTTP result writer.
+            with db.SessionLocal.begin() as session:
+                from tournament_setup import resolve
+
+                tournament = resolve(session, "ctc", "cup-draw")
+                owner = tournament.tournament_id
+                for fixture in live["config"]["fixtures"]:
+                    code = fixture["key"]
+                    pair_id = live["ids"][code]
+                    source = SourceFile(
+                        tournament_id=owner,
+                        source_path=f"tournaments/{owner}/{pair_id}/M1.json",
+                        source_filename=code + ".json",
+                        file_sha256=f"{pair_id:064x}",
+                        json_shape="object",
+                    )
+                    session.add(source)
+                    session.flush()
+                    match = Match(
+                        tournament_id=owner,
+                        pairing_id=pair_id,
+                        source_file_id=source.source_file_id,
+                        match_label="M1",
+                        races_played=12,
+                    )
+                    session.add(match)
+                    session.flush()
+                    for entry_id in (fixture["away"], fixture["home"]):
+                        session.add(
+                            MatchTeam(
+                                match_id=match.match_id,
+                                team_season_entry_id=entry_id,
+                                raw_team_key=str(entry_id),
+                                final_score=400 - entry_id,
+                            )
+                        )
+            official = construct()
+            self.assertTrue(official["group_complete"])
+            self.assertEqual(official["seeds"], [])
+            self.assertEqual([row["wins"] for row in official["table"]], list(range(7, -1, -1)))
+            body = dict(revision=3, review=official["review"], config=official["config"])
+            construct("confirm", 400, **(body | {"review": "stale"}))
+            confirmed = construct("confirm", **body)
+            self.assertEqual(confirmed["seeds"], [row["entry_id"] for row in cup["entries"][:6]])
+            self.assertEqual(construct()["confirmed"]["entries"], confirmed["seeds"])
+            construct("reset", 400, revision=4)
+            construct("save", 400, revision=4, config=official["config"])
+            times = official["config"]["times"]
+            construct(
+                "save",
+                400,
+                revision=4,
+                config=official["config"] | {"times": {}},
+                reason="Remove an occupied start",
+            )
+            other = live["series"][0]["key"]
+            rescheduled = official["config"] | {
+                "times": times | {other: {"start": "2027-08-10T18:00"}}
+            }
+            edited = construct("save", revision=4, config=rescheduled, reason="Quarterfinals moved")
+            self.assertEqual(edited["changes"], [other])
+            self.assertEqual(edited["published_revision"], 3)
+            self.assertEqual(edited["ids"], live["ids"])
+            test = construct("simulate", revision=5, scores={key: [[1, 90]]})
+            self.assertTrue(test["affected"])
+            manual=construct("preview",revision=5,config=edited["config"])
+            self.assertEqual(manual["date_changes"][0]["key"],other)
+            self.assertEqual(manual["date_changes"][0]["after"]["start"],"2027-08-10T18:00")
+            self.assertEqual(manual["confirmed"]["entries"],confirmed["seeds"])
+            self.assertEqual(construct()["seeds"], confirmed["seeds"])
+            revised = construct(
+                "publish",
+                revision=5,
+                config=edited["config"],
+                reason="Venue moved",
+                review=construct()["review"],
+            )
+            self.assertEqual(revised["published_revision"], 6)
+            self.assertEqual(revised["changes"], [])
+            self.assertEqual(revised["ids"], live["ids"])
+            self.assertEqual(revised["standings_revision"], 3)
+            self.assertEqual(
+                client.get(paths[1] + "-draw/construction", headers=headers).status_code, 404
+            )
+            self.assertEqual(
+                client.post(event_path, headers=headers, json=data | {"revision": 6}).status_code,
+                400,
+            )
+            self.assertIn(
+                "cup-draw",
+                [
+                    d["slug"]
+                    for d in client.get("/api/admin/tournaments/ctc", headers=headers).json[
+                        "drafts"
+                    ]
+                ],
+            )
+
         with db.SessionLocal() as session:
             self.assertEqual(session.scalars(select(TeamSeasonEntry.clan_tag)).all(), ["A"])
             self.assertIsNone(session.scalar(select(PlayerSeasonEntry)))
             ctc, gsc = session.scalars(
-                select(Tournament.tournament_id).order_by(Tournament.host)
+                select(Tournament.tournament_id)
+                .where(Tournament.slug == "cup")
+                .order_by(Tournament.host)
             ).all()
 
         def reject(row):
@@ -204,7 +365,7 @@ class TournamentIsolation(unittest.TestCase):
                 races_played=12,
             )
         )
-        from models import MatchPlayer, MatchTeam, TournamentPairing
+        from models import MatchPlayer, TournamentPairing
 
         with db.SessionLocal.begin() as session:
             pair = TournamentPairing(

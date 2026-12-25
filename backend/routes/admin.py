@@ -1724,7 +1724,7 @@ def tournament_catalog(host):
                 dict(row)
                 for row in session.execute(
                     select(Tournament.slug, Tournament.name)
-                    .where(Tournament.host == host, Tournament.status == "draft")
+                    .where(Tournament.host == host)
                     .order_by(Tournament.name)
                 ).mappings()
             ],
@@ -1828,3 +1828,37 @@ def tournament_asset(host, digest):
         return jsonify(error="Unknown logo."), 404
     media = get_media_storage().read(f"tournament-logos/{host}/{digest}.webp")
     return jsonify(preview="data:image/webp;base64," + base64.b64encode(media.content).decode())
+
+
+@admin_api.route("/api/admin/tournaments/<host>/<slug>/construction", methods=["GET", "POST"])
+@require_admin
+def tournament_construction(host, slug):
+    import tournament_construction as construction
+
+    try:
+        if request.args.get("league", host) != host:
+            raise ValueError("Host mismatch.")
+        payload = request.get_json(silent=True) if request.method == "POST" else None
+        if request.method == "POST" and not isinstance(payload, dict):
+            raise ValueError("Supply a construction request.")
+        with stats.SessionLocal.begin() as session:
+            result = construction.build(session, host, slug, payload)
+            if payload and payload.get("action") in ("save", "publish", "confirm", "reset"):
+                record_audit(
+                    session,
+                    g.admin_actor,
+                    "tournament." + payload["action"],
+                    target_type="tournament",
+                    target_id=session.info["verified_tournament_id"],
+                    details={
+                        "host": host,
+                        "slug": slug,
+                        "revision": result["revision"],
+                        "reason": payload.get("reason", ""),
+                        "seeds": result.get("confirmed"),
+                        "changes": result.get("changes", []),
+                    },
+                )
+            return jsonify(result)
+    except Exception as error:
+        return _competition_setup_error(error)

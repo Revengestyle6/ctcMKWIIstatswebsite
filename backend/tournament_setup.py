@@ -18,9 +18,7 @@ from sqlalchemy import select
 def resolve(session, host, slug, *, lock=False):
     if host not in SUPPORTED_LEAGUES:
         raise ValueError("Choose a host league.")
-    query = select(Tournament).where(
-        Tournament.host == host, Tournament.slug == slug, Tournament.status == "draft"
-    )
+    query = select(Tournament).where(Tournament.host == host, Tournament.slug == slug)
     event = session.scalar(query.with_for_update() if lock else query)
     if not event:
         raise LookupError("Draft unavailable for this host.")
@@ -133,9 +131,15 @@ def save(session, host, slug, data):
         session.add(event)
     else:
         event = resolve(session, host, slug, lock=True)
+        if event.published_revision:
+            raise ValueError("Published entries are locked. Use the calendar to reschedule.")
         if event.revision != revision:
             raise ValueError("Draft changed. Reload before saving.")
         event.revision += 1
+    previous = (
+        session.get(TournamentDefinition, (event.tournament_id, revision)) if revision else None
+    )
+    format_settings = previous.settings.get("construction") if previous else None
     event.name = label(data.get("name"))
     event.short_name = label(data["short_name"], 32) if data.get("short_name") else None
     event.logo_ref = logo(data.get("logo_ref"), host)
@@ -147,6 +151,14 @@ def save(session, host, slug, data):
     entries = data.get("entries")
     if not isinstance(entries, list) or len(entries) > size:
         raise ValueError("Supply entries within the field size.")
+    if format_settings:
+        prior = previous.settings["draft"]
+        if event.time_zone != prior["time_zone"]:
+            raise ValueError("Reset the construction before changing its scheduling time zone.")
+        if [item.get("entry_id") if isinstance(item, dict) else None for item in entries] != [
+            item["entry_id"] for item in prior["entries"]
+        ] or size != prior["field_size"]:
+            raise ValueError("Reset the construction before changing the field or starting order.")
     existing = {row.team_id: row for row in registrations(session, event)}
     team_ids = set()
     player_ids = set()
@@ -223,7 +235,7 @@ def save(session, host, slug, data):
         TournamentDefinition(
             tournament_id=event.tournament_id,
             revision=event.revision,
-            settings={"version": 1, "draft": result},
+            settings={**(previous.settings if previous else {}), "version": 2, "draft": result},
         )
     )
     return event, result

@@ -1,6 +1,6 @@
 # Tournament support implementation plan
 
-Phases 1–3 are implemented. Phase 4 covers fixture construction and standings. CT World Cup 2027 is the first acceptance scenario. Admins will enter the event details and supplied logo in Database Manager during the release rehearsal.
+Phases 1–4 are implemented. Phase 5 covers match entry and review. CT World Cup 2027 is the first acceptance scenario. Admins will enter the event details and supplied logo in Database Manager during the release rehearsal.
 
 ## Design decision
 
@@ -129,6 +129,20 @@ Inspect the constructed draw after generation or structural edits. Offer **Fixed
 
 Show provisional standings during play. Confirm seeds after all required results and ties are resolved, with audited adjudication for unresolved ties. Never persist a placeholder team. Lock structural changes once results depend on them. If a correction changes a confirmed qualifier or winner, preview affected descendants. For reseeding, recompute the entire dependent round because one upset can change both opponents. Block the change while incompatible accepted results exist. Require explicit reviewed correction of those results in reverse dependency order. Preserve original archives and invalidate stale pending submissions for revalidation.
 
+### Phase 4 implementation record
+
+In Database Manager, open **Tournament Setup** under either host, register the entire field, and save. Choose **Schedule & standings**. The fixture editor works against the tournament ID, its current revision and one saved set of registrations.
+
+1. **Format** selects one or both stages. Set meetings, qualification count, points and tie-break priority. Generate the draw to apply stage changes. Generation replaces the working draw and its dates. Save incomplete group pairings as a draft, or reset a saved private construction to change the entered field.
+2. **Calendar** supports generated and manual meetings, ordering, host swaps, multi-selection, fixture windows, series overrides and daily loads. Admins enter event-local times. The preview resolves each instant to UTC and shows the viewer's local time. Repeated or skipped local times need an explicit valid offset or a different time. Moving a fixture retains its pairing ID.
+3. **Bracket** sets names, best-of values, slot overrides and reseeding. The round policy operates on the original seed numbers. Direct advances create no series. Fixed paths open independently. Reseeding waits for the complete incoming pool. Optional placement follows the semifinal losers.
+4. **Standings** reads accepted results in bulk and reuses league scoring and ranking. Shared ranks require a reviewed order and rationale to resolve affected seeds. Confirmation records the reviewed revision, identities and admin decision. The private rehearsal can project alternate results, corrections or trial seeds without storing a result or confirming any advances.
+5. **Review** shows missing pairings, counts, published changes and the pending seed state. Publication checks the preview against the event, revision, draw and accepted results. It locks structural changes. Admins can preview and publish changes to unoccupied dates with an audited reason. Publication at this stage fixes the admin definition. The public pages and import paths follow in later phases.
+
+[Rules tests](../../backend/test_tournament_format.py) cover the eight-team example, 28 unique meetings, seven per team, six synthetic calendar windows of 4/4/5/5/5/5, the nine-team field, repeat meetings, time conflicts, the 20/21 threshold and reviewed ties. Six qualifiers yield five series and two direct advances. A 4 and 6 upset rehearsal gives 1–4 and 2–6 on fixed paths and 1–6 and 2–4 under reseeding. Only the semifinals offer the choice. Also checked pending results, a corrected quarterfinal, changed dependencies, a completed sweep, a deciding game and playoff draws.
+
+[PostgreSQL and route checks](../../backend/test_tournament_setup.py) cover stable IDs, stale revisions, publication, confirmed seed snapshots, simulated corrections and date edits. [Browser checks](../../frontend/e2e/tournament.spec.ts) exercise the reviewed publication workflow and event versus device clocks. The rehearsal used generated pairings and example dates. The organizer calendar and official partial table still need the Phase 7 comparison. The 3–0, +39, six-point example uses two points per win. Under the three-point default, three wins award nine. Confirm the intended rules against the organizer table before release.
+
 ## 5. Enter and review matches
 
 Extend `frontend/src/features/match-editor`, `match_editor_catalog.py`, match review, upload, import and `acceptance_service.py` through their existing entry points. Retain race editing, role handling, substitutes, penalties, image import, track aliases and score validation.
@@ -161,7 +175,7 @@ Extend `LeagueContext.tsx` with URL-owned tournament selection, for example `?le
 | 1. Baselines and scope | Capture league responses and audit all unfiltered reads. Test explicit scope rejection and league defaults. |
 | 2. League roster tool | Register, remove, re-add and debut an existing player. Verify historical participation and optional auto-discovery. Can ship independently. |
 | 3. Schema and draft setup | **Complete.** Restored and migrated PostgreSQL, verified two overlapping private events, and exercised route and database ownership rejection. See [migration gate](#schema-migration-gate). |
-| 4. Construction and standings | Generate and manually enter the eight-team schedule. Verify 28 unique pairs, five series, two byes, dates, tie handling and seed confirmation. Check that only semifinals offer reseeding in CTWC. Test both paths after an upset, a pending quarterfinal and a corrected winner. |
+| 4. Construction and standings | **Implemented.** Verified generation, manual scheduling, standings, stable identities, seed review and both advancement paths. See [Phase 4 verification](#phase-4-implementation-record). |
 | 5. Entry and progression | Exercise public preview, queue, admin approval, rejection, corrections, duplicate accepts, archive repair and replay. Test both a sweep and deciding match. |
 | 6. Analytics and public mode | Compare all league baselines after importing both events. Verify tournament-only totals, team/player links, compact bracket, mobile navigation, refresh, exit and browser history. |
 | 7. Staging rehearsal and release | Enter CTWC through the tools, review against the official schedule and test recovery. Enable admin setup first, then publication and entry after sign-off. |

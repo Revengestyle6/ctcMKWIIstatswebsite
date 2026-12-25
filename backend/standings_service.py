@@ -26,9 +26,9 @@ LEADERBOARD_ROLES = ("runner", "bagger")
 
 def _empty_record(entry, team, logo_url, conference=None):
     return {
-        "team_id": team.team_id,
+        "team_id": entry.team_id,
         "team_season_entry_id": entry.team_season_entry_id,
-        "name": entry.display_name or team.canonical_name,
+        "name": entry.display_name or (team.canonical_name if team else entry.clan_tag),
         "tag": entry.clan_tag,
         "hex_color": entry.hex_color,
         "logo_url": logo_url,
@@ -80,7 +80,8 @@ def _adjusted_match(team_rows, records, result_type):
     )
 
 
-def _apply_result(records, team_rows, scores, both_inactive, result_type):
+def _apply_result(records, team_rows, scores, both_inactive, result_type, *, points=(3, 2, 1, 20)):
+    win, draw, bonus, threshold = points
     left, right = team_rows
     left_id = left.team_season_entry_id
     right_id = right.team_season_entry_id
@@ -105,20 +106,20 @@ def _apply_result(records, team_rows, scores, both_inactive, result_type):
     if scores[left_id] == scores[right_id]:
         for record in (left_record, right_record):
             record["ties"] += 1
-            record["standings_points"] += 2
-        return {left_id: 2, right_id: 2}, {left_id: "tie", right_id: "tie"}
+            record["standings_points"] += draw
+        return {left_id: draw, right_id: draw}, {left_id: "tie", right_id: "tie"}
 
     winner_id, loser_id = (
         (left_id, right_id) if scores[left_id] > scores[right_id] else (right_id, left_id)
     )
     records[winner_id]["wins"] += 1
-    records[winner_id]["standings_points"] += 3
+    records[winner_id]["standings_points"] += win
     records[loser_id]["losses"] += 1
-    awarded = {winner_id: 3, loser_id: 0}
-    if scores[winner_id] - scores[loser_id] <= 20:
-        records[loser_id]["bonus_points"] += 1
-        records[loser_id]["standings_points"] += 1
-        awarded[loser_id] = 1
+    awarded = {winner_id: win, loser_id: 0}
+    if scores[winner_id] - scores[loser_id] <= threshold:
+        records[loser_id]["bonus_points"] += bonus
+        records[loser_id]["standings_points"] += bonus
+        awarded[loser_id] = bonus
     return awarded, {winner_id: "win", loser_id: "loss"}
 
 

@@ -32,7 +32,7 @@ def _document(format_code, origin, weeks, seed=None):
     }
 
 
-def _circle(entries):
+def circle_rounds(entries):
     entries = list(entries)
     if len(entries) % 2:
         entries.append(None)
@@ -69,7 +69,7 @@ def generate_schedule(format_code, roster, seed):
     if format_code == PAIRED:
         entries = sorted(roster)
         random.shuffle(entries)
-        for week, pairs in enumerate(_circle(entries)):
+        for week, pairs in enumerate(circle_rounds(entries)):
             for a, b in pairs:
                 _add_pair(document, week, (a, b), "generated")
     else:
@@ -77,7 +77,7 @@ def generate_schedule(format_code, roster, seed):
         random.shuffle(first_group)
         random.shuffle(second_group)
         for week, left, right in zip(
-            SAME_CONFERENCE_WEEKS, _circle(first_group), _circle(second_group)
+            SAME_CONFERENCE_WEEKS, circle_rounds(first_group), circle_rounds(second_group)
         ):
             for pair in left + right:
                 _add_pair(document, week, pair, "generated")

@@ -98,3 +98,138 @@ test("a private field reloads by host and revision", async ({ page }) => {
   await panel.getByRole("button", { name: "Save draft" }).click();
   await expect(panel.getByRole("status")).toContainText("revision 2");
 });
+
+test("construction edits a saved field, keeps the event clock and publishes a reviewed draw", async ({
+  page,
+}) => {
+  await page.route("**/api/auth/session", (route) =>
+    route.fulfill({
+      json: {
+        authenticated: true,
+        admin: { admin_user_id: 1, email: "admin@example.com", role: "admin" },
+      },
+    })
+  );
+  const path = "**/api/admin/tournaments/gsc";
+  await page.route(path, (route) =>
+    route.fulfill({
+      json: { drafts: [{ slug: "final", name: "Title series" }], teams: [], players: [] },
+    })
+  );
+  const entries = [1, 2].map((id) => ({
+    entry_id: id,
+    team_id: id,
+    name: `Team ${id}`,
+    tag: `T${id}`,
+    players: [],
+  }));
+  await page.route(`${path}/final`, (route) =>
+    route.fulfill({
+      json: {
+        name: "Title series",
+        slug: "final",
+        host: "gsc",
+        status: "draft",
+        revision: 3,
+        field_size: 2,
+        accent: "#666666",
+        time_zone: "America/New_York",
+        entries,
+      },
+    })
+  );
+  const key = "R1-1";
+  const config = {
+    mode: "playoffs",
+    meetings: 1,
+    qualifiers: 2,
+    placement: false,
+    points: {},
+    criteria: [],
+    fixtures: [],
+    rounds: { R1: { best_of: 3, name: "Final", reseed: false } },
+    slots: { [key]: ["S1", "S2"] },
+    times: {},
+  };
+  const preview = {
+    revision: 3,
+    config,
+    teams: entries.map((t) => ({ id: t.entry_id, name: t.name, tag: t.tag })),
+    published_revision: null,
+    seeds: [1, 2],
+    review: "initial",
+    series: [
+      {
+        key,
+        round: "R1",
+        position: 1,
+        sources: ["S1", "S2"],
+        pool: ["S1", "S2"],
+        teams: [1, 2],
+        seeds: [1, 2],
+        wins: [0, 0],
+        winner: null,
+        remaining: 3,
+        can_reseed: false,
+        locked: false,
+      },
+    ],
+    table: [],
+    missing: [],
+    byes: [],
+    minimum: 2,
+    maximum: 3,
+    ids: {},
+    changes: ["First draw"],
+    untimed: 1,
+    loads: {},
+    occupied: [],
+    calendar: { [key]: { start: null, end: null, games: {} } },
+    days: [],
+    time_zone: "America/New_York",
+    results: {},
+  };
+  await page.route(`${path}/final/construction`, (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: preview });
+    const data = route.request().postDataJSON();
+    expect(data.config.times[key].start).toBe("2027-07-23T15:30");
+    if (data.action === "publish") expect(data.review).toBe("reviewed");
+    const publish = data.action === "publish";
+    return route.fulfill({
+      json: {
+        ...preview,
+        revision: publish ? 4 : 3,
+        config: data.config,
+        review: "reviewed",
+        published_revision: publish ? 4 : null,
+        changes: publish ? [] : preview.changes,
+        calendar: { [key]: { start: "2027-07-23T19:30:00+00:00", end: null, games: {} } },
+      },
+    });
+  });
+  await page.goto("/admin/aliases?league=gsc");
+  await page.getByRole("tab", { name: "Tournament Setup" }).click();
+  const panel = page.getByRole("tabpanel", { name: "Tournament Setup" });
+  await panel.getByLabel("Select draft").selectOption("final");
+  await panel.getByRole("button", { name: /Schedule & standings/ }).click();
+  const click = async (name: string) => panel.getByRole("button", { name, exact: true }).click();
+  await click("Bracket");
+  await expect(panel.getByText("Seed 1", { exact: true }).first()).toBeAttached();
+  await click("Calendar");
+  await panel.getByLabel("R1-1 start", { exact: true }).fill("2027-07-23T15:30");
+  await click("Review");
+  await expect(panel.getByRole("button", { name: "Publish draw" })).toBeDisabled();
+  await click("Update preview");
+  await expect(panel.getByRole("status")).toHaveText(/Preview updated/);
+  await click("Calendar");
+  await expect(panel.locator("time").first()).toHaveText(/12:30.PM PDT/);
+  await click("Review");
+  page.once("dialog", (dialog) => dialog.accept());
+  await click("Publish draw");
+  await expect(panel.getByText(/Published revision 4/i)).toBeVisible();
+  await click("Bracket");
+  await expect(panel.getByRole("spinbutton").first()).toBeDisabled();
+  expect(
+    await panel.evaluate((element) => element.scrollWidth - element.clientWidth)
+  ).toBeLessThanOrEqual(1);
+});
