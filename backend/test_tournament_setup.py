@@ -127,7 +127,9 @@ class TournamentIsolation(unittest.TestCase):
                 self.assertTrue(
                     client.get(ref, headers=headers).json["preview"].startswith("data:image/webp")
                 )
+            data["time_zone"] = "America/New_York"
             first = save(paths[0], data)
+            self.assertEqual(first["time_zone"], "America/New_York")
             self.assertEqual(client.get(paths[1], headers=headers).status_code, 404)
             second = save(paths[1], data)
             catalog = client.get("/api/admin/tournaments/gsc", headers=headers)

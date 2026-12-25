@@ -1,6 +1,9 @@
 import { expect, test } from "@playwright/test";
 
+test.use({ timezoneId: "America/Los_Angeles", locale: "en-US" });
+
 test("a private field reloads by host and revision", async ({ page }) => {
+  await page.clock.install({ time: new Date("2027-01-16T00:00:00Z") });
   await page.route("**/api/auth/session", (route) =>
     route.fulfill({
       json: {
@@ -18,12 +21,19 @@ test("a private field reloads by host and revision", async ({ page }) => {
       },
     })
   );
+  let catalogUnavailable = true;
+  await page.route("**/api/admin/tournaments/gsc", (route) =>
+    catalogUnavailable
+      ? route.fulfill({ status: 500, body: "Internal Server Error" })
+      : route.fallback()
+  );
   let revision = 0;
   let draft: Record<string, unknown> = {};
   await page.route("**/api/admin/tournaments/gsc/cup", (route) => {
     if (route.request().method() === "POST") {
       const payload = route.request().postDataJSON();
       expect(payload.revision).toBe(revision);
+      expect(payload.time_zone).toBe("America/New_York");
       expect(payload.entries[0].players).toEqual([5]);
       draft = { ...payload, slug: "cup", host: "gsc", revision: ++revision, status: "draft" };
     }
@@ -32,16 +42,59 @@ test("a private field reloads by host and revision", async ({ page }) => {
   await page.goto("/admin/aliases?league=gsc");
   await page.getByRole("tab", { name: "Tournament Setup" }).click();
   const panel = page.getByRole("tabpanel", { name: "Tournament Setup" });
+  await expect(panel.getByRole("alert")).toContainText("Couldn’t load");
+  await expect(panel.getByRole("button", { name: "Save draft" })).toBeDisabled();
+  catalogUnavailable = false;
+  await panel.getByRole("button", { name: "Retry" }).click();
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+  const checkWidth = async () => {
+    expect(
+      await panel.evaluate((element) => element.scrollWidth - element.clientWidth)
+    ).toBeLessThanOrEqual(1);
+  };
+  await checkWidth();
+  if ((page.viewportSize()?.width ?? 0) >= 1024) {
+    const details = await panel.getByRole("heading", { name: "Tournament details" }).boundingBox();
+    const appearance = await panel.getByRole("heading", { name: "Appearance" }).boundingBox();
+    expect(details?.y).toEqual(appearance?.y);
+    const name = await panel.getByLabel("Name", { exact: true }).boundingBox();
+    const logo = await panel.getByLabel("Event logo URL").boundingBox();
+    expect(name?.y).toEqual(logo?.y);
+    expect(name?.height).toEqual(logo?.height);
+  }
+  const zone = panel.getByRole("combobox", { name: "Time zone", exact: true });
+  await expect(zone).toHaveValue("America/Los_Angeles");
+  await zone.fill("unknown zone");
+  await expect(panel.getByText("No matching time zones")).toBeVisible();
+  await zone.press("Escape");
+  await expect(zone).toHaveValue("America/Los_Angeles");
+  await zone.fill("Eastern");
+  await zone.press("Enter");
+  await expect(zone).toHaveValue("America/New_York");
+  await expect(panel.getByText(/Event now/)).toContainText(/7:00.PM EST/);
+  await expect(panel.getByText(/Your time/)).toContainText(/4:00.PM PST/);
+  await page.clock.setSystemTime(new Date("2027-07-15T23:00:00Z"));
+  await page.clock.fastForward(30_000);
+  await expect(panel.getByText(/Event now/)).toContainText(/7:00.PM EDT/);
+  await expect(panel.getByText(/Your time/)).toContainText(/4:00.PM PDT/);
+  await zone.fill("Tokyo");
+  await panel.getByRole("option", { name: "Asia/Tokyo" }).click();
+  await expect(zone).toHaveValue("Asia/Tokyo");
+  await zone.fill("New York");
+  await panel.getByRole("option", { name: "America/New York" }).click();
   await panel.getByLabel("Name", { exact: true }).fill("Cup");
-  await panel.getByLabel("Slug").fill("cup");
+  await panel.getByLabel("URL Slug", { exact: true }).fill("cup");
   await panel.getByLabel("Add team").selectOption("2");
   await panel.getByLabel("Register player").selectOption("5");
+  await checkWidth();
   await panel.getByRole("button", { name: "Save draft" }).click();
   await expect(panel.getByRole("status")).toContainText("revision 1");
   await panel.getByLabel("Select draft").selectOption("");
   await expect(panel.getByLabel("Name", { exact: true })).toHaveValue("");
+  await expect(zone).toHaveValue("America/Los_Angeles");
   await panel.getByLabel("Select draft").selectOption("cup");
   await expect(panel.getByLabel("Name", { exact: true })).toHaveValue("Cup");
+  await expect(zone).toHaveValue("America/New_York");
   await panel.getByRole("button", { name: "Save draft" }).click();
   await expect(panel.getByRole("status")).toContainText("revision 2");
 });

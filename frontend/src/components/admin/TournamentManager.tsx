@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { fetchJson, postFormData, postJson } from "../../api";
+import { deviceZone, TournamentClock, TournamentTimeZone } from "./TournamentTimeZone";
 
 type Entry = {
   entry_id?: number;
@@ -27,7 +28,12 @@ type Catalog = {
   teams: { team_id: number; canonical_name: string; canonical_tag: string }[];
   players: { player_id: number; canonical_name: string; primary_friend_code: string }[];
 };
-const input = "block w-full rounded border border-white/25 bg-zinc-900 p-2 text-white";
+const input =
+  "league-focus-ring block h-10 min-w-0 w-full rounded border border-white/20 bg-black/50 px-3 text-sm font-normal text-white disabled:opacity-60";
+const field = "grid min-w-0 content-start gap-1 text-sm font-bold text-gray-200";
+const secondary =
+  "league-focus-ring inline-flex h-10 shrink-0 items-center justify-center rounded border border-white/20 bg-white/5 px-3 text-sm font-bold text-gray-100 hover:bg-white/10 disabled:opacity-40";
+
 function blank(host: string): Draft {
   return {
     host,
@@ -38,7 +44,7 @@ function blank(host: string): Draft {
     logo_ref: "",
     accent: "#6ee7b7",
     field_size: 8,
-    time_zone: "UTC",
+    time_zone: deviceZone(),
     entries: [],
   };
 }
@@ -91,50 +97,66 @@ function Logo({
     }
   }
   return (
-    <div className="grid gap-2">
-      <label>
-        {title}
+    <div className={field}>
+      <span>{title}</span>
+      <div className="flex min-w-0 items-center gap-2">
+        {preview && (
+          <img
+            src={preview}
+            referrerPolicy="no-referrer"
+            className="size-10 shrink-0 rounded border border-white/15 bg-black/40 object-contain"
+            alt={title}
+          />
+        )}
         <input
+          aria-label={`${title} URL`}
+          placeholder="HTTPS logo URL"
           className={input}
-          type="file"
-          accept="image/png,image/jpeg,image/webp"
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            if (file) void upload(file);
-            e.target.value = "";
-          }}
+          value={reference ?? ""}
+          onChange={(e) => update(e.target.value)}
         />
-      </label>
-      <input
-        aria-label={`${title} URL`}
-        placeholder="HTTPS logo URL"
-        className={input}
-        value={reference ?? ""}
-        onChange={(e) => update(e.target.value)}
-      />
-      {preview && <img src={preview} referrerPolicy="no-referrer" className="h-14" alt={title} />}
+        <label
+          className={`${secondary} cursor-pointer focus-within:ring-2 focus-within:ring-white`}
+        >
+          <input
+            className="sr-only"
+            aria-label={title}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void upload(file);
+              e.target.value = "";
+            }}
+          />
+          Upload
+        </label>
+      </div>
     </div>
   );
 }
 export default function TournamentManager({ host }: { host: string }) {
   const path = `/api/admin/tournaments/${host}`;
   const [catalog, setCatalog] = useState<Catalog>({ drafts: [], teams: [], players: [] });
-  const [draft, setDraft] = useState(blank(host));
+  const [draft, setDraft] = useState(() => blank(host));
   const [message, setMessage] = useState("");
+  const [catalogError, setCatalogError] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => {
+    if (catalogError) return;
     let active = true;
     fetchJson<Catalog>(path)
       .then((result) => {
         if (active) setCatalog(result);
       })
       .catch((error) => {
-        if (active) setMessage(error.message);
+        if (active)
+          setCatalogError(error.status >= 500 ? "The server is unavailable." : error.message);
       });
     return () => {
       active = false;
     };
-  }, [path]);
+  }, [path, catalogError]);
   async function load(slug: string) {
     setBusy(true);
     setMessage("");
@@ -177,14 +199,28 @@ export default function TournamentManager({ host }: { host: string }) {
         void save();
       }}
     >
-      <fieldset disabled={busy} className="grid min-w-0 gap-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-xl font-bold">
-            {host.toUpperCase()} · {draft.name || "New tournament"} · Private draft
-          </h2>
+      {catalogError && (
+        <div
+          role="alert"
+          className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded border border-red-400/30 bg-red-950/30 px-3 py-2 text-sm text-red-200"
+        >
+          <span>Couldn’t load tournaments, teams or players. {catalogError}</span>
+          <button className={secondary} type="button" onClick={() => setCatalogError("")}>
+            Retry
+          </button>
+        </div>
+      )}
+      <fieldset disabled={busy || Boolean(catalogError)} className="grid min-w-0 gap-4">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1 basis-48">
+            <p className="text-xs font-bold uppercase tracking-wider text-emerald-200">
+              {host.toUpperCase()} · Private draft
+            </p>
+            <h2 className="truncate text-xl font-bold">{draft.name || "New tournament"}</h2>
+          </div>
           <select
             aria-label="Select draft"
-            className={`${input} max-w-xs`}
+            className={`${input} sm:max-w-xs`}
             value={draft.revision ? draft.slug : ""}
             onChange={(e) => void load(e.target.value)}
           >
@@ -196,212 +232,268 @@ export default function TournamentManager({ host }: { host: string }) {
             ))}
           </select>
         </div>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {(
-            [
-              ["name", "Name"],
-              ["short_name", "Short name"],
-              ["slug", "Slug"],
-              ["time_zone", "Time zone"],
-            ] as const
-          ).map(([key, title]) => (
-            <label key={key}>
-              {title}
-              <input
+        <div className="grid min-w-0 gap-3 lg:grid-cols-12">
+          <section className="grid min-w-0 content-start gap-3 rounded-lg border border-blue-300/20 bg-blue-950/15 p-3 sm:grid-cols-6 lg:col-span-7">
+            <div className="col-span-full flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-blue-200">
+                Tournament details
+              </h3>
+              <TournamentClock zone={draft.time_zone} />
+            </div>
+            {(
+              [
+                ["name", "Name"],
+                ["short_name", "Short name"],
+                ["slug", "URL Slug"],
+              ] as const
+            ).map(([key, title]) => (
+              <label
+                key={key}
+                className={
+                  key === "name" ? `${field} col-span-2 sm:col-span-4` : `${field} sm:col-span-2`
+                }
+              >
+                {title}
+                <input
+                  className={input}
+                  value={draft[key] ?? ""}
+                  required={key !== "short_name"}
+                  pattern={key === "slug" ? "[a-z0-9]+(-[a-z0-9]+)*" : undefined}
+                  disabled={key === "slug" && draft.revision > 0}
+                  onChange={(e) => setDraft({ ...draft, [key]: e.target.value })}
+                />
+              </label>
+            ))}
+            <div className={`${field} sm:col-span-2`}>
+              <span>Time zone</span>
+              <TournamentTimeZone
+                value={draft.time_zone}
                 className={input}
-                value={draft[key] ?? ""}
-                required={key !== "short_name"}
-                pattern={key === "slug" ? "[a-z0-9]+(-[a-z0-9]+)*" : undefined}
-                disabled={key === "slug" && draft.revision > 0}
-                onChange={(e) => setDraft({ ...draft, [key]: e.target.value })}
+                onChange={(time_zone) => setDraft((current) => ({ ...current, time_zone }))}
               />
-            </label>
-          ))}
-          <Logo
-            title="Event logo"
-            host={host}
-            reference={draft.logo_ref}
-            update={(logo_ref) => setDraft({ ...draft, logo_ref })}
-            busy={setBusy}
-            report={setMessage}
-          />
-          <label>
-            Field size
-            <input
-              className={input}
-              required
-              type="number"
-              min={Math.max(2, draft.entries.length)}
-              value={draft.field_size || ""}
-              onChange={(e) => setDraft({ ...draft, field_size: Number(e.target.value) })}
-            />
-          </label>
-          <label>
-            Accent
-            <input
-              type="color"
-              className="block h-10 w-full"
-              value={draft.accent}
-              onChange={(e) => setDraft({ ...draft, accent: e.target.value })}
-            />
-          </label>
-          <div
-            style={{ backgroundColor: draft.accent }}
-            className="flex items-center justify-around rounded p-2 font-bold"
-          >
-            <span className="text-black">{draft.short_name || "Dark text"}</span>
-            <span className="text-white">{draft.short_name || "Light text"}</span>
-          </div>
-        </div>
-        <h3 className="font-bold">
-          Starting order · {draft.entries.length} of {draft.field_size}
-        </h3>
-        {draft.entries.map((entry, index) => (
-          <fieldset
-            className="grid min-w-0 gap-3 rounded border border-white/20 p-3 md:grid-cols-3"
-            key={entry.team_id}
-          >
-            <legend className="px-2" style={{ color: entry.color || draft.accent }}>
-              {index + 1}. {entry.tag} · {entry.name}
-            </legend>
-            <label>
-              Display name
+            </div>
+            <label className={`${field} sm:col-span-2`}>
+              Field size
               <input
                 className={input}
                 required
-                value={entry.name}
-                onChange={(e) => change(index, { name: e.target.value })}
+                type="number"
+                min={Math.max(2, draft.entries.length)}
+                value={draft.field_size || ""}
+                onChange={(e) => setDraft({ ...draft, field_size: Number(e.target.value) })}
               />
             </label>
-            <label>
-              Tag
-              <input
-                className={input}
-                required
-                value={entry.tag}
-                onChange={(e) => change(index, { tag: e.target.value })}
-              />
-            </label>
+          </section>
+          <section className="grid min-w-0 content-start gap-3 rounded-lg border border-violet-300/20 bg-violet-950/15 p-3 lg:col-span-5">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-violet-200">
+              Appearance
+            </h3>
             <Logo
-              title="Logo override"
+              title="Event logo"
               host={host}
-              reference={entry.logo_ref}
-              update={(logo_ref) => change(index, { logo_ref })}
+              reference={draft.logo_ref}
+              update={(logo_ref) => setDraft({ ...draft, logo_ref })}
               busy={setBusy}
               report={setMessage}
             />
-            <label>
-              Team color
-              <input
-                type="color"
-                className="block"
-                value={entry.color || draft.accent}
-                onChange={(e) => change(index, { color: e.target.value })}
-              />
-            </label>
-            <label>
-              Register player
+            <div className={field}>
+              <span>Accent</span>
+              <div className="flex min-w-0 items-center gap-2">
+                <label className="flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded border border-white/20 bg-black/50 px-2">
+                  <input
+                    type="color"
+                    aria-label="Accent"
+                    className="league-focus-ring h-7 w-8 shrink-0 cursor-pointer rounded bg-transparent"
+                    value={draft.accent}
+                    onChange={(e) => setDraft({ ...draft, accent: e.target.value })}
+                  />
+                  <span className="hidden font-mono text-xs font-normal uppercase sm:inline">
+                    {draft.accent}
+                  </span>
+                </label>
+                <div
+                  style={{ backgroundColor: draft.accent }}
+                  className="flex h-10 min-w-0 flex-1 items-center justify-evenly gap-2 rounded px-2 text-sm font-bold"
+                >
+                  <span className="truncate text-black">{draft.short_name || "Dark text"}</span>
+                  <span className="truncate text-white">{draft.short_name || "Light text"}</span>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+        <section className="grid min-w-0 gap-3 rounded-lg border border-emerald-300/20 bg-emerald-950/15 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="flex items-center gap-3 text-xs font-bold uppercase tracking-wider text-emerald-200">
+              Starting order{" "}
+              <span className="text-sm font-normal normal-case tracking-normal text-gray-300">
+                {draft.entries.length} of {draft.field_size} teams
+              </span>
+            </h3>
+            <label className="w-full min-w-0 sm:max-w-xs">
+              <span className="sr-only">Add team</span>
               <select
                 className={input}
+                disabled={draft.entries.length >= draft.field_size}
                 value=""
-                onChange={(e) =>
-                  change(index, { players: [...entry.players, Number(e.target.value)] })
-                }
+                onChange={(e) => {
+                  const team = catalog.teams.find((t) => t.team_id === Number(e.target.value));
+                  if (team)
+                    setDraft({
+                      ...draft,
+                      entries: [
+                        ...draft.entries,
+                        {
+                          team_id: team.team_id,
+                          name: team.canonical_name,
+                          tag: team.canonical_tag,
+                          players: [],
+                        },
+                      ],
+                    });
+                }}
               >
                 <option value="" disabled>
-                  Choose player
+                  Add team
                 </option>
-                {catalog.players
-                  .filter((p) => !draft.entries.some((team) => team.players.includes(p.player_id)))
-                  .map((p) => (
-                    <option key={p.player_id} value={p.player_id}>
-                      {p.canonical_name} · {p.primary_friend_code || p.player_id}
+                {catalog.teams
+                  .filter((t) => !draft.entries.some((entry) => entry.team_id === t.team_id))
+                  .map((t) => (
+                    <option key={t.team_id} value={t.team_id}>
+                      {t.canonical_name} · {t.canonical_tag}
                     </option>
                   ))}
               </select>
             </label>
-            <div className="flex gap-3">
-              <button
-                type="button"
-                disabled={!index}
-                className="disabled:opacity-40"
-                onClick={() => {
-                  const entries = [...draft.entries];
-                  [entries[index - 1], entries[index]] = [entry, entries[index - 1]];
-                  setDraft({ ...draft, entries });
-                }}
+          </div>
+          {draft.entries.map((entry, index) => (
+            <fieldset
+              className="grid min-w-0 items-end gap-3 rounded border border-white/15 bg-black/30 p-3 sm:grid-cols-6 lg:grid-cols-12"
+              key={entry.team_id}
+            >
+              <legend
+                className="max-w-full truncate px-2 text-sm font-bold"
+                style={{ color: entry.color || draft.accent }}
               >
-                Move up
-              </button>
-              <button
-                type="button"
-                className="text-red-300"
-                onClick={() =>
-                  setDraft({ ...draft, entries: draft.entries.filter((row) => row !== entry) })
-                }
-              >
-                Remove team
-              </button>
-            </div>
-            <div className="flex flex-wrap gap-2 md:col-span-3">
-              {entry.players.map((id) => (
-                <button
-                  type="button"
-                  key={id}
-                  className="rounded bg-zinc-800 p-2"
-                  onClick={() =>
-                    change(index, { players: entry.players.filter((pid) => pid !== id) })
+                {index + 1}. {entry.tag} · {entry.name}
+              </legend>
+              <label className={`${field} sm:col-span-4 lg:col-span-3`}>
+                Display name
+                <input
+                  className={input}
+                  required
+                  value={entry.name}
+                  onChange={(e) => change(index, { name: e.target.value })}
+                />
+              </label>
+              <label className={`${field} sm:col-span-2`}>
+                Tag
+                <input
+                  className={input}
+                  required
+                  value={entry.tag}
+                  onChange={(e) => change(index, { tag: e.target.value })}
+                />
+              </label>
+              <div className="min-w-0 sm:col-span-6 lg:col-span-7">
+                <Logo
+                  title="Logo override"
+                  host={host}
+                  reference={entry.logo_ref}
+                  update={(logo_ref) => change(index, { logo_ref })}
+                  busy={setBusy}
+                  report={setMessage}
+                />
+              </div>
+              <label className={`${field} sm:col-span-2`}>
+                Team color
+                <input
+                  type="color"
+                  className={`${input} cursor-pointer p-1`}
+                  value={entry.color || draft.accent}
+                  onChange={(e) => change(index, { color: e.target.value })}
+                />
+              </label>
+              <label className={`${field} sm:col-span-4 lg:col-span-3`}>
+                Register player
+                <select
+                  className={input}
+                  value=""
+                  onChange={(e) =>
+                    change(index, { players: [...entry.players, Number(e.target.value)] })
                   }
                 >
-                  {catalog.players.find((p) => p.player_id === id)?.canonical_name || id} ×
+                  <option value="" disabled>
+                    Choose player
+                  </option>
+                  {catalog.players
+                    .filter(
+                      (p) => !draft.entries.some((team) => team.players.includes(p.player_id))
+                    )
+                    .map((p) => (
+                      <option key={p.player_id} value={p.player_id}>
+                        {p.canonical_name} · {p.primary_friend_code || p.player_id}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <div className="flex flex-wrap items-center gap-3 text-sm font-bold sm:col-span-6 lg:col-span-7 lg:justify-end">
+                <button
+                  type="button"
+                  disabled={!index}
+                  className={secondary}
+                  onClick={() => {
+                    const entries = [...draft.entries];
+                    [entries[index - 1], entries[index]] = [entry, entries[index - 1]];
+                    setDraft({ ...draft, entries });
+                  }}
+                >
+                  Move up
                 </button>
-              ))}
-            </div>
-          </fieldset>
-        ))}
-        <label>
-          Add team
-          <select
-            className={input}
-            disabled={draft.entries.length >= draft.field_size}
-            value=""
-            onChange={(e) => {
-              const team = catalog.teams.find((t) => t.team_id === Number(e.target.value));
-              if (team)
-                setDraft({
-                  ...draft,
-                  entries: [
-                    ...draft.entries,
-                    {
-                      team_id: team.team_id,
-                      name: team.canonical_name,
-                      tag: team.canonical_tag,
-                      players: [],
-                    },
-                  ],
-                });
-            }}
+                <button
+                  type="button"
+                  className="league-focus-ring h-10 rounded px-2 text-red-300 hover:bg-red-950/50"
+                  onClick={() =>
+                    setDraft({ ...draft, entries: draft.entries.filter((row) => row !== entry) })
+                  }
+                >
+                  Remove team
+                </button>
+              </div>
+              <div className="col-span-full flex flex-wrap gap-2 text-sm empty:hidden">
+                {entry.players.map((id) => (
+                  <button
+                    type="button"
+                    key={id}
+                    className="rounded bg-zinc-800 px-2 py-1 hover:bg-zinc-700"
+                    onClick={() =>
+                      change(index, { players: entry.players.filter((pid) => pid !== id) })
+                    }
+                  >
+                    {catalog.players.find((p) => p.player_id === id)?.canonical_name || id} ×
+                  </button>
+                ))}
+              </div>
+            </fieldset>
+          ))}
+        </section>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            className="league-focus-ring h-10 rounded bg-emerald-300 px-4 text-sm font-bold text-black hover:bg-emerald-200 disabled:opacity-50"
+            type="submit"
           >
-            <option value="" disabled>
-              Choose team
-            </option>
-            {catalog.teams
-              .filter((t) => !draft.entries.some((entry) => entry.team_id === t.team_id))
-              .map((t) => (
-                <option key={t.team_id} value={t.team_id}>
-                  {t.canonical_name} · {t.canonical_tag}
-                </option>
-              ))}
-          </select>
-        </label>
-        <div className="flex items-center gap-4">
-          <button className="rounded bg-emerald-300 px-4 py-2 font-bold text-black" type="submit">
             Save draft
           </button>
-          <button type="button" onClick={() => void load(draft.revision ? draft.slug : "")}>
+          <button
+            className={secondary}
+            type="button"
+            onClick={() => void load(draft.revision ? draft.slug : "")}
+          >
             Reload
           </button>
-          <p role="status">{message}</p>
+          <p role="status" className="min-w-0 break-words text-sm text-gray-300 sm:ml-2">
+            {message}
+          </p>
         </div>
       </fieldset>
     </form>
