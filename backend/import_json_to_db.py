@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from competition_scope import validate_league_match
 from database import BASE_DIR, get_session_factory
 from database_text import cache_database_text_keys, database_text_key
 from division_schedule import (
@@ -833,6 +834,7 @@ def import_match(
     player_mkc_profiles: dict[str, dict[str, Any]] | None = None,
     match_id_override: int | None = None,
 ):
+    validate_league_match(match_data, expected_league=league_code)
     validate_unaccounted_match(match_data)
     unaccounted = is_unaccounted(match_data)
     teams = match_data.get("teams") or {}
@@ -1329,6 +1331,7 @@ def detect_new_entries(
     lookup_mkc_profiles: bool = False,
     validate_regular_number: bool = False,
 ) -> list[dict[str, Any]]:
+    validate_league_match(match_data)
     competition_metadata = (
         validate_competition_metadata(match_data)
         if match_type(match_data) == "playoff"
@@ -1666,8 +1669,6 @@ def import_file(
         return 0, 0
 
     league_code, season_code, division_code = relative_parts[:3]
-    season = get_or_create_season(session, league_code, season_code)
-    division = get_or_create_division(session, season, division_code)
     file_hash = sha256_file(path)
     source_path = (Path("JSON") / Path(*relative_parts)).as_posix()
 
@@ -1682,7 +1683,11 @@ def import_file(
     json_shape, matches = normalize_match_objects(data)
     if not matches:
         return 0, 0
+    for document in matches:
+        validate_league_match(document, expected_league=league_code)
 
+    season = get_or_create_season(session, league_code, season_code)
+    division = get_or_create_division(session, season, division_code)
     source_file = SourceFile(
         season_id=season.season_id,
         division_id=division.division_id,

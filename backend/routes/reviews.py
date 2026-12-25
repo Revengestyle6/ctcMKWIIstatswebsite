@@ -14,6 +14,7 @@ from review_queue import admin_submission, create_submission, public_receipt
 from sqlalchemy import select
 
 from routes.common import (
+    check_match_scope,
     player_identity_links_from_payload,
     team_identity_resolutions_from_payload,
 )
@@ -30,8 +31,9 @@ def _submit_for_review(*, admin_actor=None):
     match_data = payload.get("match")
     if not isinstance(match_data, dict):
         return jsonify({"error": "A match JSON object is required."}), 400
-    storage = get_archive_storage()
     try:
+        check_match_scope(payload, match_data)
+        storage = get_archive_storage()
         with SessionLocal.begin() as session:
             submission = create_submission(
                 session,

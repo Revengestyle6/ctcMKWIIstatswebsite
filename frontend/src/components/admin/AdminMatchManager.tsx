@@ -119,7 +119,9 @@ export default function AdminMatchManager(): React.JSX.Element {
   async function openDeletion(matchId: number): Promise<void> {
     setError("");
     try {
-      setDetail(await fetchJson<ManagementDetail>(`/api/admin/matches/${matchId}/management`));
+      setDetail(
+        await fetchJson<ManagementDetail>(`/api/admin/matches/${matchId}/management`, { league })
+      );
       setConfirmation("");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not prepare deletion.");
@@ -143,7 +145,7 @@ export default function AdminMatchManager(): React.JSX.Element {
     setDeleting(true);
     setError("");
     try {
-      await deleteJson(`/api/admin/matches/${detail.manifest.match.match_id}`, {
+      await deleteJson(`/api/admin/matches/${detail.manifest.match.match_id}?league=${league}`, {
         confirmation,
         expected_source_fingerprint: detail.source_fingerprint,
       });

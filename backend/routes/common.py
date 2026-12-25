@@ -1,3 +1,4 @@
+from competition_scope import SUPPORTED_LEAGUES, require_league_scope, validate_league_match
 from dashboard_stats import DashboardError
 from flask import jsonify, request
 
@@ -16,12 +17,34 @@ from player_role_analytics import normalize_role
 from stats_db import AmbiguousPlayerError
 
 
+class InvalidCompetitionScope(ValueError):
+    pass
+
+
+def check_competition_scope():
+    try:
+        require_league_scope(request.args)
+        if len(request.args.getlist("league")) > 1:
+            raise ValueError("Select a single league.")
+        if (
+            "league" in request.args
+            and request.args["league"].strip().lower() not in SUPPORTED_LEAGUES
+        ):
+            raise ValueError("League must be CTC or GSC.")
+    except ValueError as error:
+        return error_response(error)
+
+
 def season_arg():
     return request.args.get("season")
 
 
 def division_arg():
     return request.args.get("division")
+
+
+def explicit_league_arg():
+    return league_arg() if "league" in request.args else None
 
 
 def league_arg():
@@ -70,6 +93,20 @@ def minimum_races_arg(default=12):
     return value
 
 
+def competition_host(payload):
+    require_league_scope(payload)
+    host = request.args.get("league")
+    if "league" in payload and str(payload["league"]).strip().lower() not in SUPPORTED_LEAGUES:
+        raise ValueError("League must be CTC or GSC.")
+    if host and "league" in payload and str(payload["league"]).strip().lower() != league_arg():
+        raise ValueError("Match league does not match the selected league.")
+    return host or payload.get("league")
+
+
+def check_match_scope(payload, match_data):
+    validate_league_match(match_data, expected_league=competition_host(payload))
+
+
 def match_request_payload():
     payload = request.get_json(silent=True)
     match_data = (
@@ -79,6 +116,10 @@ def match_request_payload():
     )
     if not isinstance(match_data, dict):
         return None, set(), payload
+    try:
+        check_match_scope(payload, match_data)
+    except ValueError as error:
+        raise InvalidCompetitionScope(str(error)) from error
     approved_keys = (
         set(payload.get("approved_new_entries") or []) if isinstance(payload, dict) else set()
     )

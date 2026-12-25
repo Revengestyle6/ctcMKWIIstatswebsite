@@ -5,6 +5,7 @@ import schedule_awards
 import stats_db as stats
 from admin_auth import record_audit, require_admin
 from archive_storage import get_archive_storage
+from competition_scope import require_league_scope
 from extensions import cache
 from flask import Blueprint, g, jsonify, request
 
@@ -99,6 +100,7 @@ def api_accept_drop_awards(entry_id):
         body = request.get_json(silent=True)
         if not isinstance(body, dict):
             raise ValueError("An award request must be a JSON object.")
+        require_league_scope(body)
         awards = schedule_awards.award_dropped_fixtures(
             get_archive_storage(),
             g.admin_actor,

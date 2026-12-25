@@ -54,7 +54,12 @@ function setLeagueFavicon(league: LeagueCode, faviconUrl: string): void {
 export function LeagueProvider({ children }: { children: ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
-  const queryLeague = new URLSearchParams(location.search).get("league");
+  const query = new URLSearchParams(location.search);
+  const queryLeague = query.get("league");
+  const invalidScope =
+    query.getAll("league").length > 1 ||
+    (queryLeague !== null && !isLeagueCode(queryLeague)) ||
+    ["tournament", "tournament_id", "tournament_slug"].some((key) => query.has(key));
   const league = isLeagueCode(queryLeague) ? queryLeague : storedLeague();
   const config = LEAGUES[league];
 
@@ -79,12 +84,12 @@ export function LeagueProvider({ children }: { children: ReactNode }) {
 
     setLeagueFavicon(league, config.faviconUrl);
 
-    if (!isLeagueCode(queryLeague)) {
+    if (!invalidScope && queryLeague === null) {
       const params = new URLSearchParams(location.search);
       params.set("league", league);
       navigate({ pathname: location.pathname, search: params.toString() }, { replace: true });
     }
-  }, [config, league, location.pathname, location.search, navigate, queryLeague]);
+  }, [config, league, location.pathname, location.search, navigate, queryLeague, invalidScope]);
 
   const setLeague = useCallback(
     (nextLeague: LeagueCode, options?: { replace: boolean }) => {
@@ -110,6 +115,14 @@ export function LeagueProvider({ children }: { children: ReactNode }) {
     () => ({ league, config, setLeague, leaguePath }),
     [config, league, leaguePath, setLeague]
   );
+
+  if (invalidScope) {
+    return (
+      <main className="p-6" role="alert">
+        Competition unavailable. <a href={leaguePath("/")}>Return to {config.name}</a>
+      </main>
+    );
+  }
 
   return <LeagueContext.Provider value={value}>{children}</LeagueContext.Provider>;
 }

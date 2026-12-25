@@ -1,0 +1,167 @@
+# Tournament support implementation plan
+
+Phase 1 implemented. Later phases remain planned. CT World Cup 2027 is the first acceptance scenario. All event information, including the supplied logo, will be entered through Database Manager once the tools exist.
+
+## Design decision
+
+A tournament belongs to a host league for discovery, branding defaults and track eligibility. Its tournament ID owns its registrations, schedule, results and statistics. A CTC-wide query must exclude even completed CTC tournaments. A player can race for a club in CTC, a regional team in CTWC and another team in a second tournament at the same time.
+
+Preserve global player and team IDs, friend codes, aliases, tracks and the entire match scoring chain. Generalize the existing participation rows to support either a division or a tournament. This keeps one path from race to match to team and player. Creating a synthetic season would expose the event to season selectors, league totals and maintenance jobs. Separate tournament result tables would duplicate scoring, corrections and analytics.
+
+The first release composes a round robin and a seeded single-elimination bracket. Allow either stage alone. Use typed settings, round overrides and explicit slot sources. Add new stage types when an actual format needs them. Keep CTWC out of application conditionals.
+
+## CTWC 2027 rehearsal
+
+Create a CTC tournament, set the field to eight, register eight entries, then generate or enter the official schedule. Build the bracket first. The preview below uses the default fixed paths. The builder offers reseeding for the semifinals.
+
+| Round | Pairings | Resolution |
+| --- | --- | --- |
+| Round robin | Each pair meets once, all fixtures labeled M1 | 28 matches, seven per team, scheduled independently |
+| Quarterfinal A | Seed 4 vs seed 5 | First to two wins |
+| Quarterfinal B | Seed 3 vs seed 6 | First to two wins |
+| Semifinal A | Seed 1 vs winner of QF A | First to two wins |
+| Semifinal B | Seed 2 vs winner of QF B | First to two wins |
+| Final | Winners of SF A and SF B | First to two wins |
+
+Seeds 1 and 2 advance directly to the semifinals. Seeds 7 and 8 finish after round robin. If seeds 4 and 6 win, fixed paths give 1 vs 4 and 2 vs 6. Reseeding gives 1 vs 6 and 2 vs 4. Five series produce 10–15 playoff matches, or **38–43 matches overall** assuming decisive playoff matches and no placement series. A bye creates zero matches, wins or player appearances. A 2–0 ends the series immediately.
+
+### CTWC rules and setup defaults
+
+- **Group standings** — Reuse the league table and its general ranking path. Apply league standings points (3 win, 2 draw, 1 for a loss by 20 or fewer, otherwise 0), then wins, draws, fewer losses, head-to-head among tied teams and overall score differential. Use the same configured points for the head-to-head calculation. Enable the confirmed 20-point close-loss bonus for CTWC. Keep the threshold configurable for other tournaments. Check the preview against official standings before confirming seeds. If a tie survives all criteria, keep the shared rank and require a recorded admin decision before assigning affected seeds. Alphabetical display order cannot settle qualification.
+- **Draw** — Preview the proposed quarterfinal slots, semifinal feeds and optional third-place series as editable settings. Default the placement series off. When enabled, feed the two semifinal losers into a separately dated series with its own best-of. Keep the championship final as the only source of the champion.
+- **Official results** — Use the existing league handling for group draws. CTWC playoff matches require a winner. After 12 races a tie extends the same match by one four-race GP at a time until decided. Accept the complete official document once, with all GPs, one series win and one match number. Include every recorded race in role totals and averages. Only official results are uploaded. Leave replay scheduling, track policing and adjudication of unofficial attempts to the organizers.
+- **Rosters** — CTWC requires registration. Admins control additions, removals and corrections. Default to one active regional entry per player within the event. Check membership as of the fixture so later edits preserve previous appearances. Keep league roster registration optional.
+- **Calendar** — Reuse the circle method in `schedule_format.py` to enumerate pairs and repeat for a second meeting when configured. The division validator currently accepts single round robin only for historical schedules. Preserve league validation. Let admins assign host, away and time independently in a matrix or dated list. Permit multiple simultaneous fixtures and uneven daily loads. Flag a team booked twice at the same time. Show per-team and overall counts by date or selected window. Check coverage and repeated meetings. Allow bulk round dates, pairing overrides and optional start times per series match. Record the event zone and store exact times in UTC. Rescheduling keeps the fixture ID.
+- **Indivs** — Open on Round robin. Offer each configured round (Round robin, QF, SF, Finals and any placement round) and Total. Reuse league scoring and the two-thirds participation threshold per role against that team's actual races in the selected scope. Include extra GPs, exclude byes and unplayed matches, and recompute combined averages from race totals. Keep thresholds configurable.
+
+### Fixture identity and numbering
+
+Round robin is one competition round. M1 means the first meeting of a particular pair, M2 their second meeting in a double round robin. Every CTWC 2027 group fixture is M1, including all seven England fixtures. A team can play several M1s on the same day. The official fixture assigns the meeting number before upload. Rescheduling and out-of-order entry preserve it. Use the stable fixture ID and enforce uniqueness by event, stage, unordered entry pair and meeting number. Swapping host and away preserves this identity.
+
+In QF, SF and Finals, restart at M1 for each series. Allow M2 and a deciding M3 for Bo3. Resolve the series from its stable pairing ID and validate the two entries. A group meeting has no effect on playoff numbering. Keep generation passes and calendar grouping internal. The existing league match-number occupancy check would reject multiple M1s for one team, so use tournament pairing validation for this path.
+
+## 1. League isolation and baselines
+
+Phase 1 is implemented against the existing season-owned schema. The public URL, editor, review, archive and administrator paths reject explicit tournament selection before league defaults take effect. The league selector keeps its existing CTC API default and the site's stored league preference. A legacy match link can omit its host. Any supplied league, season and division must match the requested result. Active league links pass the host. The browser blocks ambiguous competition links before mounting a league page.
+
+### Read and write audit
+
+| Path | Ownership and behavior |
+| --- | --- |
+| Division statistics, regular and playoff lists, standings, indivs, audit, schedule and editor rosters | `stats_queries._get_scope` resolves a season under its league and a division under that season. It retains the host on the resolved scope. Existing division queries use the resulting IDs. The editor catalog resolves team entries through the season and division. |
+| Career, role and track dashboards, head-to-head, streaks and aggregate-only results | `competition_scope.league_match_filter` requires the match's season to belong to the selected league for all-season and filtered queries. Track analytics also checks the catalog owner. Secondary race and penalty queries use the already selected match IDs. |
+| Profile IDs, directories, branding and naming | Dashboard IDs require a registration in the league. Unplayed registrations stay out of statistical directories and appearances. Season logos respect the host, while global default logos, canonical identities, friend-code registration and admin identity lookup stay shared. Alias fallbacks use the last observed match's league or an unscoped catalog name. |
+| Direct match links, management, manifests, edits and deletion | Match ownership follows the season join. Check explicit host selectors, protect the edit against reassignment across leagues and recheck deletion under lock. Management lists join seasons and can intentionally span both leagues for admins. |
+| Setup, submission, approval and replay | Reject tournament fields and conflicting hosts in league documents and envelopes. Check the entire historical JSON array against its host folder before creating records. Existing source hashes, review fingerprints, accepted objects and duplicate checks retain their league paths. |
+| Admin reports, exports, health and maintenance | Catalog identity lookups and database integrity checks intentionally span the database. Database health's raw match/team, race count and review-status queries count global records. Archive reconciliation and repair work by source ID and storage key. The schedule backfill uses divisions joined to seasons. Preserve these distinctions when adding event ownership. |
+| Browser state | URL-based cache keys include the league for competition queries. Match history sends the host on detail and recovery reads, and cancels stale detail requests. Unsupported event links stop before opening the league editor or loading its draft. |
+
+### Verification record
+
+The local PostgreSQL development database contained 250 CTC matches and no GSC matches. Compared 33 successful CTC requests with the pre-change revision using read-only transactions. The default, all-season and explicit S2/D1 responses matched byte for byte after stable JSON key ordering. Captured complete responses, counts, timings and PostgreSQL EXPLAIN plans privately using [the capture script](../../backend/scripts/capture_league_baseline.py). The recorded SELECT count across those requests changed from 250 to 223. Canonically named players skip redundant fallback queries. [Reproduction instructions](../../backend/scripts/README.md#league-regression-snapshots)
+
+An isolated PostgreSQL fixture reused the same S1/D1 codes, teams and players in CTC and GSC. All 33 synthetic GSC responses and 32 of 33 synthetic CTC responses matched. The one deliberate change removed eight GSC races from the CTC career track report when the fixture referenced the wrong league's track. The four CTC races remained. Tests also cover IDs, roster history, mixed uploads and URLs.
+
+### Schema migration gate
+
+Phase 3 adds tournament ownership columns and publication state. Before allowing writes, extend the shared filters to require null tournament ownership for leagues and an exact verified tournament ID for events. Resolve host and slug together and check draft access. Seed two tournaments with overlapping teams, players, tracks and labels in a restored staging database. Repeat the response comparison and check both tournaments independently. Include aggregate stats, setup catalogs, raw SQL, health reports, maintenance and archive replay. Add the tournament ID to cache and draft keys when event selection becomes available.
+
+## 2. Storage and protection of existing data
+
+Use Alembic and PostgreSQL under ADR 0002. Keep existing primary keys, source hashes, entry links and league documents. Stage the changes as follows.
+
+| Area | Proposed change |
+| --- | --- |
+| Tournament | Store stable ID, host league code, unique host/slug, name, short name, logo reference, accent color, time zone, visibility/lifecycle, field size and revision. Keep published slugs stable. |
+| Team and player entries | Widen `team_season_entries` and `player_season_entries` in place. Add tournament ID and allow season/division to be absent together. Use competition-neutral names in new domain code. Require unique tournament tag and one registration per selected team identity per event. Keep player uniqueness per entry. |
+| Source and result | Give `source_files`, `matches` and `playoff_series` the same ownership rule. Preserve match-team, match-player, race, penalty, table and unaccounted score links. Include tournament and pairing identity in cleaned documents, storage paths and fingerprints. Retain global source uniqueness. |
+| Tournament construction | Store a versioned definition for rules and round settings, published pairings with stable IDs, round/order, dates and two source slots, and a confirmed seed list tied to the standings revision. Track draft edits separately from the published revision. |
+| Match linkage | Link tournament regular matches to a pairing, unique per pairing. Link each tournament playoff series one-to-one to a bracket pairing. Preserve existing unique series match numbers. Use the existing series participants for resolved entries. Derive wins from accepted matches. |
+| Review and presentation | Persist tournament reference and pairing context on submissions for filtering and revalidation. Reuse media storage for tournament assets and optional entry logo overrides. Keep league season logo rules scoped. |
+
+Enforce exactly one owner with explicit null checks on both branches. Validate legacy season/division consistency before strengthening constraints. Use composite foreign keys for tournament-owned relationships, including pairing, source, series and entries where linked. For indirect links such as match teams, enforce same-owner joins with database constraint triggers where ordinary foreign keys cannot express the check. Check player membership against the actual match team. Block conference links on tournament entries. Enforce tournament-only stage values and unique round/series numbers within event. Preserve league semifinal/final limits and existing regular/playoff metadata checks. Resolve how tournament special results fit the existing regular-only constraint before enabling them.
+
+Index event-scoped joins, pairing lookups and uniqueness keys. Inspect PostgreSQL plans before adding more indexes. Avoid a second results store or a persisted copy of computed standings. Keep the current division schedule document intact. Store tournament pairings once for both schedule and bracket.
+
+**Migration order:** take a backup and test restore. Add tables and nullable references first. Deploy league filters and compatible readers while writes are disabled. Validate constraints and relax required season/division columns only after all readers understand both shapes. Check row counts, foreign keys, duplicate keys, source fingerprints and sampled match documents before and after. Rehearse rolling deployment and drain older writers before enabling tournament imports.
+
+## 3. Deliver roster management independently
+
+The existing `PlayerSeasonEntry` permits null first/last match references and already enforces one row per player and team entry. It supports advance additions today. In `import_json_to_db.py` the existing-entry path updates last seen only. Populate missing first seen on debut and recompute both references after edits or removals using existing history conventions.
+
+Add an admin **Rosters** panel under competition setup. Select league → season → division → team entry, or host → tournament → team entry. Show registered players, prior appearances and inactive members. Keep manual selection and paste in the same panel.
+
+1. Accept one or more friend codes separated by whitespace or commas. Normalize supported hyphens and preserve leading zeroes. Reuse batch identity lookup and require exact twelve-digit matches.
+2. Preview each input with resolved canonical name, existing membership, duplicate code or second code for the same person, invalid/unknown code and conflicting registration. Never infer a player by name. Preserve the paste while the admin registers an unknown player in Database Manager and retries.
+3. Confirm the selected valid rows, recheck under a transaction and report added, unchanged and rejected counts. Deduplicate by player ID. Make retries safe and audit the target entry and changes.
+4. Remove unused registrations safely. Keep effective membership dates and audited changes for binding rosters. On removal, close the membership interval and retain participation and match links. Reuse the entry on reinstatement. Check all friend codes against the resolved player. Block off-roster acceptance until an admin updates the roster for the relevant fixture and revalidates. Preview conflicts with accepted lineups before backdating changes. Preserve league auto-discovery and check conflicts only within the relevant competition.
+
+Create or select the canonical team using existing identity tools. Default the name, tag, color and logo from the intended identity, with event overrides stored on the entry. Do not infer identity from a shared tag or create a permanent host league tag for a regional team automatically. Resolve logos by override then canonical default. Validate that tournament edits cannot overwrite league presentation.
+
+## 4. Configure and publish the event
+
+Extend the admin Database Manager beside Competition Setup. Allow setup from either league mode. Keep the selected event visible throughout setup. Reuse existing administrator authentication, audit, preview, revision checks, logo upload and publish patterns.
+
+- **Details** — Host, name, slug, supplied logo, accent with contrast preview, field size, time zone and status. Drafts are admin-only. Published events show Upcoming, In progress or Completed.
+- **Entries** — Fill the preset field, assign starting order, manage rosters and preview team presentation. Allow incomplete drafts. Require a complete field for final construction.
+- **Format** — Select stages in order. For round robin configure meetings per pair, standings points, tie-break order and qualifiers. For elimination configure field, seed placement, byes, round labels and odd best-of per round, including Bo1. Support direct seeding for elimination alone. Save rule identifiers and validated values, never executable expressions.
+- **Calendar** — Reuse the circle method in `schedule_format.py`, with idle slots for odd fields. The division validator currently accepts single round robin only for historical schedules. Add tournament generation and validation around the shared pairing logic and preserve that league rule. Allow entering the official pairings and order manually. Check pair coverage, repeated entries, byes and home designations. Set round dates or windows in bulk and override a pairing or individual match time. Keep dates separate from match identity.
+- **Preview and publish** — Render the same table, schedule and bracket used publicly. Show counts, missing seeds, rule errors and changes from the published revision. Save by expected revision. Freeze occupied slots and their dependencies. Permit audited date changes without renumbering.
+
+Keep the tournament rules in one backend module with small operations to construct pairings, resolve participants, validate a result and project the current bracket. Reuse scoring and ranking calculations from `standings_service.py` where rules match. Pass explicit points, bonus thresholds and ordered tie-break criteria so league defaults cannot decide tournament seeds. Use the existing individual role and eligibility calculations with event settings.
+
+For Q qualifiers, use the smallest power of two at least Q. Award the highest seeds the difference in byes. Build seeded slots in mirrored order and collapse idle first-round pairings to direct advances. Allow reviewed slot overrides. Validate 2 ≤ Q ≤ field size, unique seed use, earlier-round references, no cycles, no duplicated advances and one final. Require Q−1 championship series plus any configured placement series. Allow loser sources for placement slots and include those dependencies in correction previews. Preview 4, 6 and 8 qualifiers and an odd round-robin field.
+
+### Choose advancement after building the bracket
+
+Inspect the constructed draw after generation or structural edits. Offer **Fixed paths** (default) or **Reseed** inline on each round where at least two contested pairings draw from a common seeded field and prior results can change which survivors meet. Include direct advances in that field. Skip initial seed placement, a lone final and rounds with locked opponent assignments. Revalidate saved choices after rebuilding and flag invalidated choices before publication.
+
+- **Fixed paths** — A slot points to an entry, finishing seed or previous series winner. Resolve each slot as soon as its source is decided. One semifinal can open while the other quarterfinal is pending.
+- **Reseed** — Save the round policy and its incoming sources. Wait for all required winners, include teams advancing by bye, sort by original confirmed seed and pair highest with lowest, then second highest with second lowest. Assign in stable series order. Preserve pairing IDs, dates and best-of settings. Show “Seed 1 vs lowest remaining seed” and “Seed 2 vs other qualifier” for CTWC until both quarterfinals finish. Use a shared round label in place of misleading fixed connectors. Resolve the entire round together for the bracket, schedule and editor.
+
+Show provisional standings during play. Confirm seeds after all required results and ties are resolved, with audited adjudication for unresolved ties. Never persist a placeholder team. Lock structural changes once results depend on them. If a correction changes a confirmed qualifier or winner, preview affected descendants. For reseeding, recompute the entire dependent round because one upset can change both opponents. Block the change while incompatible accepted results exist. Require explicit reviewed correction of those results in reverse dependency order. Preserve original archives and invalidate stale pending submissions for revalidation.
+
+## 5. Enter and review matches
+
+Extend `frontend/src/features/match-editor`, `match_editor_catalog.py`, match review, upload, import and `acceptance_service.py` through their existing entry points. Retain race editing, role handling, substitutes, penalties, image import, track aliases and score validation.
+
+Tournament mode fixes the host and event in the editor. Choose round → pairing → match. Prefill team entries, rosters, label, number and known date. For round robin derive M1 or M2 from the selected fixture. For playoffs show the series and next playable match. Offer only resolved, playable slots. Explain why a future slot is unavailable. Preserve the existing league editor and legacy JSON. Tournament documents carry a stable event key, pairing key, round and meeting or series match number plus the usual race payload. League and tournament metadata are mutually exclusive.
+
+Use the published round rules in `matchJsonEditorValidation.ts` and `review_queue.py` so valid playoff extensions of 16, 20 or more races in complete GPs pass the usual race-count check. Preserve league warnings. Verify editor round trips, GP splits, penalties, image entry, storage and match detail beyond 12 races. Reject a tied CTWC playoff final score after penalties. Validate the submitted official result without simulating extra matches.
+
+Require an explicit matching tournament route for validation, submission, admin import and edits. The server verifies the route against the document, host, published construction and authenticated permissions. Normal league entry must reject tournament documents. Never silently convert a pasted document. Scope editor autosaves and clear incompatible selections on navigation. Show event and round in review and link to the correct editor.
+
+Recheck on acceptance under a pairing/series lock, including revision, team entries, 5v5 rules, eligibility, track catalog, duplicate slot, earlier games, result type and clinch status. Reject out-of-order games, a third match after 2–0, unresolved opponents and cross-event references. Commit the result and progression together. Concurrent accepts for the same slot yield one result. A retry returns the existing outcome or a clear conflict. Use the established staging, archive promotion and reconciliation flow under ADR 0004. Apply the same validation to replacements, manual results, bulk replay and maintenance paths. Preserve old league fingerprints.
+
+Export and restore event definitions, published fixture IDs, confirmed seeds, branding, registrations and administrative decisions alongside the accepted archive and registries. Restore these dependencies before replaying match documents in progression order. Verify reconstruction on a blank staging database, including a team with zero appearances.
+
+## 6. Public experience
+
+Extend `LeagueContext.tsx` with URL-owned tournament selection, for example `?league=ctc&tournament=ctwc-2027`. Preserve existing league links. Keep host preference separate from event selection. All internal links, back navigation, refresh and shared URLs carry scope. Exit restores the host home and valid prior league filters. Clear event-specific IDs, drafts from view and theme overrides. An invalid event shows a recovery link to the host.
+
+- **Home and header** — A compact tournament card row below the selected league content shows logo, name and text status. Hide empty sections. In tournament mode use one event logo in the home hero, replace the switcher with the small logo and **Exit tournament mode**, and provide a home exit link. Apply accent through existing CSS variables with readable foreground colors. Use the supplied transparent CTWC artwork at its natural proportions. Let the admin choose the blue during creation.
+- **Navigation** — Reuse the existing shell, dashboards and filters. Replace season/division controls with relevant stage and round choices. Use Round robin, Playoffs and All where applicable. Hide irrelevant league actions. Keep admin setup reachable independently.
+- **Standings** — Put Table, Indivs and Bracket in one compact tab row. Reuse the league P, W, D, L, F, A, +/− and Pts columns. Mark qualification and bye cutoffs. Keep group standings intact during playoffs. Place the head-to-head matrix below the table, with team logos on the diagonal and both teams' standings points in each played cell. Link to match detail. Use a dash for pending fixtures and separate M1/M2 results for repeat pairings. Keep the matrix accessible by keyboard with sticky team labels on small screens. Show the champion in bracket and home status. Support direct links to each view and indivs round.
+- **Schedule** — Use the same fixture data for a compact opponent matrix and a chronological list grouped by day, with time, host and away. Mirror dates across the diagonal and link both cells to one fixture. Keep simultaneous starts visible and show TBD times. On phones default to the list. Show playoff dates, participants or source labels, series progress and links to completed matches. A conditional third match disappears after a sweep.
+- **Bracket** — Use one column per knockout round with date and Bo label in its heading. Align connected series vertically. Show two clickable team rows, logos, tags, series wins and a winner mark. Use compact linked score columns for each played match with accessible full score labels. Show “Winner of QF A” or “Seed 1” before resolution. Display round robin as a compact grid or link to the table and schedule above the knockout tree. Avoid 28 extra boxes crowding five series.
+- **Compact view** — Toggle detailed, logo + tag, or logo only. Keep winner marks, connectors, dates and future slots. Hide per-match scores and utility controls in print. Retain accessible team names, meaningful focus order and a visible winner cue independent of color. On phones use horizontally scrollable rounds with a round jump control. Reuse the existing team and match links with separate click targets.
+
+## 7. Delivery sequence and verification
+
+| Slice | Exit criterion |
+| --- | --- |
+| 1. Baselines and scope | Capture league responses and audit all unfiltered reads. Test explicit scope rejection and league defaults. |
+| 2. League roster tool | Register, remove, re-add and debut an existing player. Verify historical participation and optional auto-discovery. Can ship independently. |
+| 3. Schema and draft setup | Rehearse migration and restore. Create two private events with overlapping identities. Verify database and route rejection of mixed ownership. |
+| 4. Construction and standings | Generate and manually enter the eight-team schedule. Verify 28 unique pairs, five series, two byes, dates, tie handling and seed confirmation. Check that only semifinals offer reseeding in CTWC. Test both paths after an upset, a pending quarterfinal and a corrected winner. |
+| 5. Entry and progression | Exercise public preview, queue, admin approval, rejection, corrections, duplicate accepts, archive repair and replay. Test both a sweep and deciding match. |
+| 6. Analytics and public mode | Compare all league baselines after importing both events. Verify tournament-only totals, team/player links, compact bracket, mobile navigation, refresh, exit and browser history. |
+| 7. Staging rehearsal and release | Enter CTWC through the tools, review against the official schedule and test recovery. Enable admin setup first, then publication and entry after sign-off. |
+
+Use the provided 2027 calendar as an acceptance example. Verify seven matches per entry and 28 unique fixtures across the six displayed windows (4, 4, 5, 5, 5, 5). Verify 36 pairings for the nine-team 2025 example. Check repeated M1s, reversed hosts, an M2 entered before M1, overtime at 16 and 20 races, rejection of tied playoff results, a binding roster correction and round versus Total indivs. Check the supplied partial standings, including England's 3–0 record, +39 differential and six points. Verify that a loss by 20 awards one standings point and a loss by 21 awards zero in both the group table and head-to-head calculations.
+
+Extend existing pytest coverage around competition setup, division schedule, playoff support, standings, sibling entries, match upload and PostgreSQL workflows. Exercise real HTTP routes and database constraints. Use frontend end-to-end tests for mode switching, direct links, stale responses and editor isolation. Test a player and track shared across leagues, identical team tags, multiple friend codes, zero-game members, a GSC-hosted event, special results and an edit that would change the finalist. Compare normalized responses and numeric aggregates with the original snapshot. Check archive counts, foreign keys and query plans after replay.
+
+Keep the bracket response to one scoped read with batched participants and match summaries. Load full race details on demand. Compute advancement from the small published draw and results. Avoid per-card requests, a second frontend rules engine or a new bracket dependency unless measured layout needs justify it.
+
+If release verification fails, disable tournament entry and publication, retain all accepted data and use the last scope-aware build. After tournament writes begin, an older league-only build can expose mixed totals. Rehearse recovery with the database backup and immutable archive before launch. Keep schema removal out of operational rollback.

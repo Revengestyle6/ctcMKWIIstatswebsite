@@ -1,8 +1,16 @@
-from models import PlayerAlias
+from models import Match, PlayerAlias, Season
 from sqlalchemy import func, select
 
 
-def _ranked_alias_values(session, player_ids, alias_type, rank_by):
+def league_alias_filter(league_code):
+    """Keep unscoped catalog names, and rank observed aliases only in their league."""
+    observations = select(Match.match_id).join(Season).where(Season.league_code == league_code)
+    return PlayerAlias.last_seen_match_id.is_(None) | PlayerAlias.last_seen_match_id.in_(
+        observations
+    )
+
+
+def _ranked_alias_values(session, player_ids, alias_type, rank_by, league_code):
     if not player_ids:
         return {}
 
@@ -15,6 +23,7 @@ def _ranked_alias_values(session, player_ids, alias_type, rank_by):
             func.max(PlayerAlias.player_alias_id).label("alias_id"),
         )
         .where(
+            league_alias_filter(league_code),
             PlayerAlias.player_id.in_(player_ids),
             PlayerAlias.alias_type == alias_type,
             PlayerAlias.alias_value.is_not(None),
@@ -36,14 +45,20 @@ def _ranked_alias_values(session, player_ids, alias_type, rank_by):
     return {player_id: value for player_id, (_, value) in ranked.items()}
 
 
-def _display_names_for_players(session, player_ids, canonical_names=None):
+def _display_names_for_players(session, player_ids, canonical_names, *, league_code):
     player_ids = list(dict.fromkeys(player_ids))
     if not player_ids:
         return {}
-    canonical_names = canonical_names or {}
-    recent_lounge_names = _ranked_alias_values(session, player_ids, "lounge_name", "recent")
-    common_table_names = _ranked_alias_values(session, player_ids, "table_name", "common")
-    common_mii_names = _ranked_alias_values(session, player_ids, "mii_name", "common")
+    player_ids_without_names = [pid for pid in player_ids if not canonical_names.get(pid)]
+    recent_lounge_names = _ranked_alias_values(
+        session, player_ids_without_names, "lounge_name", "recent", league_code
+    )
+    common_table_names = _ranked_alias_values(
+        session, player_ids_without_names, "table_name", "common", league_code
+    )
+    common_mii_names = _ranked_alias_values(
+        session, player_ids_without_names, "mii_name", "common", league_code
+    )
 
     return {
         player_id: (

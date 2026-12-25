@@ -1,0 +1,75 @@
+"""League selection and ownership checks shared by analytics and match ingestion."""
+
+from models import Match, Player, PlayerSeasonEntry, Season, Team, TeamSeasonEntry
+from sqlalchemy import and_, select
+
+SUPPORTED_LEAGUES = frozenset({"ctc", "gsc"})
+TOURNAMENT_FIELDS = frozenset({"tournament", "tournament_id", "tournament_slug"})
+
+
+def require_league_scope(values):
+    # Presence matters even for an empty slug. Falling back would target a league.
+    if TOURNAMENT_FIELDS.intersection(values):
+        raise ValueError("Tournament selection is unavailable for league requests.")
+
+
+def validate_league_match(document, *, expected_league=None):
+    require_league_scope(document)
+    league = str(document.get("league", expected_league or "ctc") or "").strip().lower()
+    if league not in SUPPORTED_LEAGUES:
+        raise ValueError("League must be CTC or GSC.")
+    if expected_league and league != str(expected_league).strip().lower():
+        raise ValueError("Match league does not match its competition.")
+
+
+def load_league_match(session, match_id, *, league_code=None, lock=False):
+    """Legacy links may omit a host. Every league match must still have a season."""
+    statement = (
+        select(Match)
+        .join(Season, Season.season_id == Match.season_id)
+        .where(Match.match_id == match_id)
+    )
+    if league_code is not None:
+        statement = statement.where(Season.league_code == str(league_code).strip().lower())
+    if lock:
+        statement = statement.with_for_update(of=Match)
+    return session.scalar(statement)
+
+
+def league_player(session, player_id, league_code):
+    membership = (
+        select(PlayerSeasonEntry.player_id)
+        .join(Season)
+        .where(
+            PlayerSeasonEntry.player_id == Player.player_id,
+            Season.league_code == league_code,
+        )
+    )
+    return session.scalar(select(Player).where(Player.player_id == player_id, membership.exists()))
+
+
+def league_team(session, team_id, league_code):
+    membership = (
+        select(TeamSeasonEntry.team_id)
+        .join(Season)
+        .where(
+            TeamSeasonEntry.team_id == Team.team_id,
+            Season.league_code == league_code,
+        )
+    )
+    return session.scalar(select(Team).where(Team.team_id == team_id, membership.exists()))
+
+
+def league_participation_filter():
+    """Registration alone is available to the editor but does not count as play."""
+    return PlayerSeasonEntry.first_seen_match_id.is_not(None)
+
+
+def league_match_filter(scope):
+    """For queries joining Season through Match, including all-season dashboards."""
+    conditions = [Season.league_code == scope.league_code]
+    if scope.season_id is not None:
+        conditions.append(Match.season_id == scope.season_id)
+    if scope.division_id is not None:
+        conditions.append(Match.division_id == scope.division_id)
+    return and_(*conditions)

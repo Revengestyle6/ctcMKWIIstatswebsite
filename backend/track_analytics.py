@@ -4,6 +4,7 @@ from collections import defaultdict
 from statistics import median, pstdev
 
 from analytics_eligibility import apply_analytics_race_filter
+from competition_scope import league_match_filter
 from models import (
     Division,
     Match,
@@ -120,12 +121,9 @@ def _load_rows(session, scope, team_id=None, track_id=None):
             Match.match_type == "regular",
             Match.result_type == "played",
             Track.league_code == scope.league_code,
+            league_match_filter(scope),
         )
     )
-    if scope.season_id is not None:
-        statement = statement.where(Match.season_id == scope.season_id)
-    if scope.division_id is not None:
-        statement = statement.where(Match.division_id == scope.division_id)
     if track_id is not None:
         statement = statement.where(Track.track_id == track_id)
     if team_id is not None:
@@ -398,7 +396,7 @@ def _track_rows(races, team_rows, selected_team_id=None):
     return sorted(result, key=lambda row: (-row["appearances"], row["track_name"]))
 
 
-def _player_track_rows(session, races, min_plays, selected_team_id=None):
+def _player_track_rows(session, races, min_plays, selected_team_id=None, *, league_code):
     race_ids = [race["race_id"] for race in races]
     if not race_ids:
         return []
@@ -438,7 +436,9 @@ def _player_track_rows(session, races, min_plays, selected_team_id=None):
         if row.canonical_name:
             canonical_names[row.player_id] = row.canonical_name
 
-    display_names = _display_names_for_players(session, by_player, canonical_names)
+    display_names = _display_names_for_players(
+        session, by_player, canonical_names, league_code=league_code
+    )
     players = []
     exact_averages = {}
     for player_id, samples in by_player.items():
@@ -592,7 +592,9 @@ def get_track_dashboard(
         },
         "metrics": metrics,
         "margin_buckets": buckets,
-        "players": _player_track_rows(session, races, min_plays, team_id),
+        "players": _player_track_rows(
+            session, races, min_plays, team_id, league_code=scope.league_code
+        ),
         "teams": sorted(
             team_rows, key=lambda row: (-row["average_margin"], -row["races"], row["team_name"])
         ),

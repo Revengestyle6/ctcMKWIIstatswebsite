@@ -1,6 +1,7 @@
 from collections import defaultdict
 from secrets import randbits
 
+from competition_scope import require_league_scope
 from models import Division, DivisionSchedule, Match, MatchTeam, Season, TeamSeasonEntry
 from schedule_format import (
     CONFERENCES,
@@ -20,6 +21,7 @@ class ScheduleConflict(ValueError):
 
 
 def find_division(session, scope, *, lock=False):
+    require_league_scope(scope)
     league, season, division = (
         str(scope.get(key) or "").strip().lower() for key in ("league", "season", "division")
     )

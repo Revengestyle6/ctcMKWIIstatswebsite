@@ -94,7 +94,9 @@ export default function MatchHistory(): React.JSX.Element {
         ]);
         if (cancelled) return;
         if (requestedMatchId && !data.some((match) => match.match_id === requestedMatchId)) {
-          const requestedDetail = await fetchJson<MatchDetail>(`/api/matches/${requestedMatchId}`);
+          const requestedDetail = await fetchJson<MatchDetail>(`/api/matches/${requestedMatchId}`, {
+            league,
+          });
           if (cancelled) return;
           const next = new URLSearchParams({
             league: requestedDetail.league,
@@ -151,7 +153,7 @@ export default function MatchHistory(): React.JSX.Element {
       setLoadingDetail(true);
       setError("");
       try {
-        const data = await fetchJson<MatchDetail>(`/api/matches/${selectedMatchId}`);
+        const data = await fetchJson<MatchDetail>(`/api/matches/${selectedMatchId}`, { league });
         if (!cancelled) setMatchDetail(data);
       } catch (_err) {
         if (!cancelled) setError("Failed to load match.");
@@ -163,7 +165,7 @@ export default function MatchHistory(): React.JSX.Element {
     return () => {
       cancelled = true;
     };
-  }, [selectedMatchId]);
+  }, [league, selectedMatchId]);
 
   const selectedSummary = useMemo(
     () => matches.find((match) => match.match_id === selectedMatchId) ?? null,

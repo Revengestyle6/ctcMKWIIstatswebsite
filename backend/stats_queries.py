@@ -2,6 +2,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass
 
+from competition_scope import league_participation_filter, load_league_match
 from database import get_session_factory
 from database_text import database_text_key
 from division_order import division_order
@@ -31,7 +32,7 @@ from models import (
     UnaccountedPlayerScore,
     UnaccountedTeamAward,
 )
-from player_display_names import _display_names_for_players
+from player_display_names import _display_names_for_players, league_alias_filter
 from sqlalchemy import and_, desc, func, select
 
 SessionLocal = get_session_factory()
@@ -52,6 +53,7 @@ class AmbiguousPlayerError(AnalyticsError):
 
 @dataclass(frozen=True)
 class Scope:
+    league_code: str
     season_id: int
     division_id: int
     season_code: str
@@ -133,6 +135,7 @@ def _get_scope(session, season=None, division=None, league_code="ctc"):
         )
 
     return Scope(
+        league_code=season_obj.league_code,
         season_id=season_obj.season_id,
         division_id=division_obj.division_id,
         season_code=season_obj.season_code,
@@ -158,12 +161,15 @@ def _valid_players(session, scope):
         )
         .join(Team, Team.team_id == TeamSeasonEntry.team_id)
         .where(
+            league_participation_filter(),
             PlayerSeasonEntry.season_id == scope.season_id,
             PlayerSeasonEntry.division_id == scope.division_id,
         )
     ).all()
     canonical_names = {row.player_id: row.canonical_name for row in rows}
-    display_names = _display_names_for_players(session, canonical_names.keys(), canonical_names)
+    display_names = _display_names_for_players(
+        session, canonical_names.keys(), canonical_names, league_code=scope.league_code
+    )
     return [
         PlayerLookupRow(
             player_id=row.player_id,
@@ -209,7 +215,9 @@ def _resolve_player(session, player, scope):
     alias_player_ids = {
         row[0]
         for row in session.execute(
-            select(PlayerAlias.player_id).where(func.lower(PlayerAlias.alias_value) == query)
+            select(PlayerAlias.player_id).where(
+                league_alias_filter(scope.league_code), func.lower(PlayerAlias.alias_value) == query
+            )
         ).all()
     }
     alias_matches = [row for row in direct_rows if row.player_id in alias_player_ids]
@@ -314,7 +322,7 @@ def list_player_directory(season=None, division=None, league_code="ctc", all_sco
                 .join(Team, Team.team_id == TeamSeasonEntry.team_id)
                 .join(Season, Season.season_id == PlayerSeasonEntry.season_id)
                 .join(Division, Division.division_id == PlayerSeasonEntry.division_id)
-                .where(Season.league_code == league_code)
+                .where(Season.league_code == league_code, league_participation_filter())
             )
             season_code = normalize_season_code(season)
             division_code = normalize_division_code(division)
@@ -325,7 +333,7 @@ def list_player_directory(season=None, division=None, league_code="ctc", all_sco
             rows = session.execute(statement).all()
             canonical_names = {row.player_id: row.canonical_name for row in rows}
             display_names = _display_names_for_players(
-                session, canonical_names.keys(), canonical_names
+                session, canonical_names.keys(), canonical_names, league_code=league_code
             )
             valid_players = [
                 PlayerLookupRow(
@@ -977,17 +985,29 @@ def _team_penalties(session, match_id):
     }
 
 
-def get_match_detail(match_id, session=None):
+def get_match_detail(match_id, session=None, *, league_code=None, season=None, division=None):
     if session is None:
         with SessionLocal() as owned_session:
-            return get_match_detail(match_id, session=owned_session)
+            return get_match_detail(
+                match_id,
+                session=owned_session,
+                league_code=league_code,
+                season=season,
+                division=division,
+            )
     if session is not None:
-        match = session.get(Match, match_id)
+        match = load_league_match(session, match_id, league_code=league_code)
         if not match:
             raise AnalyticsError("Invalid match")
 
+        season_code = normalize_season_code(season)
+        division_code = normalize_division_code(division)
         season = session.get(Season, match.season_id)
         division = session.get(Division, match.division_id)
+        if (season_code and season.season_code != season_code) or (
+            division_code and division.division_code != division_code
+        ):
+            raise AnalyticsError("Invalid match")
         playoff_series = (
             session.get(PlayoffSeries, match.playoff_series_id)
             if match.playoff_series_id is not None
@@ -1090,6 +1110,7 @@ def get_match_detail(match_id, session=None):
             session,
             [row.player_id for row in player_rows],
             {row.player_id: row.canonical_name for row in player_rows},
+            league_code=season.league_code,
         )
 
         scores_by_match_player = {

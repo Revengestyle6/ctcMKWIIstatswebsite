@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from competition_scope import validate_league_match
 from models import (
     Division,
     DivisionPlayoffConfig,
@@ -104,6 +105,7 @@ def _positive_int(value: Any, label: str, *, default: int | None = None) -> int:
 
 
 def validate_competition_metadata(match_data: dict[str, Any]) -> dict[str, Any]:
+    validate_league_match(match_data)
     kind = match_type(match_data)
     match_number = match_data.get("match_number", match_data.get("week"))
     if kind == "regular":

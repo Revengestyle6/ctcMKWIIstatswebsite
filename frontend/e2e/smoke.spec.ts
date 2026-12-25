@@ -314,6 +314,16 @@ test("standings renders the synchronized competition sections", async ({ page })
   expect(overlappingTeamIdentities).toEqual([]);
 });
 
+test("unsupported tournament links keep the league editor closed", async ({ page }) => {
+  await page.goto("/json-editor?league=ctc&tournament=ctwc&season=s2&division=d1");
+  await expect(page.getByRole("alert")).toContainText("Competition unavailable.");
+  await expect(page.getByRole("link", { name: /Return to/ })).toHaveAttribute(
+    "href",
+    "/?league=ctc"
+  );
+  await expect(page.getByRole("textbox")).toHaveCount(0);
+});
+
 test("match links preserve or recover the match competition scope", async ({ page, request }) => {
   const response = await request.get(
     "/api/matches?league=ctc&season=s2&division=d1&match_set=regular"

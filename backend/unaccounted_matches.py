@@ -3,6 +3,7 @@
 import re
 from collections import defaultdict
 
+from competition_scope import league_match_filter
 from match_sets import apply_match_set
 from models import (
     Division,
@@ -234,11 +235,8 @@ def aggregate_player_rows(
         )
         .join(Team, Team.team_id == TeamSeasonEntry.team_id)
     )
-    if hasattr(scope, "league_code"):
-        statement = statement.where(Season.league_code == scope.league_code)
+    statement = statement.where(league_match_filter(scope))
     for column, value in (
-        (Match.season_id, scope.season_id),
-        (Match.division_id, scope.division_id),
         (MatchPlayer.player_id, player_id),
         (Team.team_id, team_id),
         (TeamSeasonEntry.team_season_entry_id, team_season_entry_id),

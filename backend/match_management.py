@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import PurePosixPath
 
 from admin_auth import record_audit
+from competition_scope import load_league_match
 from import_json_to_db import (
     detect_new_entries,
     import_editor_match,
@@ -63,8 +64,8 @@ def _ids(session, column, condition):
     return list(session.scalars(select(column).where(condition).order_by(column)).all())
 
 
-def match_inventory(session, match_id: int) -> dict:
-    match = session.get(Match, match_id)
+def match_inventory(session, match_id: int, *, league_code=None) -> dict:
+    match = load_league_match(session, match_id, league_code=league_code)
     if match is None:
         raise LookupError("Match was not found.")
     source = session.get(SourceFile, match.source_file_id)
@@ -399,7 +400,7 @@ def _recompute_provenance(session, affected):
 def delete_match_from_database(
     session, match_id: int, actor, confirmation: str, archive_details: dict | None = None
 ) -> dict:
-    match = session.scalar(select(Match).where(Match.match_id == match_id).with_for_update())
+    match = load_league_match(session, match_id, lock=True)
     if match is None:
         raise LookupError("Match was not found.")
     if confirmation.strip() != match.match_label:
@@ -504,7 +505,7 @@ def replace_match(
     expected_source_fingerprint,
     actor=None,
 ):
-    match = session.scalar(select(Match).where(Match.match_id == match_id).with_for_update())
+    match = load_league_match(session, match_id, league_code=match_data.get("league"), lock=True)
     if match is None:
         raise LookupError("Match was not found.")
     source = session.get(SourceFile, match.source_file_id)
@@ -649,7 +650,7 @@ def detect_edit_entries(
 
     The caller must roll back the surrounding transaction.
     """
-    match = session.scalar(select(Match).where(Match.match_id == match_id).with_for_update())
+    match = load_league_match(session, match_id, league_code=match_data.get("league"), lock=True)
     if match is None:
         raise LookupError("Match was not found.")
     source = session.get(SourceFile, match.source_file_id)

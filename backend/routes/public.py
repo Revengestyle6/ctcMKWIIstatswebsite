@@ -16,6 +16,7 @@ from track_analytics import get_track_analytics, get_track_dashboard
 from routes.common import (
     division_arg,
     error_response,
+    explicit_league_arg,
     include_unaccounted_arg,
     league_arg,
     match_set_arg,
@@ -468,7 +469,14 @@ def api_playoff_series():
 @public_api.get("/api/matches/<int:match_id>")
 def api_match_detail(match_id):
     try:
-        return jsonify(stats.get_match_detail(match_id))
+        return jsonify(
+            stats.get_match_detail(
+                match_id,
+                league_code=explicit_league_arg(),
+                season=season_arg(),
+                division=division_arg(),
+            )
+        )
     except Exception as error:
         logger.exception("Failed to load match %s", match_id)
         return error_response(error)

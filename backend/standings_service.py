@@ -364,7 +364,9 @@ def _player_leaderboard(session, scope, records):
     for (entry_id, _match_id), count in aggregate_team_matches.items():
         aggregate_team_races[entry_id] += count
 
-    display_names = _display_names_for_players(session, canonical_names.keys(), canonical_names)
+    display_names = _display_names_for_players(
+        session, canonical_names.keys(), canonical_names, league_code=scope.league_code
+    )
     leaderboard = []
     for data in player_data.values():
         entry_id = data["team_season_entry_id"]

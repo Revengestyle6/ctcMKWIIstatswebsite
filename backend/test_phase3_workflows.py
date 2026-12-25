@@ -37,6 +37,7 @@ from models import (
     Race,
     RacePlayerResult,
     ReviewSubmission,
+    Season,
     SourceFile,
     TeamAlias,
     TeamLeagueIdentity,
@@ -130,6 +131,19 @@ class Phase3WorkflowTests(unittest.TestCase):
                 source.source_path,
                 f"JSON/ctc/s3/d2/{SAMPLE_MATCH_PATH.name}",
             )
+
+    def test_archive_rejects_a_mixed_array_before_creating_league_rows(self):
+        with tempfile.TemporaryDirectory() as folder, self.SessionLocal() as session:
+            path = Path(folder) / "ctc" / "s3" / "d2" / "mixed.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(
+                json.dumps([self.match_data, {**self.match_data, "tournament": "ctwc"}])
+            )
+            with self.assertRaisesRegex(ValueError, "Tournament"):
+                import_json_to_db.import_file(session, path, {}, {}, json_root=Path(folder))
+            self.assertIsNone(session.scalar(select(SourceFile)))
+            self.assertIsNone(session.scalar(select(Match)))
+            self.assertIsNone(session.scalar(select(Season)))
 
     def test_public_submission_stays_out_of_analytics(self):
         with self.SessionLocal.begin() as session:
@@ -531,6 +545,14 @@ class Phase3WorkflowTests(unittest.TestCase):
     def test_match_management_list_filters_by_league_season_and_division(self):
         accepted = self._accept_match()
         with self.SessionLocal() as session:
+            match_id = accepted.payload["match_id"]
+            with self.assertRaises(LookupError):
+                match_management.match_inventory(session, match_id, league_code="gsc")
+            with self.assertRaises(LookupError):
+                match_management.detect_edit_entries(
+                    session, match_id, {**self.match_data, "league": "gsc"}
+                )
+            self.assertIsNotNone(session.get(Match, match_id))
             matches = match_management.list_matches(
                 session, league_code="ctc", season_code="s3", division_code="d2"
             )

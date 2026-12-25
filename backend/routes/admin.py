@@ -15,6 +15,7 @@ import team_logo_management
 from acceptance_service import accept_match
 from admin_auth import record_audit, require_admin
 from archive_storage import accepted_object_key, get_archive_storage
+from competition_scope import load_league_match
 from database_health_reviews import set_issue_review
 from extensions import cache
 from flask import Blueprint, g, jsonify, request
@@ -29,7 +30,9 @@ from models import DatabaseAdditionLog, Match, Season, SourceFile
 from sqlalchemy import func, select
 
 from routes.common import (
+    competition_host,
     error_response,
+    explicit_league_arg,
     match_request_payload,
     player_identity_links_from_payload,
     team_identity_resolutions_from_payload,
@@ -90,6 +93,7 @@ def api_competition_setup_catalog():
 def api_competition_setup_season_create():
     try:
         payload = request.get_json(silent=True) or {}
+        competition_host(payload)
         with stats.SessionLocal.begin() as session:
             season = competition_setup.create_season(session, payload)
             record_audit(
@@ -119,6 +123,7 @@ def api_competition_setup_season_create():
 def api_competition_setup_season_update(season_id):
     try:
         payload = request.get_json(silent=True) or {}
+        competition_host(payload)
         with stats.SessionLocal.begin() as session:
             season, previous = competition_setup.update_season(session, season_id, payload)
             current = {
@@ -151,6 +156,7 @@ def api_competition_setup_season_update(season_id):
 def api_competition_setup_division_create():
     try:
         payload = request.get_json(silent=True) or {}
+        competition_host(payload)
         with stats.SessionLocal.begin() as session:
             division = competition_setup.create_division(session, payload)
             season = session.get(Season, division.season_id)
@@ -181,6 +187,7 @@ def api_competition_setup_division_create():
 def api_competition_setup_division_update(division_id):
     try:
         payload = request.get_json(silent=True) or {}
+        competition_host(payload)
         with stats.SessionLocal.begin() as session:
             division, previous = competition_setup.update_division(session, division_id, payload)
             season = session.get(Season, division.season_id)
@@ -211,6 +218,7 @@ def api_competition_setup_division_update(division_id):
 def api_competition_setup_team_create():
     try:
         payload = request.get_json(silent=True) or {}
+        competition_host(payload)
         with stats.SessionLocal.begin() as session:
             team = competition_setup.create_team(session, payload)
             record_audit(
@@ -239,6 +247,7 @@ def api_competition_setup_team_create():
 def api_competition_setup_team_entry_create():
     try:
         payload = request.get_json(silent=True) or {}
+        competition_host(payload)
         with stats.SessionLocal.begin() as session:
             entry, team, season, division = competition_setup.create_team_season_entry(
                 session, payload
@@ -271,6 +280,7 @@ def api_competition_setup_team_entry_create():
 @require_admin
 def api_competition_setup_team_entry_with_logo_create():
     try:
+        competition_host(request.form)
         payload = {
             "team_id": request.form.get("team_id"),
             "season_id": request.form.get("season_id"),
@@ -1182,7 +1192,9 @@ def api_admin_matches():
 def api_admin_match_management(match_id):
     try:
         with stats.SessionLocal() as session:
-            manifest = match_management.match_inventory(session, match_id)
+            manifest = match_management.match_inventory(
+                session, match_id, league_code=explicit_league_arg()
+            )
             return jsonify(
                 {
                     "match": match_management.match_document_for_edit(
@@ -1201,7 +1213,9 @@ def api_admin_match_management(match_id):
 def api_admin_match_delete_manifest(match_id):
     try:
         with stats.SessionLocal() as session:
-            manifest = match_management.match_inventory(session, match_id)
+            manifest = match_management.match_inventory(
+                session, match_id, league_code=explicit_league_arg()
+            )
         response = jsonify(manifest)
         response.headers["Content-Disposition"] = (
             f'attachment; filename="match-{match_id}-deletion-manifest.json"'
@@ -1288,7 +1302,7 @@ def api_admin_match_edit(match_id):
     old_key = None
     try:
         with stats.SessionLocal() as session:
-            old_match = session.get(Match, match_id)
+            old_match = load_league_match(session, match_id, league_code=match_data.get("league"))
             if old_match is None:
                 raise LookupError("Match was not found.")
             source = session.get(SourceFile, old_match.source_file_id)
@@ -1407,8 +1421,9 @@ def api_admin_match_delete(match_id):
     storage = get_archive_storage()
     old_key = None
     try:
+        host = competition_host(payload)
         with stats.SessionLocal() as session:
-            manifest = match_management.match_inventory(session, match_id)
+            manifest = match_management.match_inventory(session, match_id, league_code=host)
             if payload.get("confirmation", "").strip() != manifest["match"]["label"]:
                 raise ValueError("Confirmation must exactly match the match label.")
             if payload.get("expected_source_fingerprint") != manifest["source"]["fingerprint"]:
@@ -1431,9 +1446,7 @@ def api_admin_match_delete(match_id):
             "sha256": stored.sha256,
         }
         with stats.SessionLocal.begin() as session:
-            locked_match = session.scalar(
-                select(Match).where(Match.match_id == match_id).with_for_update()
-            )
+            locked_match = load_league_match(session, match_id, league_code=host, lock=True)
             if locked_match is None:
                 raise LookupError("Match was not found.")
             source = session.get(SourceFile, locked_match.source_file_id)

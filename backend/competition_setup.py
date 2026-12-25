@@ -2,6 +2,7 @@ import re
 from collections import defaultdict
 from datetime import date
 
+from competition_scope import SUPPORTED_LEAGUES
 from division_order import division_order
 from models import (
     Division,
@@ -16,7 +17,6 @@ from models import (
 from sqlalchemy import desc, func, select
 from team_identity_management import apply_canonical_identity_priority
 
-SUPPORTED_LEAGUES = frozenset({"ctc", "gsc"})
 SEASON_STATUSES = frozenset({"unknown", "upcoming", "active", "complete"})
 HEX_COLOR_PATTERN = re.compile(r"^#[0-9a-fA-F]{6}$")
 
