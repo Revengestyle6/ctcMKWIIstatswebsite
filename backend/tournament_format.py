@@ -572,3 +572,75 @@ def plan(
         results=results,
         untimed=sum(not row["start"] for row in calendar_rows.values()),
     )
+
+
+def entry_slots(view):
+    """Derive the next official match for each published pairing."""
+    slots = []
+    for game in view["config"]["fixtures"]:
+        key = game["key"]
+        blocked = "Meeting already recorded." if view["results"].get(key) else None
+        slots.append(
+            dict(
+                key=key,
+                round=GROUP,
+                teams=[game["home"], game["away"]],
+                number=game["meeting"],
+                blocked=blocked,
+            )
+        )
+    for game in view["series"]:
+        blocked = None
+        if game["winner"] is not None:
+            blocked = "Series already decided."
+        elif not all(game["teams"]):
+            blocked = "Awaiting confirmed seeds or earlier results."
+        slots.append(
+            dict(
+                key=game["key"],
+                round=game["round"],
+                teams=game["teams"],
+                number=None if blocked else sum(game["wins"]) + 1,
+                blocked=blocked,
+            )
+        )
+    return slots
+
+
+def validate_entry(view, identity, teams, race_count, final_scores):
+    """Check slot identity and post-penalty totals against an official projection."""
+    if (
+        view.get("simulation")
+        or not view.get("published_revision")
+        or (
+            view["revision"] != view["published_revision"] and not view.get("approved_registration")
+        )
+    ):
+        raise ValueError("Use the current published draw.")
+    for slot in entry_slots(view):
+        if identity.get("key") == slot["key"]:
+            break
+    else:
+        raise ValueError("Unknown pairing.")
+    if slot["blocked"]:
+        raise ValueError(slot["blocked"])
+    expected = dict(
+        key=slot["key"],
+        pairing_id=view["ids"][slot["key"]],
+        revision=view["revision"],
+        round=slot["round"],
+        number=slot["number"],
+    )
+    if identity != expected or any(type(identity[k]) is not type(v) for k, v in expected.items()):
+        raise ValueError("Reload the pairing and match number.")
+    if teams != slot["teams"] or any(type(team) is not int for team in teams):
+        raise ValueError("Use the scheduled participants in draw order.")
+    playoff = slot["round"] != GROUP
+    if (
+        type(race_count) is not int
+        or race_count < 12
+        or race_count % 4
+        or (not playoff and race_count != 12)
+    ):
+        raise ValueError("Supply three complete GPs plus any complete playoff extensions.")
+    validate_scores([final_scores], playoff=playoff)

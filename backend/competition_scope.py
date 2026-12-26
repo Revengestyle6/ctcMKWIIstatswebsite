@@ -4,7 +4,17 @@ from models import Match, Player, PlayerSeasonEntry, Season, Team, TeamSeasonEnt
 from sqlalchemy import and_, select
 
 SUPPORTED_LEAGUES = frozenset({"ctc", "gsc"})
-TOURNAMENT_FIELDS = frozenset({"tournament", "tournament_id", "tournament_slug"})
+TOURNAMENT_FIELDS = frozenset(
+    {
+        "tournament",
+        "tournament_id",
+        "tournament_slug",
+        "event",
+        "pairing_id",
+        "tournament_key",
+        "pairing_key",
+    }
+)
 
 
 def require_league_scope(values):

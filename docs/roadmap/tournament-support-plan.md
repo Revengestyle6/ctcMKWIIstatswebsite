@@ -1,6 +1,6 @@
 # Tournament support implementation plan
 
-Phases 1–4 are implemented. Phase 5 covers match entry and review. CT World Cup 2027 is the first acceptance scenario. Admins will enter the event details and supplied logo in Database Manager during the release rehearsal.
+Phases 1–5 are implemented. The entry and recovery rehearsal uses synthetic staging data. CT World Cup 2027 is the first acceptance scenario. Admins will enter the event details and supplied logo in Database Manager during the release rehearsal.
 
 ## Design decision
 
@@ -157,6 +157,34 @@ Recheck on acceptance under a pairing/series lock, including revision, team entr
 
 Export and restore event definitions, published fixture IDs, confirmed seeds, branding, registrations and administrative decisions alongside the accepted archive and registries. Restore these dependencies before replaying match documents in progression order. Verify reconstruction on a blank staging database, including a team with zero appearances.
 
+### Phase 5 implementation record
+
+**Entry and review.** Open **Enter match** on a published event in Database Manager. The editor URL uses `/json-editor?league=ctc&event=cup-draw`. The server resolves that host and slug before exposing a draw. Select a round and pairing to load the next official game. Group fixtures show the pair’s meeting number. Each playoff series starts at M1. The editor displays the scheduled time, supplies registered participants and uses the same race, substitute, role, track and image controls as the league editor. Browser session drafts include the event, pairing, revision, game, sides and submission. Uploaded and queued documents retain their tournament identity.
+
+**Approval.** The event route prefix is `/api/tournaments/<host>/<slug>` for entry, preview, review submission and receipts. Administrators use `/api/admin/tournaments/<host>/<slug>` for the review queue, approval, direct import, roster changes, corrections and withdrawals. The accepted result owns the source, both side records and all race facts. The Phase 4 engine reads these rows to calculate advancement. It runs again in the same transaction after writing. An event row lock serializes concurrent approvals and draw edits. Invalid changes roll back. The league importer, generic archive scan and league editor reject event identity. Recovery uses the same published-slot checks and race writer.
+
+**Registration and corrections.** Preview dated registration changes with explicit time zone offsets. The start is inclusive and the end is exclusive. The server checks prior appearances and reports conflicting result IDs. Revalidate pending entries after changes. For a correction, open the event review queue, expand **Accepted matches and corrections**, select the result and supply the reason. The server checks the archived fingerprint and projects downstream results before accepting the replacement. Withdraw dependent results from the latest game backward. Reopen group seeds with an audit reason if the correction affects confirmed standings. The archive keeps superseded documents. The existing maintenance job uses the owning event to repair failed promotions and expire queue objects.
+
+**Recovery rehearsal.** Export a trusted bundle with the following command using the configured database, accepted storage and media providers. Use private storage for the bundle because it contains registration data and audit records.
+
+```sh
+python backend/scripts/recover_tournament.py export ctc cup-draw /private/staging/cup-draw.json
+```
+
+For recovery, select a fresh staging database with its own archive and media roots. Apply Alembic head and run the following command on that target.
+
+```sh
+python backend/scripts/recover_tournament.py restore ctc cup-draw /private/staging/cup-draw.json
+```
+
+The staging loader preserves registry IDs, event definitions and revisions, schedule, pairing and series IDs, confirmed seeds, logo references and uploaded media, eligibility history and audited decisions. Original actor IDs remain in the decision metadata. Replay checks the content hashes and event owner before applying group meetings and then the recorded playoff games in progression order. The loader rejects registry collisions. It supports one event per empty restore target. Keep the normal PostgreSQL and immutable object backups for the complete installation.
+
+**Verification.** All 293 backend tests passed on disposable PostgreSQL. TypeScript, the production frontend build, Ruff and scoped Biome checks passed. Checked the development container at 0020 with 250 CTC matches. The repository's separate local test listener reported 0023. Created a disposable database from the 0020 dump, upgraded only the copy to 0023, and used new schemas for both hosts. The staging rehearsal used real Flask routes and PostgreSQL, including mixed-owner database checks, a previewed draw with 28 playable meetings, queue claim, rejection and receipt, concurrent duplicate approvals, stale revisions and fingerprint rejection, roster conflicts, a sweep, a deciding game, a penalty reversal, a dependent semifinal and withdrawals in reverse order. Tests verify 16- and 20-race documents and reject final ties. Forced an archive promotion failure and repaired it from accepted JSON.
+
+The isolated fixtures share teams, players and friend codes across both hosts. All 33 league responses per host matched before and after event imports, including identities, match detail, rosters, track analytics and standings. Recovery migrated empty PostgreSQL targets to 0023, replayed into new local storage and checked membership and draw IDs. The CTC replay contained 35 current results, one retained earlier source, 424 races, 4,240 player-race rows and 25,864 finish points. Per-player counts and scores matched the original. GSC replay retained eight registrations including six teams without a result. Browser tests cover slot selection, history, return to league mode, draft isolation and a 20-race, five-GP review round trip. The HTTP tests use PostgreSQL. The editor browser tests intercept the event API.
+
+**Open staging checks.** No organizer calendar or official standings attachment was found in the repository. The 2027 times remain synthetic. Three wins earn nine points under the default. The 3–0, +39, six-point example needs a configured two-point win. Confirm the scoring rule with the organizer. The desktop Chromium regression run passed 127 of 135 cases. All eight failures also reproduced on the unchanged Phase 4 commit with the same disposable fixture, including league standings, audit, aliases, upload validation, team track filters and unaccounted-result views. Recheck with the expected browser fixture set and real organizer material before release. Production storage and a live organizer session remain staging tasks.
+
 ## 6. Public experience
 
 Extend `LeagueContext.tsx` with URL-owned tournament selection, for example `?league=ctc&tournament=ctwc-2027`. Preserve existing league links. Keep host preference separate from event selection. All internal links, back navigation, refresh and shared URLs carry scope. Exit restores the host home and valid prior league filters. Clear event-specific IDs, drafts from view and theme overrides. An invalid event shows a recovery link to the host.
@@ -176,7 +204,7 @@ Extend `LeagueContext.tsx` with URL-owned tournament selection, for example `?le
 | 2. League roster tool | Register, remove, re-add and debut an existing player. Verify historical participation and optional auto-discovery. Can ship independently. |
 | 3. Schema and draft setup | **Complete.** Restored and migrated PostgreSQL, verified two overlapping private events, and exercised route and database ownership rejection. See [migration gate](#schema-migration-gate). |
 | 4. Construction and standings | **Implemented.** Verified generation, manual scheduling, standings, stable identities, seed review and both advancement paths. See [Phase 4 verification](#phase-4-implementation-record). |
-| 5. Entry and progression | Exercise public preview, queue, admin approval, rejection, corrections, duplicate accepts, archive repair and replay. Test both a sweep and deciding match. |
+| 5. Entry and progression | **Implemented.** See the [entry and recovery record](#phase-5-implementation-record) for staging tests, restore commands and open verification items. |
 | 6. Analytics and public mode | Compare all league baselines after importing both events. Verify tournament-only totals, team/player links, compact bracket, mobile navigation, refresh, exit and browser history. |
 | 7. Staging rehearsal and release | Enter CTWC through the tools, review against the official schedule and test recovery. Enable admin setup first, then publication and entry after sign-off. |
 

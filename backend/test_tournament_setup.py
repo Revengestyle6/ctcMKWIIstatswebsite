@@ -193,16 +193,33 @@ class TournamentIsolation(unittest.TestCase):
             self.assertEqual(len(preview["series"]), 5)
             saved = construct("save", revision=cup["revision"], config=preview["config"])
             self.assertEqual(len(saved["ids"]), 33)
-            self.assertEqual(saved["review"],construct()["review"])
-            self.assertEqual(client.get(paths[1]+"-draw/construction",headers=headers).status_code,404)
-            self.assertEqual(client.get(url+"?league=gsc",headers=headers).status_code,400)
-            construct("save",400,revision=2,scores={preview["config"]["fixtures"][0]["key"]:[[100,50]]})
-            construct("publish",400,revision=2,config=saved["config"]|{"meetings":2},review=saved["review"])
-            meetings=saved["config"]["fixtures"]
-            partial=construct("preview",revision=2,config=saved["config"]|{"fixtures":meetings[1:]})
-            construct("publish",400,revision=2,config=partial["config"],review=partial["review"])
-            self.assertEqual(len(partial["missing"]),1)
-            self.assertEqual(construct()["revision"],2)
+            self.assertEqual(saved["review"], construct()["review"])
+            self.assertEqual(
+                client.get(paths[1] + "-draw/construction", headers=headers).status_code, 404
+            )
+            self.assertEqual(client.get(url + "?league=gsc", headers=headers).status_code, 400)
+            construct(
+                "save",
+                400,
+                revision=2,
+                scores={preview["config"]["fixtures"][0]["key"]: [[100, 50]]},
+            )
+            construct(
+                "publish",
+                400,
+                revision=2,
+                config=saved["config"] | {"meetings": 2},
+                review=saved["review"],
+            )
+            meetings = saved["config"]["fixtures"]
+            partial = construct(
+                "preview", revision=2, config=saved["config"] | {"fixtures": meetings[1:]}
+            )
+            construct(
+                "publish", 400, revision=2, config=partial["config"], review=partial["review"]
+            )
+            self.assertEqual(len(partial["missing"]), 1)
+            self.assertEqual(construct()["revision"], 2)
             construct("save", 400, revision=1, config=preview["config"])
             current = construct()
             config = current["config"]
@@ -211,48 +228,236 @@ class TournamentIsolation(unittest.TestCase):
             preview = construct("preview", revision=2, config=config)
             live = construct("publish", revision=2, config=config, review=preview["review"])
             self.assertEqual(live["ids"], saved["ids"])
+            entry = client.get("/api/admin/tournaments/ctc/cup-draw/entry", headers=headers)
+            self.assertEqual(entry.status_code, 200, entry.data)
+            slots = entry.get_json()["slots"]
+            self.assertEqual([s["number"] for s in slots if not s["blocked"]], [1] * 28)
             self.assertEqual(live["calendar"][key]["start"], "2027-08-01T23:00:00+00:00")
             construct("confirm", 400, revision=3, review=construct()["review"])
             construct("save", 400, revision=3, config=config | {"qualifiers": 4})
             res = construct("simulate", revision=3, trial_seeds=True)
             self.assertEqual(len(res["seeds"]), 6)
             self.assertEqual(construct()["seeds"], [])
-            # Load accepted fixtures through the existing score chain. No HTTP result writer.
-            with db.SessionLocal.begin() as session:
-                from tournament_setup import resolve
+            from archive_storage import LocalArchiveStorage
+            from models import PlayerFriendCode, Track
+            from tournament_setup import resolve
 
-                tournament = resolve(session, "ctc", "cup-draw")
-                owner = tournament.tournament_id
-                for fixture in live["config"]["fixtures"]:
-                    code = fixture["key"]
-                    pair_id = live["ids"][code]
-                    source = SourceFile(
-                        tournament_id=owner,
-                        source_path=f"tournaments/{owner}/{pair_id}/M1.json",
-                        source_filename=code + ".json",
-                        file_sha256=f"{pair_id:064x}",
-                        json_shape="object",
-                    )
-                    session.add(source)
-                    session.flush()
-                    match = Match(
-                        tournament_id=owner,
-                        pairing_id=pair_id,
-                        source_file_id=source.source_file_id,
-                        match_label="M1",
-                        races_played=12,
-                    )
-                    session.add(match)
-                    session.flush()
-                    for entry_id in (fixture["away"], fixture["home"]):
+            folder = self.enterContext(tempfile.TemporaryDirectory())
+            self.enterContext(patch("routes.reviews.SessionLocal", db.SessionLocal))
+            self.enterContext(patch("stats_db.SessionLocal", db.SessionLocal))
+            self.enterContext(
+                patch(
+                    "routes.reviews.get_archive_storage",
+                    return_value=LocalArchiveStorage(Path(folder)),
+                )
+            )
+            public = event_path.replace("/admin", "")
+            catalog = client.get(public + "/entry").json
+            with db.SessionLocal.begin() as session:
+                owner = resolve(session, "ctc", "cup-draw")
+                session.add(Track(league_code="ctc", canonical_name="Test Circuit"))
+                for index, entry in enumerate([t["id"] for t in catalog["teams"]]):
+                    for n in range(5):
+                        player = Player(canonical_name=f"Driver {index}-{n}")
+                        session.add(player)
+                        session.flush()
                         session.add(
-                            MatchTeam(
-                                match_id=match.match_id,
-                                team_season_entry_id=entry_id,
-                                raw_team_key=str(entry_id),
-                                final_score=400 - entry_id,
+                            PlayerFriendCode(
+                                player_id=player.player_id,
+                                friend_code=f"1234-5678-{index * 5 + n:04}",
                             )
                         )
+                        session.add(
+                            PlayerSeasonEntry(
+                                tournament_id=owner.tournament_id,
+                                team_season_entry_id=entry,
+                                player_id=player.player_id,
+                                roster_active=True,
+                            )
+                        )
+            catalog = client.get(public + "/entry").json
+            import sys
+
+            for module in tuple(sys.modules.values()):
+                if (
+                    module
+                    and getattr(module, "__file__", None)
+                    and "SessionLocal" in vars(module)
+                    and Path(module.__file__).resolve().parent == Path(__file__).parent
+                ):
+                    self.enterContext(patch.object(module, "SessionLocal", db.SessionLocal))
+
+            # Supply real league participation for both hosts before importing the events.
+            # Shared registrations exercise the profile and track readers as well as standings.
+            from import_json_to_db import import_editor_match
+            from match_upload import prepare_upload_document
+
+            first_slot = next(g for g in catalog["slots"] if not g["blocked"])
+            for host in ("ctc", "gsc"):
+                seed = self.scorecard(catalog, first_slot, 12)
+                seed.pop("tournament")
+                if host == "gsc":
+                    seed["tracks"] = ["Division circuit"] * 12
+                    with db.SessionLocal.begin() as session:
+                        session.add(Track(league_code=host, canonical_name="Division circuit"))
+                seed.update(
+                    league=host, season="s2", division="d1", match_number=1, match_label="Fixture 1"
+                )
+                document = prepare_upload_document(seed)
+                with db.SessionLocal.begin() as session:
+                    import_editor_match(
+                        session,
+                        seed,
+                        source_path=document.source_path,
+                        source_filename=document.filename,
+                        file_sha256=document.fingerprint,
+                    )
+
+            def baseline():
+                result = {}
+                for league in ("ctc", "gsc"):
+
+                    def capture(endpoint, args):
+                        result_key = (league, endpoint, tuple(args.items()))
+                        response = client.get(
+                            "/api/" + endpoint, query_string={"league": league} | args
+                        )
+                        self.assertEqual(response.status_code, 200, (endpoint, response.data[:140]))
+                        result[result_key] = response.json
+                        return response.json
+
+                    selected = dict(season="s2", division="d1")
+                    capture("seasons", {})
+                    capture("player-directory", dict(all_scopes="1"))
+                    for filters in ({}, selected):
+                        for endpoint in (
+                            "players",
+                            "teams",
+                            "tracks",
+                            "divisions",
+                            "standings",
+                            "playoff-series",
+                            "track-analytics",
+                        ):
+                            capture(endpoint, filters)
+                        matches = capture("matches", filters)
+                        detail = capture(f"matches/{matches[0]['match_id']}", filters)
+                        team = detail["teams"][0]
+                        for name, identifier, views in (
+                            ("teams", team["team_id"], ("overview", "roster", "tracks")),
+                            (
+                                "players",
+                                team["players"][0]["player_id"],
+                                ("overview", "performance", "tracks"),
+                            ),
+                        ):
+                            for panel in views:
+                                capture(f"{name}/{identifier}/{panel}", filters)
+                    capture("schedule", selected)
+                self.assertEqual(len(result), 66)
+                return result
+
+            prior = baseline()
+            gsc_path = paths[1] + "-shared"
+            with db.SessionLocal() as session:
+                resolve(session, "ctc", "cup-draw")
+                members = sorted(
+                    session.scalars(select(PlayerSeasonEntry)).all(),
+                    key=lambda m: m.team_season_entry_id,
+                )
+                shared = [
+                    dict(
+                        team_id=t.team_id,
+                        name=t.canonical_name,
+                        tag=t.canonical_tag,
+                        players=[
+                            x.player_id for x in members if x.team_season_entry_id == row["id"]
+                        ],
+                    )
+                    for t, row in zip(teams, catalog["teams"])
+                ]
+            gsc_draft = save(gsc_path, data | dict(entries=shared))
+            other = gsc_path + "/construction"
+            draft = client.get(other, headers=headers).json
+            publication = client.post(
+                other,
+                headers=headers,
+                json=dict(
+                    action="publish",
+                    revision=gsc_draft["revision"],
+                    config=draft["config"],
+                    review=draft["review"],
+                ),
+            )
+            self.assertEqual(publication.status_code, 200, publication.data)
+            other_public = gsc_path.replace("/admin", "")
+            other_catalog = client.get(other_public + "/entry").json
+            other_slot = next(g for g in other_catalog["slots"] if not g["blocked"])
+            game_doc = self.scorecard(other_catalog, other_slot, 12)
+            with db.SessionLocal.begin() as session:
+                session.add(Track(league_code="gsc", canonical_name="Test Circuit"))
+            preflight = client.post(other_public + "/matches/preview", json=dict(match=game_doc))
+            self.assertEqual(preflight.status_code, 200, preflight.data)
+            other_commit = client.post(
+                gsc_path + "/matches/commit",
+                headers=headers,
+                json=dict(
+                    match=game_doc,
+                    expected_preview_fingerprint=preflight.json["preview"]["fingerprint"],
+                ),
+            )
+            self.assertEqual(other_commit.status_code, 200, other_commit.data)
+            # All eight registrations, including six unplayed teams, must survive head-only staging.
+            import json
+
+            from tournament_archive import export_event, restore_event
+
+            with db.SessionLocal.begin() as session:
+                empty_route = (other_catalog["host"], other_catalog["event"])
+                provider = LocalArchiveStorage(Path(folder))
+                private = export_event(session, *empty_route, provider, None)
+            isolated = PostgreSQLTestDatabase()
+            self.addCleanup(isolated.close)
+            Base.metadata.drop_all(isolated.engine)
+            copy_url = (
+                make_url(isolated.database_url)
+                .update_query_dict({"options": f"-csearch_path={isolated.schema}"})
+                .render_as_string(hide_password=False)
+            )
+            with patch.dict(os.environ, {"DATABASE_URL": copy_url}):
+                command.upgrade(
+                    Config(str(Path(__file__).resolve().parents[1] / "alembic.ini")), "head"
+                )
+            event.listen(isolated.SessionLocal, "do_orm_execute", scope_statement)
+            with isolated.SessionLocal.begin() as session:
+                recovered = restore_event(
+                    session,
+                    empty_route,
+                    json.loads(private),
+                    LocalArchiveStorage(Path(folder) / "shared-restored"),
+                    None,
+                )
+                appeared = set(session.scalars(select(MatchTeam.team_season_entry_id).join(Match)))
+                self.assertEqual(len({t["id"] for t in recovered["teams"]} - appeared), 6)
+                self.assertEqual(len(session.scalars(select(PlayerSeasonEntry)).all()), 40)
+            self.assertEqual(
+                client.post(public + "/matches/preview", json=dict(match=game_doc)).status_code, 400
+            )
+            for slot in catalog["slots"]:
+                if slot["blocked"]:
+                    continue
+                doc = self.scorecard(catalog, slot, 12)
+                result = client.post(public + "/matches/preview", json=dict(match=doc))
+                self.assertEqual(result.status_code, 200, result.data)
+                result = client.post(
+                    event_path + "/matches/commit",
+                    headers=headers,
+                    json=dict(
+                        match=doc,
+                        expected_preview_fingerprint=result.json["preview"]["fingerprint"],
+                    ),
+                )
+                self.assertEqual(result.status_code, 200, result.data)
             official = construct()
             self.assertTrue(official["group_complete"])
             self.assertEqual(official["seeds"], [])
@@ -262,6 +467,7 @@ class TournamentIsolation(unittest.TestCase):
             confirmed = construct("confirm", **body)
             self.assertEqual(confirmed["seeds"], [row["entry_id"] for row in cup["entries"][:6]])
             self.assertEqual(construct()["confirmed"]["entries"], confirmed["seeds"])
+            self.assertEqual(client.get(public + "/entry").status_code, 200)
             construct("reset", 400, revision=4)
             construct("save", 400, revision=4, config=official["config"])
             times = official["config"]["times"]
@@ -280,12 +486,16 @@ class TournamentIsolation(unittest.TestCase):
             self.assertEqual(edited["changes"], [other])
             self.assertEqual(edited["published_revision"], 3)
             self.assertEqual(edited["ids"], live["ids"])
-            test = construct("simulate", revision=5, scores={key: [[1, 90]]})
+            test = construct(
+                "simulate",
+                revision=5,
+                scores={k: [v[0][::-1]] for k, v in official["results"].items()},
+            )
             self.assertTrue(test["affected"])
-            manual=construct("preview",revision=5,config=edited["config"])
-            self.assertEqual(manual["date_changes"][0]["key"],other)
-            self.assertEqual(manual["date_changes"][0]["after"]["start"],"2027-08-10T18:00")
-            self.assertEqual(manual["confirmed"]["entries"],confirmed["seeds"])
+            manual = construct("preview", revision=5, config=edited["config"])
+            self.assertEqual(manual["date_changes"][0]["key"], other)
+            self.assertEqual(manual["date_changes"][0]["after"]["start"], "2027-08-10T18:00")
+            self.assertEqual(manual["confirmed"]["entries"], confirmed["seeds"])
             self.assertEqual(construct()["seeds"], confirmed["seeds"])
             revised = construct(
                 "publish",
@@ -315,9 +525,62 @@ class TournamentIsolation(unittest.TestCase):
                 ],
             )
 
+            self.exercise_entry(db, client, headers, event_path, folder)
+            logs = client.get(event_path + "/matches", headers=headers)
+            self.assertEqual(logs.status_code, 200, logs.data)
+            self.assertEqual(len(logs.json), 34)
+            item = sorted(logs.json, key=lambda r: r["id"])[28]
+
+            def withdraw(item, expected):
+                path = event_path + "/matches/" + str(item["id"])
+                fingerprint = client.get(path, headers=headers).json["fingerprint"]
+                response = client.post(
+                    path + "/withdraw",
+                    json=dict(
+                        expected_source_fingerprint=fingerprint, reason="Revisit seed ruling"
+                    ),
+                    headers=headers,
+                )
+                self.assertEqual(response.status_code, expected, response.data)
+
+            withdraw(item, 400)
+            construct("reopen", 400, revision=6, reason="Revisit tie order")
+            for item in sorted(logs.json, key=lambda r: r["id"], reverse=True)[:6]:
+                withdraw(item, 200)
+            reopened = construct("reopen", revision=12, reason="Revisit tie order")
+            self.assertIsNone(reopened["confirmed"])
+            self.assertEqual(len(reopened["results"]), 28)
+            with db.SessionLocal.begin() as session:
+                from tournament_setup import resolve
+
+                resolve(session, catalog["host"], catalog["event"])
+                previous = next(session.scalars(select(Match).order_by(Match.match_id)))
+                import json
+
+                initial = json.loads(previous.raw_json)
+                change_slot = initial["tournament"]
+                roster_code = next(iter(next(iter(initial["teams"].values()))["players"]))
+                scheduled = next(
+                    row for row in catalog["slots"] if row["key"] == change_slot["key"]
+                )
+                team_id = next(x["entry"] for x in scheduled["roster"] if x["code"] == roster_code)
+            allow = dict(
+                code=roster_code,
+                reason="Reinstate for later registrations",
+                active=True,
+                entry_id=team_id,
+                revision=13,
+                apply=True,
+            )
+            decision = client.post(event_path + "/eligibility", json=allow, headers=headers)
+            self.assertEqual(decision.status_code, 200, decision.data)
+            self.assertTrue(decision.json["applied"])
+            self.assertEqual(client.get(public + "/entry").json["revision"], 14)
+            self.assertEqual(baseline(), prior)
+
         with db.SessionLocal() as session:
-            self.assertEqual(session.scalars(select(TeamSeasonEntry.clan_tag)).all(), ["A"])
-            self.assertIsNone(session.scalar(select(PlayerSeasonEntry)))
+            self.assertIn("A", session.scalars(select(TeamSeasonEntry.clan_tag)).all())
+            self.assertEqual(len(session.scalars(select(PlayerSeasonEntry)).all()), 20)
             ctc, gsc = session.scalars(
                 select(Tournament.tournament_id)
                 .where(Tournament.slug == "cup")
@@ -408,7 +671,7 @@ class TournamentIsolation(unittest.TestCase):
         )
         with db.SessionLocal() as session:
             self.assertIsNone(session.get(Match, game.match_id))
-            self.assertIsNone(session.scalar(select(SourceFile)))
+            self.assertEqual(len(session.scalars(select(SourceFile)).all()), 2)
             from tournament_setup import resolve
 
             resolve(session, "ctc", "cup")
@@ -416,3 +679,300 @@ class TournamentIsolation(unittest.TestCase):
         with db.SessionLocal() as session:
             resolve(session, "gsc", "cup")
             self.assertEqual(session.scalar(select(Match.match_id)), game.match_id)
+
+    def exercise_entry(self, db, client, headers, event_path, folder):
+        from archive_storage import LocalArchiveStorage
+
+        public = event_path.replace("/admin", "")
+        catalog = client.get(public + "/entry").get_json()
+        slot = next(row for row in catalog["slots"] if not row["blocked"])
+        doc = self.scorecard(catalog, slot, 16)
+        identity = doc["tournament"]
+        for overtime in (16, 20):
+            extended = self.scorecard(catalog, slot, overtime)
+            self.assertEqual(
+                client.post(public + "/matches/preview", json=dict(match=extended)).status_code, 200
+            )
+            first, second = extended["teams"].values()
+            first["penalties"] = first["total_score"] - second["total_score"]
+            first["total_score"] = second["total_score"]
+            self.assertEqual(
+                client.post(public + "/matches/preview", json=dict(match=extended)).status_code, 400
+            )
+        sides = doc["teams"]
+        for change in ({"revision": 5}, {"number": 2}, {"host": "gsc"}, {"id": identity["id"] + 1}):
+            bad = doc | {"tournament": identity | change}
+            self.assertEqual(
+                client.post(public + "/matches/preview", json=dict(match=bad)).status_code, 400
+            )
+        for field in ("division", "season", "league"):
+            self.assertEqual(
+                client.post(
+                    public + "/matches/preview", json=dict(match=doc | {field: "other"})
+                ).status_code,
+                400,
+            )
+        self.assertEqual(client.post("/api/matches/preview", json=dict(match=doc)).status_code, 400)
+        inbox = event_path + "/review-submissions/"
+        payload = dict(match=doc, warnings_acknowledged=True)
+        unrelated = client.post(public + "/review-submissions", json=payload)
+        self.assertEqual(unrelated.status_code, 202, unrelated.data)
+        ticket = unrelated.json["receipt"]
+        self.assertEqual(
+            client.get("/api/admin/review-submissions/" + ticket, headers=headers).status_code, 404
+        )
+        self.assertEqual(client.get(inbox + ticket).status_code, 401)
+        self.assertEqual(
+            client.post(inbox + ticket + "/claim", json={}, headers=headers).status_code, 200
+        )
+        self.assertEqual(
+            client.post(
+                inbox + ticket + "/reject", json=dict(note="Check penalty"), headers=headers
+            ).status_code,
+            200,
+        )
+        self.assertEqual(client.get(inbox + ticket, headers=headers).json["status"], "rejected")
+        self.assertEqual(
+            client.get(public + "/review-submissions/" + ticket).json["status"], "rejected"
+        )
+        untouched = next(
+            g for g in client.get(public + "/entry").json["slots"] if g["key"] == slot["key"]
+        )
+        self.assertEqual(untouched["number"], 1)
+        for number in (1, 2):
+            identity["number"] = number
+            preview = client.post(public + "/matches/preview", json=dict(match=doc))
+            self.assertEqual(preview.status_code, 200, preview.data)
+            payload = dict(
+                match=doc, expected_preview_fingerprint=preview.json["preview"]["fingerprint"]
+            )
+            queue = client.post(
+                public + "/review-submissions", json=dict(match=doc, warnings_acknowledged=True)
+            )
+            self.assertEqual(queue.status_code, 202, queue.data)
+            url = event_path + "/review-submissions/" + queue.json["receipt"] + "/accept"
+            if number == 1:
+                from concurrent.futures import ThreadPoolExecutor
+                from threading import Barrier
+
+                ready = Barrier(2)
+
+                def submit(_):
+                    with app.test_client() as browser:
+                        ready.wait(timeout=10)
+                        return browser.post(url, json=payload, headers=headers)
+
+                with ThreadPoolExecutor(2) as executor:
+                    replies = list(executor.map(submit, range(2)))
+                self.assertEqual(sorted(reply.status_code for reply in replies), [200, 400])
+                response = next(reply for reply in replies if reply.status_code == 200)
+            else:
+                response = client.post(url, json=payload, headers=headers)
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertEqual(client.post(url, json=payload, headers=headers).status_code, 400)
+        self.assertTrue(
+            next(s for s in client.get(public + "/entry").json["slots"] if s["key"] == slot["key"])[
+                "blocked"
+            ]
+        )
+
+        url = event_path + "/matches/" + str(response.json["match_id"])
+        original = client.get(url, headers=headers).json
+        self.assertEqual(original["match"], doc)
+        self.assertEqual(len(original["detail"]["tracks"]), 16)
+        doc["review_notes"] = "Corrected table"
+        payload = dict(
+            match=doc,
+            expected_source_fingerprint=original["fingerprint"],
+            reason="Table correction",
+        )
+        preview = client.post(url + "/preview", json=payload, headers=headers)
+        self.assertEqual(preview.status_code, 200, preview.data)
+        payload["expected_preview_fingerprint"] = preview.json["preview"]["fingerprint"]
+        from phase3_maintenance import repair_accepted_archives
+        from routes.reviews import get_archive_storage
+
+        with patch.object(get_archive_storage(), "promote", side_effect=OSError("offline")):
+            corrected = client.patch(url, json=payload, headers=headers)
+        self.assertEqual(corrected.status_code, 202, corrected.data)
+        self.assertEqual(repair_accepted_archives(db.SessionLocal, get_archive_storage()), (1, 0))
+        self.assertEqual(client.patch(url, json=payload, headers=headers).status_code, 400)
+
+        import json
+
+        from models import Race
+        from tournament_archive import export_event, restore_event
+
+        target = PostgreSQLTestDatabase()
+        self.addCleanup(target.close)
+        route = (identity["host"], identity["event"])
+
+        # Reverse the second game of a sweep. The same pairing must reopen at M3.
+        def patch_winner(endpoint):
+            current = client.get(endpoint, headers=headers).json
+            changed = current["match"]
+            leader, other = sorted(changed["teams"].values(), key=lambda t: -t["total_score"])
+            leader["penalties"] = leader["total_score"] - other["total_score"] + 1
+            leader["total_score"] = other["total_score"] - 1
+            edit = dict(
+                match=changed,
+                reason="Official team penalty",
+                expected_source_fingerprint=current["fingerprint"],
+            )
+            pre = client.post(endpoint + "/preview", json=edit, headers=headers)
+            if pre.status_code != 200:
+                return pre
+            edit["expected_preview_fingerprint"] = pre.json["preview"]["fingerprint"]
+            return client.patch(endpoint, json=edit, headers=headers)
+
+        def play(game, catalog, count):
+            result = self.scorecard(catalog, game, count)
+            preview = client.post(public + "/matches/preview", json=dict(match=result))
+            self.assertEqual(preview.status_code, 200, preview.data)
+            accepted = client.post(
+                event_path + "/matches/commit",
+                headers=headers,
+                json=dict(
+                    match=result,
+                    expected_preview_fingerprint=preview.json["preview"]["fingerprint"],
+                ),
+            )
+            self.assertEqual(accepted.status_code, 200, accepted.data)
+            return accepted.json["match_id"]
+
+        self.assertEqual(patch_winner(url).status_code, 200)
+        refreshed = client.get(public + "/entry").json
+        third = next(g for g in refreshed["slots"] if g["key"] == slot["key"])
+        self.assertEqual(third["number"], 3)
+        deciding_id = play(third, refreshed, 20)
+        active = client.get(public + "/entry").json
+        other = next(g for g in active["slots"] if not g["blocked"] and g["round"] == slot["round"])
+        for n in (1, 2):
+            other["number"] = n
+            play(other, active, 12)
+        next_view = client.get(public + "/entry").json
+        extended_detail = client.get(event_path + "/matches/" + str(deciding_id), headers=headers)
+        self.assertEqual(extended_detail.status_code, 200, extended_detail.data)
+        self.assertEqual(len(extended_detail.json["detail"]["tracks"]), 20)
+        self.assertIn(client.get("/api/matches/" + str(deciding_id)).status_code, (400, 404))
+        semi = next(g for g in next_view["slots"] if not g["blocked"])
+        self.assertEqual(semi["number"], 1)
+        play(semi, next_view, 12)
+        conflict = patch_winner(event_path + "/matches/" + str(deciding_id))
+        self.assertEqual(conflict.status_code, 400, conflict.data)
+        self.assertEqual(
+            next(g for g in client.get(public + "/entry").json["slots"] if g["key"] == semi["key"])[
+                "number"
+            ],
+            2,
+        )
+        storage = LocalArchiveStorage(Path(folder))
+        driver = next(iter(next(iter(sides.values()))["players"]))
+        change = dict(
+            revision=6,
+            entry_id=min(slot["teams"]),
+            code=driver,
+            reason="Roster correction",
+            active=False,
+        )
+        conflict = client.post(event_path + "/eligibility", headers=headers, json=change)
+        self.assertEqual(conflict.status_code, 200, conflict.data)
+        self.assertTrue(conflict.json["conflicts"])
+        from models import MatchPlayer, RacePlayerResult
+        from sqlalchemy import func
+        from tournament_setup import resolve
+
+        def totals(factory):
+            with factory() as session:
+                resolve(session, *route)
+                return session.execute(
+                    select(
+                        RacePlayerResult.player_id, func.count(), func.sum(RacePlayerResult.score)
+                    )
+                    .join(
+                        MatchPlayer, MatchPlayer.match_player_id == RacePlayerResult.match_player_id
+                    )
+                    .join(MatchTeam, MatchTeam.match_team_id == MatchPlayer.match_team_id)
+                    .join(Match, Match.match_id == MatchTeam.match_id)
+                    .where(Match.tournament_id == identity["id"])
+                    .group_by(RacePlayerResult.player_id)
+                    .order_by(RacePlayerResult.player_id)
+                ).all()
+
+        aggregate = totals(db.SessionLocal)
+        self.assertEqual(sum(row[1] for row in aggregate), (28 * 12 + 32 + 20 + 36) * 10)
+        self.assertEqual(sum(row[2] for row in aggregate), (28 * 12 + 32 + 20 + 36) * 61)
+        with db.SessionLocal.begin() as session:
+            bundle = export_event(session, *route, storage, None)
+        Base.metadata.drop_all(target.engine)
+        config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+        url = (
+            make_url(target.database_url)
+            .update_query_dict({"options": f"-csearch_path={target.schema}"})
+            .render_as_string(hide_password=False)
+        )
+        with patch.dict(os.environ, {"DATABASE_URL": url}):
+            command.upgrade(config, "head")
+        event.listen(target.SessionLocal, "do_orm_execute", scope_statement)
+        with target.SessionLocal.begin() as session:
+            restored = restore_event(
+                session,
+                route,
+                json.loads(bundle),
+                LocalArchiveStorage(Path(folder) / "recovered"),
+                None,
+            )
+            self.assertEqual(
+                restored["results"][slot["key"]][0], list(s["total_score"] for s in sides.values())
+            )
+            self.assertEqual(len(session.scalars(select(Race)).all()), 28 * 12 + 32 + 20 + 36)
+            self.assertEqual(len(restored["teams"]), 8)
+            from models import AdminAuditLog
+
+            self.assertTrue(
+                session.scalar(
+                    select(AdminAuditLog).where(
+                        AdminAuditLog.action == "tournament.review.rejected"
+                    )
+                )
+            )
+            self.assertEqual(len(session.scalars(select(SourceFile)).all()), 36)
+            self.assertFalse(session.scalar(select(Match).where(Match.season_id.is_not(None))))
+
+        self.assertEqual(aggregate, totals(target.SessionLocal))
+
+    def scorecard(self, catalog, slot, count):
+        from tournament_entry import POINTS
+
+        identity = {k: slot[k] for k in ("key", "number", "round", "pairing_id")}
+        identity.update(
+            host=catalog["host"],
+            event=catalog["event"],
+            id=catalog["id"],
+            revision=catalog["revision"],
+        )
+
+        sides = {}
+        for index, entry in enumerate(sorted(slot["teams"])):
+            row = next(team for team in catalog["teams"] if team["id"] == entry)
+            players = {}
+            for n, person in enumerate(p for p in slot["roster"] if p["entry"] == entry):
+                pos = index * 5 + n + 1
+                players[person["code"]] = dict(
+                    race_positions=[pos] * count,
+                    race_scores=[POINTS[pos - 1]] * count,
+                    race_roles=["runner"] * count,
+                    total_score=count * POINTS[pos - 1],
+                )
+            sides[row["tag"]] = dict(
+                players=players, total_score=sum(p["total_score"] for p in players.values())
+            )
+        doc = dict(
+            tournament=identity,
+            teams=sides,
+            tracks=["Test Circuit"] * count,
+            races_played=count,
+            format="5v5",
+            match_label="Quarterfinal",
+        )
+        return doc

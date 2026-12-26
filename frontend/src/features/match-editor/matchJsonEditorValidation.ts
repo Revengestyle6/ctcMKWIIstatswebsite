@@ -590,7 +590,17 @@ export function validation(
   }
   if (match.score_source === "unaccounted")
     issues.push(...aggregateIssues(match).map((message) => ({ level: "error" as const, message })));
-  if (!isSpecial && match.score_source !== "unaccounted" && races.length !== 12)
+  if (
+    !isSpecial &&
+    match.score_source !== "unaccounted" &&
+    races.length !== 12 &&
+    !(
+      match.tournament &&
+      (match.tournament as { round: string }).round !== "round_robin" &&
+      races.length > 12 &&
+      races.length % 4 === 0
+    )
+  )
     issues.push({
       level: "warning",
       message: `This match contains ${races.length} races instead of the usual 12.`,

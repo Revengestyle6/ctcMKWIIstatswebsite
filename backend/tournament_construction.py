@@ -155,7 +155,7 @@ def differences(previous, config):
     ]
 
 
-def build(session, host, slug, data=None):
+def build(session, host, slug, data=None, *, before_slot=None):
     event = resolve(session, host, slug, lock=True)
     entries = registrations(session, event)
     if event.field_size != len(entries):
@@ -173,7 +173,7 @@ def build(session, host, slug, data=None):
     action = data.get("action")
     if type(data.get("revision")) is not int or data["revision"] != event.revision:
         raise ValueError("Revision changed. Reload the draft and review the draw again.")
-    if action not in ("preview", "save", "publish", "confirm", "simulate", "reset"):
+    if action not in ("reopen", "preview", "save", "publish", "confirm", "simulate", "reset"):
         raise ValueError("Unknown construction action.")
     simulate = action == "simulate"
     write = action in ("save", "publish", "confirm")
@@ -189,6 +189,53 @@ def build(session, host, slug, data=None):
     ).all()
     ids = {pairing_key(p): p.pairing_id for p in pairs}
     played = accepted(session, event, pairs)
+    if before_slot:
+        key, number = before_slot
+        prior = {n: result for n, result in played[key].items() if n < number}
+        if prior:
+            played[key] = prior
+        else:
+            del played[key]
+        # The full dependency graph is rechecked after writing the replacement.
+        for row in pairs:
+            if row.stage != GROUP and row.home_source["key"] != key:
+                played.pop(row.home_source["key"], None)
+    if action == "reopen":
+        if set(data) - {"revision", "action", "reason"} or len(str(data.get("reason", ""))) > 1000:
+            raise ValueError("Send the current revision and a concise reason.")
+        if (
+            not event.confirmed_seeds
+            or not isinstance(data.get("reason"), str)
+            or not data["reason"].strip()
+            or not previous
+            or not previous["fixtures"]
+        ):
+            raise ValueError("Supply a reason to reopen confirmed group standings.")
+        if any(row.stage != GROUP and pairing_key(row) in played for row in pairs):
+            raise ValueError("Resolve recorded playoff results in reverse dependency order first.")
+        if not event.published_revision or settings.get("operation") == "save":
+            raise ValueError("Publish calendar edits first.")
+        from sqlalchemy import null
+
+        event.confirmed_seeds = null()
+        event.standings_revision = None
+        event.revision += 1
+        session.add(
+            TournamentDefinition(
+                tournament_id=event.tournament_id,
+                revision=event.revision,
+                settings=settings
+                | dict(
+                    operation="reopen",
+                    decision=data["reason"].strip(),
+                    draft=snapshot(session, event),
+                ),
+            )
+        )
+        session.flush()
+        event.published_revision = event.revision
+        session.flush()
+        return build(session, host, slug)
     if action == "reset":
         if not previous:
             raise ValueError("Save a construction before resetting it.")
@@ -279,6 +326,7 @@ def build(session, host, slug, data=None):
         if action == "confirm":
             if (
                 not published
+                or settings.get("operation")=="save"
                 or view["config"] != previous
                 or event.confirmed_seeds
                 or params["mode"] != "both"
@@ -311,6 +359,7 @@ def build(session, host, slug, data=None):
                 revision=event.revision,
                 settings={
                     "version": 2,
+                    "eligibility": settings.get("eligibility", {}),
                     "draft": snapshot(session, event),
                     "construction": view["config"],
                     "calendar": view["calendar"],
@@ -335,6 +384,8 @@ def build(session, host, slug, data=None):
         revision=event.revision,
         status=event.status,
         published_revision=event.published_revision,
+        approved_registration=settings.get("operation") == "confirm"
+        and event.published_revision == event.revision - 1,
         confirmed=event.confirmed_seeds,
         standings_revision=event.standings_revision,
         changes=changes,

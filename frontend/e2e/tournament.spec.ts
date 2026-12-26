@@ -233,3 +233,152 @@ test("construction edits a saved field, keeps the event clock and publishes a re
     await panel.evaluate((element) => element.scrollWidth - element.clientWidth)
   ).toBeLessThanOrEqual(1);
 });
+
+test("event editor isolates slots across navigation and history", async ({ page }) => {
+  await page.route("**/api/**", (route) => {
+    const url = new URL(route.request().url());
+    if (!url.pathname.endsWith("/entry")) return route.fulfill({ json: [] });
+    const event = url.pathname.split("/").at(-2);
+    return route.fulfill({
+      json: {
+        id: event === "cup" ? 11 : 22,
+        event,
+        host: "gsc",
+        revision: 2,
+        teams: [1, 2].map((id) => ({ id, name: `Team ${id}`, tag: `T${id}`, players: [] })),
+        slots: [1, 2].map((n) => ({
+          key: `P${n}`,
+          teams: [1, 2],
+          round: "round_robin",
+          number: n,
+          blocked: null,
+          pairing_id: n,
+        })),
+      },
+    });
+  });
+  await page.goto("/json-editor?league=gsc&event=cup");
+  await page.getByLabel("Pairing", { exact: true }).selectOption("P1");
+  await expect(page.getByText("Validate preview", { exact: true })).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.includes("cup")).length)
+    )
+    .toBe(1);
+  await page.getByLabel("Pairing", { exact: true }).selectOption("P2");
+  await expect
+    .poll(() =>
+      page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.includes("cup")).length)
+    )
+    .toBe(2);
+  await page.goBack();
+  await expect(page.getByLabel("Pairing", { exact: true })).toHaveValue("P1");
+  await page.goto("/json-editor?league=gsc&event=second&pairing=P1");
+  await expect
+    .poll(() =>
+      page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.includes("second")).length)
+    )
+    .toBe(1);
+  await page.getByText("Exit tournament").click();
+  await expect(page.getByText("Validate preview", { exact: true })).toHaveCount(0);
+});
+
+test("review editor keeps five GPs and submits only the previewed fixture", async ({ page }) => {
+  const identity = {
+    host: "ctc",
+    event: "playoffs",
+    id: 9,
+    revision: 8,
+    key: "Q-A",
+    round: "R1",
+    pairing_id: 22,
+    number: 3,
+  };
+  const points = [15, 12, 10, 8, 6, 4, 3, 2, 1, 0];
+  const teams = Object.fromEntries(
+    ["Red", "Blue"].map((tag, i) => {
+      const players = Object.fromEntries(
+        Array.from({ length: 5 }, (_, n) => {
+          const index = i * 5 + n;
+          return [
+            `1234-5678-000${index}`,
+            {
+              table_name: `Driver ${index}`,
+              tag,
+              race_positions: Array(20).fill(index + 1),
+              race_scores: Array(20).fill(points[index]),
+              race_roles: Array(20).fill(index > 7 ? "bagger" : "runner"),
+            },
+          ];
+        })
+      );
+      return [tag, { players, penalties: i }];
+    })
+  );
+  await page.addInitScript(
+    (match) => sessionStorage.setItem("event-review:pending", JSON.stringify(match)),
+    {
+      teams,
+      tournament: identity,
+      tracks: Array(20).fill("Sample"),
+      format: "5v5",
+      races_played: 20,
+      match_label: "Cup Quarterfinal",
+    }
+  );
+  let preview: Record<string, unknown> | null = null;
+  let accepted = false;
+  await page.route("**/api/**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/entry"))
+      return route.fulfill({
+        json: {
+          host: "ctc",
+          event: "playoffs",
+          revision: 8,
+          id: 9,
+          teams: [],
+          slots: [{ ...identity, teams: [3, 8], blocked: null }],
+        },
+      });
+    if (path.endsWith("/matches/preview")) {
+      preview = route.request().postDataJSON().match;
+      return route.fulfill({ json: { preview: { fingerprint: "fixture-hash", warnings: [] } } });
+    }
+    if (path.endsWith("/auth/session"))
+      return route.fulfill({
+        json: { authenticated: true, admin: { role: "owner", admin_user_id: 1 } },
+      });
+    if (path.endsWith("/pending/accept")) {
+      accepted = route.request().postDataJSON().expected_preview_fingerprint === "fixture-hash";
+      return route.fulfill({ json: { archive_status: "complete" } });
+    }
+    return route.fulfill({ json: [] });
+  });
+  await page.goto(
+    "/json-editor?league=ctc&event=playoffs&round=R1&pairing=Q-A&review_submission=pending"
+  );
+  await page.getByText("Validate preview", { exact: true }).click();
+  await expect(page.getByText("Preview validated.", { exact: true })).toBeVisible();
+  expect(preview).toMatchObject({
+    tournament: identity,
+    races_played: 20,
+    tracks: Array(20).fill("Sample"),
+  });
+  for (const key of [
+    "league",
+    "season",
+    "division",
+    "week",
+    "match_number",
+    "match_type",
+    "score_source",
+  ])
+    expect(preview).not.toHaveProperty(key);
+  expect(preview).toHaveProperty(
+    "teams.Red.players.1234-5678-0000.gp_scores",
+    Array.from({ length: 5 }, () => [15, 15, 15, 15])
+  );
+  await page.getByText("Accept result", { exact: true }).click();
+  await expect.poll(() => accepted).toBe(true);
+});

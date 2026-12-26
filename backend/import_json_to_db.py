@@ -837,8 +837,12 @@ def import_match(
     team_identity_links: dict[str, int] | None = None,
     player_mkc_profiles: dict[str, dict[str, Any]] | None = None,
     match_id_override: int | None = None,
+    event_entries=None,
 ):
-    validate_league_match(match_data, expected_league=league_code)
+    if event_entries is None:
+        validate_league_match(match_data, expected_league=league_code)
+    elif session.info.get("verified_tournament_id") != source_file.tournament_id:
+        raise ValueError("Tournament import requires a verified owner.")
     validate_unaccounted_match(match_data)
     unaccounted = is_unaccounted(match_data)
     teams = match_data.get("teams") or {}
@@ -858,6 +862,14 @@ def import_match(
     resolved_teams = {}
     team_identity_links = team_identity_links or {}
     for raw_team_key, team_data in teams.items():
+        if event_entries:
+            resolved_team_keys.append(raw_team_key)
+            resolved_teams[raw_team_key] = (
+                {"canonical_tag": raw_team_key},
+                None,
+                event_entries[0][raw_team_key],
+            )
+            continue
         alias = resolve_team_alias(
             aliases,
             league_code,
@@ -909,7 +921,12 @@ def import_match(
     )
     playoff_series = None
     series_match_number = None
-    if kind == "playoff":
+    if event_entries:
+        playoff_series = event_entries[2]
+        kind = "playoff" if playoff_series else "regular"
+        match_number = None
+        series_match_number = match_data["tournament"]["number"] if playoff_series else None
+    elif kind == "playoff":
         playoff_series, playoff_metadata = resolve_playoff_series(
             session,
             season.season_id,
@@ -941,8 +958,10 @@ def import_match(
 
     match = Match(
         match_id=match_id_override,
-        season_id=season.season_id,
-        division_id=division.division_id,
+        tournament_id=source_file.tournament_id,
+        pairing_id=match_data["tournament"]["pairing_id"] if event_entries else None,
+        season_id=None if event_entries else season.season_id,
+        division_id=None if event_entries else division.division_id,
         source_file_id=source_file.source_file_id,
         match_index_in_source=match_index,
         match_type=kind,
@@ -1070,21 +1089,25 @@ def import_match(
                 )
                 if placeholder and isinstance(score, (int, float)) and position is None
             )
-            player = get_or_create_player(
-                session,
-                friend_code,
-                player_data,
-                identities,
-                player_identity_links,
-                player_mkc_profiles,
-            )
-            add_player_aliases(session, player, player_data, match.match_id)
-            current_mkc_name = latest_mkc_name(session, player.player_id)
-            if current_mkc_name:
-                apply_shared_mkc_name_priorities(session, current_mkc_name)
-            player_entry = get_or_create_player_entry(
-                session, player, team_entry, season, division, player_data, match.match_id
-            )
+            if event_entries:
+                player_entry = event_entries[1][friend_code]
+                player = session.get(Player, player_entry.player_id)
+            else:
+                player = get_or_create_player(
+                    session,
+                    friend_code,
+                    player_data,
+                    identities,
+                    player_identity_links,
+                    player_mkc_profiles,
+                )
+                add_player_aliases(session, player, player_data, match.match_id)
+                current_mkc_name = latest_mkc_name(session, player.player_id)
+                if current_mkc_name:
+                    apply_shared_mkc_name_priorities(session, current_mkc_name)
+                player_entry = get_or_create_player_entry(
+                    session, player, team_entry, season, division, player_data, match.match_id
+                )
             match_player = MatchPlayer(
                 match_team_id=match_team.match_team_id,
                 player_id=player.player_id,
@@ -1111,7 +1134,7 @@ def import_match(
             friend_code_row = session.scalar(
                 select(PlayerFriendCode).where(PlayerFriendCode.friend_code == friend_code)
             )
-            if friend_code_row:
+            if friend_code_row and not event_entries:
                 if not friend_code_row.first_seen_match_id:
                     friend_code_row.first_seen_match_id = match.match_id
                 friend_code_row.last_seen_match_id = match.match_id

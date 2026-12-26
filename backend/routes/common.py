@@ -1,3 +1,5 @@
+import re
+
 from competition_scope import SUPPORTED_LEAGUES, require_league_scope, validate_league_match
 from dashboard_stats import DashboardError
 from flask import jsonify, request
@@ -23,6 +25,36 @@ class InvalidCompetitionScope(ValueError):
 
 def check_competition_scope():
     try:
+        event_path = "/tournaments/" in (
+            request.url_rule.rule if request.url_rule else ""
+        ) and "slug" in (request.view_args or {})
+        if event_path:
+            if not request.view_args["slug"].isascii() or not re.fullmatch(
+                "[a-z0-9]+(?:-[a-z0-9]+)*", request.view_args["slug"]
+            ):
+                raise ValueError("Choose an event slug.")
+            if request.method in {"POST", "PUT", "PATCH"} and "/construction" not in request.path:
+                request_data = request.get_json(silent=True)
+                if (
+                    isinstance(request_data, dict)
+                    and {
+                        "league",
+                        "season",
+                        "division",
+                        "tournament",
+                        "tournament_id",
+                        "tournament_slug",
+                    }
+                    & request_data.keys()
+                ):
+                    raise ValueError(
+                        "Select competition ownership through the explicit event route."
+                    )
+            if (
+                request.args.get("league", request.view_args["host"]) != request.view_args["host"]
+                or {"season", "division"} & request.args.keys()
+            ):
+                raise ValueError("Tournament host and route must agree.")
         require_league_scope(request.args)
         if len(request.args.getlist("league")) > 1:
             raise ValueError("Select a single league.")

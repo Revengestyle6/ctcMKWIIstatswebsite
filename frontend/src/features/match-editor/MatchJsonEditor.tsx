@@ -177,15 +177,39 @@ function FieldIssues({
   );
 }
 
+import { type Fixture, TournamentActions, TournamentEntry } from "./TournamentEntry";
 export default function MatchJsonEditor(): React.JSX.Element {
+  const [params] = useSearchParams();
+  const event = params.get("event");
+  const host = params.get("league");
+  if (event !== null) {
+    if (!event || (host !== "ctc" && host !== "gsc") || params.has("edit_match"))
+      return <p>Select the tournament and host.</p>;
+    return (
+      <TournamentEntry
+        key={JSON.stringify([host, event])}
+        host={host}
+        event={event}
+        render={(fixture) => <Editor key={fixture.draft} fixture={fixture} />}
+      />
+    );
+  }
+  return <Editor />;
+}
+
+function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
   const auth = useAdminSession();
-  const { league, setLeague } = useLeague();
+  const isEvent = Boolean(fixture);
+  const { league: currentLeague, setLeague } = useLeague();
+  const league = fixture?.host === "ctc" ? "ctc" : fixture?.host === "gsc" ? "gsc" : currentLeague;
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const editMatchIdValue = Number(searchParams.get("edit_match"));
   const editMatchId =
     Number.isInteger(editMatchIdValue) && editMatchIdValue > 0 ? editMatchIdValue : null;
-  const [match, setMatch] = useState<MatchJson>(() => ({ ...clone(blankMatch), league }));
+  const [match, setMatch] = useState<MatchJson>(
+    () => fixture?.initial ?? { ...clone(blankMatch), league }
+  );
   const scrimmage = isScrimmageMatch(match);
   const defaultTrackPool = league === "ctc" ? "custom" : "regular";
   const scrimmageTrackPool = match.scrimmage_track_pool ?? defaultTrackPool;
@@ -196,7 +220,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
     (auth.session.admin?.role === "admin" || auth.session.admin?.role === "owner");
   const [loadedMatchNumbers, setLoadedMatchNumbers] = useState<MatchNumbers>();
   const [races, setRaces] = useState<RaceDraft[]>(() =>
-    racesFromMatch({ ...clone(blankMatch), league })
+    racesFromMatch(fixture?.initial ?? { ...clone(blankMatch), league })
   );
   const [fileName, setFileName] = useState("New match JSON");
   const [identityStates, setIdentityStates] = useState<Record<string, IdentityState>>({});
@@ -428,11 +452,11 @@ export default function MatchJsonEditor(): React.JSX.Element {
       : [];
   const suggestedNumber = fixtureOptions.length === 1 ? fixtureOptions[0].number : undefined;
   useEffect(() => {
-    if (suggestedNumber === undefined || editMatchId || reviewSubmissionId) return;
+    if (fixture || suggestedNumber === undefined || editMatchId || reviewSubmissionId) return;
     setMatch((current) =>
       current.match_number == null ? { ...current, match_number: suggestedNumber } : current
     );
-  }, [editMatchId, reviewSubmissionId, suggestedNumber]);
+  }, [editMatchId, reviewSubmissionId, suggestedNumber, fixture]);
   const enteredNumber = match.match_number ?? 0;
   const occupiedInEnteredNumber = new Set(
     recordedMatches
@@ -742,6 +766,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
   ]);
 
   useEffect(() => {
+    if (isEvent) return;
     const storedDraft = sessionStorage.getItem("ctc-review-draft");
     if (storedDraft) {
       try {
@@ -777,7 +802,7 @@ export default function MatchJsonEditor(): React.JSX.Element {
     setCommitResult(null);
     setNewEntries([]);
     setApprovalModalOpen(false);
-  }, []);
+  }, [isEvent]);
 
   // resetEditor intentionally is not a dependency: this load is keyed only by the requested
   // match and authenticated session, and resetEditor has no captured server state.
@@ -811,12 +836,13 @@ export default function MatchJsonEditor(): React.JSX.Element {
   }, [auth.session?.authenticated, editMatchId]);
 
   useEffect(() => {
+    if (fixture) return;
     setMatch((current) =>
       isScrimmageMatch(current) || normalized(current.league) === league
         ? current
         : { ...current, league }
     );
-  }, [league]);
+  }, [league, fixture]);
 
   useEffect(() => {
     if (!editMatchId && scrimmageLeague && scrimmageLeague !== league) {
@@ -1751,6 +1777,25 @@ export default function MatchJsonEditor(): React.JSX.Element {
     if (editorVersion.current !== requestVersion) return;
     try {
       const parsed = parseMatchJson(rawJson);
+      if (parsed.tournament || fixture) {
+        if (
+          !fixture ||
+          JSON.stringify(
+            parsed.tournament,
+            Object.keys(fixture.initial.tournament as object).sort()
+          ) !==
+            JSON.stringify(
+              fixture.initial.tournament,
+              Object.keys(fixture.initial.tournament as object).sort()
+            ) ||
+          "league" in parsed ||
+          "season" in parsed ||
+          "division" in parsed
+        )
+          throw new Error("Open the matching tournament slot first.");
+        resetEditor(parsed, sourceName);
+        return;
+      }
       const isScrimmageFile = isScrimmageMatch(parsed);
       const pool =
         isScrimmageFile && isScrimmageTrackPool(parsed.scrimmage_track_pool)
@@ -2228,151 +2273,174 @@ export default function MatchJsonEditor(): React.JSX.Element {
   return (
     <main className="relative min-h-screen px-4 py-8 text-white sm:px-6">
       <div className="mx-auto max-w-[92rem]">
-        <header className="mb-5 flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <BackToHomeLink className="-ml-2" />
-              {canSwitchMode ? (
-                <fieldset
-                  aria-label="Mode"
-                  disabled={modeSwitchDisabled}
-                  className="rounded-lg border border-white/15 bg-black/70 p-1 shadow-md backdrop-blur-md"
-                >
-                  <div className="grid grid-cols-2">
-                    {[false, true].map((option) => (
-                      <button
-                        key={String(option)}
-                        type="button"
-                        aria-pressed={scrimmage === option}
-                        onClick={() => changeEditorMode(option)}
-                        className={`rounded-md px-3 py-2 text-xs font-bold transition focus:outline-none league-focus-ring disabled:opacity-40 ${
-                          scrimmage === option
-                            ? "league-accent-bg text-black"
-                            : "text-gray-300 hover:bg-white/10 hover:text-white"
-                        }`}
-                      >
-                        <span className="inline-block scale-[1.15]">
-                          {option ? "Scrim" : "League"}
-                        </span>
-                      </button>
+        {fixture ? (
+          <>
+            <TournamentActions
+              fixture={fixture}
+              match={compiled}
+              admin={!!auth.session?.authenticated}
+            />
+            <div className="flex gap-4 py-4">
+              <input
+                type="file"
+                accept=".json"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) loadFile(file);
+                }}
+              />
+              <button type="button" onClick={() => download(compiled)}>
+                Download JSON
+              </button>
+            </div>
+          </>
+        ) : (
+          <header className="mb-5 flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <div className="flex items-center gap-2">
+                <BackToHomeLink className="-ml-2" />
+                {canSwitchMode ? (
+                  <fieldset
+                    aria-label="Mode"
+                    disabled={modeSwitchDisabled}
+                    className="rounded-lg border border-white/15 bg-black/70 p-1 shadow-md backdrop-blur-md"
+                  >
+                    <div className="grid grid-cols-2">
+                      {[false, true].map((option) => (
+                        <button
+                          key={String(option)}
+                          type="button"
+                          aria-pressed={scrimmage === option}
+                          onClick={() => changeEditorMode(option)}
+                          className={`rounded-md px-3 py-2 text-xs font-bold transition focus:outline-none league-focus-ring disabled:opacity-40 ${
+                            scrimmage === option
+                              ? "league-accent-bg text-black"
+                              : "text-gray-300 hover:bg-white/10 hover:text-white"
+                          }`}
+                        >
+                          <span className="inline-block scale-[1.15]">
+                            {option ? "Scrim" : "League"}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </fieldset>
+                ) : null}
+              </div>
+              <h1 className="mt-2 text-2xl font-bold sm:text-3xl">
+                {editMatchId ? `Edit Match ${editMatchId}` : "Match JSON Editor"}
+              </h1>
+              <p className="text-sm text-gray-300">{fileName}</p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {scrimmage ? (
+                <label className="inline-flex items-center gap-2 text-sm font-semibold text-gray-200">
+                  Track pool
+                  <select
+                    value={scrimmageTrackPool}
+                    onChange={(event) => {
+                      const pool = event.target.value;
+                      if (isScrimmageTrackPool(pool)) updateMatch({ scrimmage_track_pool: pool });
+                    }}
+                    className="rounded-md border border-white/20 bg-black/70 px-3 py-2 text-white focus:outline-none league-focus-ring"
+                  >
+                    {Object.entries(scrimmageTrackPools).map(([pool, { label }]) => (
+                      <option key={pool} value={pool}>
+                        {label}
+                      </option>
                     ))}
-                  </div>
-                </fieldset>
+                  </select>
+                </label>
+              ) : !editMatchId ? (
+                <LeagueHeaderControls className="mr-1" />
+              ) : null}
+              <input
+                ref={fileInput}
+                type="file"
+                disabled={previewLoading || commitLoading}
+                accept=".json,.txt,application/json,text/plain"
+                className="hidden"
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  if (file) loadFile(file);
+                  event.currentTarget.value = "";
+                }}
+              />
+              {editMatchId ? (
+                <button
+                  type="button"
+                  disabled={previewLoading || commitLoading || editReloading}
+                  onClick={exitEditMode}
+                  className="rounded-md border border-amber-300/40 bg-amber-950/30 px-4 py-2 font-semibold text-amber-100 hover:bg-amber-950/50 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Exit edit mode
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={previewLoading || commitLoading}
+                    onClick={() => fileInput.current?.click()}
+                    className="rounded-md border border-white/20 bg-white/10 px-4 py-2 font-semibold disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    {scrimmage ? "Open JSON" : "Upload JSON"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={previewLoading || commitLoading}
+                    onClick={() => {
+                      setPastePanelOpen((current) => !current);
+                      setLoadError(null);
+                    }}
+                    aria-expanded={pastePanelOpen}
+                    aria-controls="paste-json-panel"
+                    className="rounded-md border border-white/20 bg-white/10 px-4 py-2 font-semibold disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    Paste JSON
+                  </button>
+                  <button
+                    type="button"
+                    disabled={previewLoading || commitLoading}
+                    onClick={clearEditor}
+                    title={
+                      previewLoading || commitLoading
+                        ? "Wait for the current preview or upload to finish before clearing."
+                        : undefined
+                    }
+                    className="rounded-md border border-red-400/40 bg-red-950/30 px-4 py-2 font-semibold text-red-100 hover:bg-red-950/50 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    Clear
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => download(compiled)}
+                className="rounded-md bg-blue-500 px-4 py-2 font-bold hover:bg-blue-400"
+              >
+                Download JSON
+              </button>
+              {!(editMatchId && commitResult) ? (
+                <button
+                  type="button"
+                  disabled={
+                    scrimmage ||
+                    previewLoading ||
+                    (Boolean(editMatchId) && !sourceFingerprint) ||
+                    identityChecksPending ||
+                    membershipStatus === "loading" ||
+                    errorCount > 0 ||
+                    Boolean(commitResult)
+                  }
+                  onClick={requestTablePreview}
+                  className={reviewButtonClass}
+                >
+                  {reviewButtonLabel}
+                </button>
               ) : null}
             </div>
-            <h1 className="mt-2 text-2xl font-bold sm:text-3xl">
-              {editMatchId ? `Edit Match ${editMatchId}` : "Match JSON Editor"}
-            </h1>
-            <p className="text-sm text-gray-300">{fileName}</p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {scrimmage ? (
-              <label className="inline-flex items-center gap-2 text-sm font-semibold text-gray-200">
-                Track pool
-                <select
-                  value={scrimmageTrackPool}
-                  onChange={(event) => {
-                    const pool = event.target.value;
-                    if (isScrimmageTrackPool(pool)) updateMatch({ scrimmage_track_pool: pool });
-                  }}
-                  className="rounded-md border border-white/20 bg-black/70 px-3 py-2 text-white focus:outline-none league-focus-ring"
-                >
-                  {Object.entries(scrimmageTrackPools).map(([pool, { label }]) => (
-                    <option key={pool} value={pool}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : !editMatchId ? (
-              <LeagueHeaderControls className="mr-1" />
-            ) : null}
-            <input
-              ref={fileInput}
-              type="file"
-              disabled={previewLoading || commitLoading}
-              accept=".json,.txt,application/json,text/plain"
-              className="hidden"
-              onChange={(event) => {
-                const file = event.target.files?.[0];
-                if (file) loadFile(file);
-                event.currentTarget.value = "";
-              }}
-            />
-            {editMatchId ? (
-              <button
-                type="button"
-                disabled={previewLoading || commitLoading || editReloading}
-                onClick={exitEditMode}
-                className="rounded-md border border-amber-300/40 bg-amber-950/30 px-4 py-2 font-semibold text-amber-100 hover:bg-amber-950/50 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                Exit edit mode
-              </button>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  disabled={previewLoading || commitLoading}
-                  onClick={() => fileInput.current?.click()}
-                  className="rounded-md border border-white/20 bg-white/10 px-4 py-2 font-semibold disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  {scrimmage ? "Open JSON" : "Upload JSON"}
-                </button>
-                <button
-                  type="button"
-                  disabled={previewLoading || commitLoading}
-                  onClick={() => {
-                    setPastePanelOpen((current) => !current);
-                    setLoadError(null);
-                  }}
-                  aria-expanded={pastePanelOpen}
-                  aria-controls="paste-json-panel"
-                  className="rounded-md border border-white/20 bg-white/10 px-4 py-2 font-semibold disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  Paste JSON
-                </button>
-                <button
-                  type="button"
-                  disabled={previewLoading || commitLoading}
-                  onClick={clearEditor}
-                  title={
-                    previewLoading || commitLoading
-                      ? "Wait for the current preview or upload to finish before clearing."
-                      : undefined
-                  }
-                  className="rounded-md border border-red-400/40 bg-red-950/30 px-4 py-2 font-semibold text-red-100 hover:bg-red-950/50 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  Clear
-                </button>
-              </>
-            )}
-            <button
-              type="button"
-              onClick={() => download(compiled)}
-              className="rounded-md bg-blue-500 px-4 py-2 font-bold hover:bg-blue-400"
-            >
-              Download JSON
-            </button>
-            {!(editMatchId && commitResult) ? (
-              <button
-                type="button"
-                disabled={
-                  scrimmage ||
-                  previewLoading ||
-                  (Boolean(editMatchId) && !sourceFingerprint) ||
-                  identityChecksPending ||
-                  membershipStatus === "loading" ||
-                  errorCount > 0 ||
-                  Boolean(commitResult)
-                }
-                onClick={requestTablePreview}
-                className={reviewButtonClass}
-              >
-                {reviewButtonLabel}
-              </button>
-            ) : null}
-          </div>
-        </header>
+          </header>
+        )}
         {pastePanelOpen ? (
           <section
             id="paste-json-panel"
@@ -2535,527 +2603,534 @@ export default function MatchJsonEditor(): React.JSX.Element {
             </section>
           </div>
         ) : null}
-
-        <section className="mb-5 rounded-lg border border-white/10 bg-zinc-950/85 p-4 shadow-2xl">
-          <h2 className="mb-3 text-xl font-bold">Additional Metadata</h2>
-          <div className="grid gap-3 md:grid-cols-4">
-            <div className="text-sm font-semibold text-gray-200">
-              <span>League</span>
-              {scrimmage ? (
-                <input aria-label="League" disabled value="" className={disabledMetadataClass} />
-              ) : (
-                <>
-                  <ReadOnlyControl label="League" locked value={league} />
-                  <span
-                    className={`mt-1 block text-xs ${leagueValid ? "text-emerald-300" : isApprovedNewEntry("league", (entry) => normalized(entry.value) === league) ? "text-amber-300" : scopesLoaded ? "text-red-300" : "text-gray-400"}`}
-                  >
-                    {leagueValid
-                      ? "Confirmed in database"
-                      : isApprovedNewEntry("league", (entry) => normalized(entry.value) === league)
-                        ? "Approved as a new league"
-                        : scopesLoaded
-                          ? `New ${league.toUpperCase()} league requires approval`
-                          : "Checking database..."}
-                  </span>
-                </>
-              )}
-            </div>
-            {(["season", "division"] as const).map((field) => {
-              const missing = !scrimmage && !String(match[field] ?? "").trim();
-              const valid = scrimmage ? null : field === "season" ? seasonValid : divisionValid;
-              const approved =
-                field === "season"
-                  ? isApprovedNewEntry(
-                      "season",
-                      (entry) => normalized(entry.value) === normalized(match.season)
-                    )
-                  : field === "division"
-                    ? isApprovedNewEntry(
-                        "division",
-                        (entry) => normalized(entry.value) === normalized(match.division)
-                      )
-                    : false;
-              return (
-                <label key={field} className="text-sm font-semibold capitalize text-gray-200">
-                  {field.replace("_", " ")}
-                  {missing && (
-                    <>
-                      <span
-                        aria-hidden="true"
-                        className="ml-1 text-red-400"
-                        data-required-marker="true"
-                      >
-                        *
-                      </span>
-                      <span className="sr-only"> required</span>
-                    </>
-                  )}
-                  <input
-                    list={`${field}-options`}
-                    value={String(match[field] ?? "")}
-                    onChange={(e) => updateMatch({ [field]: metadataValue(field, e.target.value) })}
-                    disabled={scrimmage}
-                    required={!scrimmage}
-                    aria-required={scrimmage ? undefined : true}
-                    aria-invalid={missing || undefined}
-                    className={`${disabledMetadataClass} ${missing ? "border-red-400/70" : valid === true ? "border-emerald-400/70" : approved ? "border-amber-300/70" : valid === false && scopesLoaded ? "border-red-400/70" : ""}`}
-                  />
-                  {valid !== null && (
-                    <span
-                      className={`mt-1 block text-xs ${valid ? "text-emerald-300" : approved ? "text-amber-300" : scopesLoaded ? "text-red-300" : "text-gray-400"}`}
-                    >
-                      {valid
-                        ? "Confirmed in database"
-                        : approved
-                          ? "Approved as a new database entry"
-                          : scopesLoaded
-                            ? "No matching database record"
-                            : "Checking database..."}
-                    </span>
-                  )}
-                </label>
-              );
-            })}
-            <div className="text-sm font-semibold text-gray-200">
-              <span>Match label</span>
-              <ReadOnlyControl
-                label="Match label"
-                locked
-                value={compiled.match_label || "Waiting for match number and teams"}
-              />
-              <span className="mt-1 block text-xs text-gray-400">
-                {match.match_label?.trim()
-                  ? "Uses the loaded label and the current match number"
-                  : "Generated automatically from the match number and team tags"}
-              </span>
-            </div>
-            <datalist id="season-options">
-              {Array.from(
-                new Set(
-                  matchScopes
-                    .filter((scope) => normalized(scope.league) === normalized(match.league))
-                    .map((scope) => scope.season)
-                )
-              ).map((value) => (
-                <option key={value} value={value} />
-              ))}
-            </datalist>
-            <datalist id="division-options">
-              {Array.from(
-                new Set(
-                  matchScopes
-                    .filter(
-                      (scope) =>
-                        normalized(scope.league) === normalized(match.league) &&
-                        normalized(scope.season) === normalized(match.season)
-                    )
-                    .map((scope) => scope.division)
-                )
-              ).map((value) => (
-                <option key={value} value={value} />
-              ))}
-            </datalist>
-            <label className="text-sm font-semibold text-gray-200">
-              Match type
-              <select
-                value={scrimmage ? "" : (match.match_type ?? "regular")}
-                disabled={scrimmage}
-                onChange={(event) => {
-                  if (event.target.value === "playoff") {
-                    updateMatch({
-                      match_type: "playoff",
-                      result_type: "played",
-                      match_number: undefined,
-                      playoff_format: playoffContext?.format?.code,
-                      playoff_stage: match.playoff_stage ?? "semifinals",
-                      playoff_series_number: match.playoff_series_number ?? 1,
-                      series_match_number: match.series_match_number ?? 1,
-                      best_of: match.best_of ?? 3,
-                    });
-                  } else {
-                    updateMatch({
-                      match_type: "regular",
-                      playoff_format: undefined,
-                      playoff_stage: undefined,
-                      playoff_series_number: undefined,
-                      series_match_number: undefined,
-                      best_of: undefined,
-                    });
-                  }
-                }}
-                className={disabledMetadataClass}
-              >
+        {!fixture && (
+          <section className="mb-5 rounded-lg border border-white/10 bg-zinc-950/85 p-4 shadow-2xl">
+            <h2 className="mb-3 text-xl font-bold">Additional Metadata</h2>
+            <div className="grid gap-3 md:grid-cols-4">
+              <div className="text-sm font-semibold text-gray-200">
+                <span>League</span>
                 {scrimmage ? (
-                  <option value="" />
+                  <input aria-label="League" disabled value="" className={disabledMetadataClass} />
                 ) : (
                   <>
-                    <option value="regular">Regular season</option>
-                    <option value="playoff">Playoff</option>
+                    <ReadOnlyControl label="League" locked value={league} />
+                    <span
+                      className={`mt-1 block text-xs ${leagueValid ? "text-emerald-300" : isApprovedNewEntry("league", (entry) => normalized(entry.value) === league) ? "text-amber-300" : scopesLoaded ? "text-red-300" : "text-gray-400"}`}
+                    >
+                      {leagueValid
+                        ? "Confirmed in database"
+                        : isApprovedNewEntry(
+                              "league",
+                              (entry) => normalized(entry.value) === league
+                            )
+                          ? "Approved as a new league"
+                          : scopesLoaded
+                            ? `New ${league.toUpperCase()} league requires approval`
+                            : "Checking database..."}
+                    </span>
                   </>
                 )}
-              </select>
-            </label>
-            {!scrimmage && (match.match_type ?? "regular") === "regular" ? (
-              <label className="text-sm font-semibold text-gray-200">
-                Result entry
-                <select
-                  value={match.result_type ?? "played"}
-                  onChange={(event) => {
-                    const resultType = event.target.value as "played" | "free_win" | "mutual_tie";
-                    const firstTeam = Object.keys(match.teams ?? {})[0];
-                    const nextMatch: MatchJson = {
-                      ...match,
-                      result_type: resultType,
-                      free_win_winner:
-                        match.free_win_winner ??
-                        (resultType === "free_win" ? firstTeam : undefined),
-                    };
-                    if (resultType === "played" && specialResult) {
-                      if (nextMatch.score_source !== "unaccounted") {
-                        const nextRaces = races.length
-                          ? races
-                          : racesFromMatch({ ...nextMatch, races_played: 12 });
-                        nextMatch.races_played = nextRaces.length;
-                        nextMatch.tracks = nextRaces.map((race) => race.trackName);
-                        setRaces(nextRaces);
-                        setActiveRace(0);
+              </div>
+              {(["season", "division"] as const).map((field) => {
+                const missing = !scrimmage && !String(match[field] ?? "").trim();
+                const valid = scrimmage ? null : field === "season" ? seasonValid : divisionValid;
+                const approved =
+                  field === "season"
+                    ? isApprovedNewEntry(
+                        "season",
+                        (entry) => normalized(entry.value) === normalized(match.season)
+                      )
+                    : field === "division"
+                      ? isApprovedNewEntry(
+                          "division",
+                          (entry) => normalized(entry.value) === normalized(match.division)
+                        )
+                      : false;
+                return (
+                  <label key={field} className="text-sm font-semibold capitalize text-gray-200">
+                    {field.replace("_", " ")}
+                    {missing && (
+                      <>
+                        <span
+                          aria-hidden="true"
+                          className="ml-1 text-red-400"
+                          data-required-marker="true"
+                        >
+                          *
+                        </span>
+                        <span className="sr-only"> required</span>
+                      </>
+                    )}
+                    <input
+                      list={`${field}-options`}
+                      value={String(match[field] ?? "")}
+                      onChange={(e) =>
+                        updateMatch({ [field]: metadataValue(field, e.target.value) })
                       }
-                    }
-                    setMatch(nextMatch);
-                  }}
-                  className={inputClass}
-                >
-                  <option value="played">Played match</option>
-                  <option value="free_win">Free win (150–0)</option>
-                  <option value="mutual_tie">Mutual tie (0–0)</option>
-                </select>
-              </label>
-            ) : null}
-            {match.result_type === "free_win" ? (
-              <label className="text-sm font-semibold text-gray-200">
-                Free-win recipient
-                <select
-                  value={match.free_win_winner ?? ""}
-                  onChange={(event) => updateMatch({ free_win_winner: event.target.value })}
-                  className={inputClass}
-                >
-                  <option value="">Select a team</option>
-                  {Object.entries(match.teams ?? {}).map(([teamKey, team]) => (
-                    <option key={teamKey} value={teamKey}>
-                      {teamTag(teamKey, team)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : null}
-            {(match.match_type ?? "regular") === "regular" ? (
-              <div className="text-sm font-semibold text-gray-200">
-                <label>
-                  Match number
-                  {scrimmage ? <span className="text-gray-400"> (optional)</span> : null}
-                  {!scrimmage && numberValue(match.match_number) === "" && (
-                    <>
+                      disabled={scrimmage}
+                      required={!scrimmage}
+                      aria-required={scrimmage ? undefined : true}
+                      aria-invalid={missing || undefined}
+                      className={`${disabledMetadataClass} ${missing ? "border-red-400/70" : valid === true ? "border-emerald-400/70" : approved ? "border-amber-300/70" : valid === false && scopesLoaded ? "border-red-400/70" : ""}`}
+                    />
+                    {valid !== null && (
                       <span
-                        aria-hidden="true"
-                        className="ml-1 text-red-400"
-                        data-required-marker="true"
+                        className={`mt-1 block text-xs ${valid ? "text-emerald-300" : approved ? "text-amber-300" : scopesLoaded ? "text-red-300" : "text-gray-400"}`}
                       >
-                        *
+                        {valid
+                          ? "Confirmed in database"
+                          : approved
+                            ? "Approved as a new database entry"
+                            : scopesLoaded
+                              ? "No matching database record"
+                              : "Checking database..."}
                       </span>
-                      <span className="sr-only"> required</span>
+                    )}
+                  </label>
+                );
+              })}
+              <div className="text-sm font-semibold text-gray-200">
+                <span>Match label</span>
+                <ReadOnlyControl
+                  label="Match label"
+                  locked
+                  value={compiled.match_label || "Waiting for match number and teams"}
+                />
+                <span className="mt-1 block text-xs text-gray-400">
+                  {match.match_label?.trim()
+                    ? "Uses the loaded label and the current match number"
+                    : "Generated automatically from the match number and team tags"}
+                </span>
+              </div>
+              <datalist id="season-options">
+                {Array.from(
+                  new Set(
+                    matchScopes
+                      .filter((scope) => normalized(scope.league) === normalized(match.league))
+                      .map((scope) => scope.season)
+                  )
+                ).map((value) => (
+                  <option key={value} value={value} />
+                ))}
+              </datalist>
+              <datalist id="division-options">
+                {Array.from(
+                  new Set(
+                    matchScopes
+                      .filter(
+                        (scope) =>
+                          normalized(scope.league) === normalized(match.league) &&
+                          normalized(scope.season) === normalized(match.season)
+                      )
+                      .map((scope) => scope.division)
+                  )
+                ).map((value) => (
+                  <option key={value} value={value} />
+                ))}
+              </datalist>
+              <label className="text-sm font-semibold text-gray-200">
+                Match type
+                <select
+                  value={scrimmage ? "" : (match.match_type ?? "regular")}
+                  disabled={scrimmage}
+                  onChange={(event) => {
+                    if (event.target.value === "playoff") {
+                      updateMatch({
+                        match_type: "playoff",
+                        result_type: "played",
+                        match_number: undefined,
+                        playoff_format: playoffContext?.format?.code,
+                        playoff_stage: match.playoff_stage ?? "semifinals",
+                        playoff_series_number: match.playoff_series_number ?? 1,
+                        series_match_number: match.series_match_number ?? 1,
+                        best_of: match.best_of ?? 3,
+                      });
+                    } else {
+                      updateMatch({
+                        match_type: "regular",
+                        playoff_format: undefined,
+                        playoff_stage: undefined,
+                        playoff_series_number: undefined,
+                        series_match_number: undefined,
+                        best_of: undefined,
+                      });
+                    }
+                  }}
+                  className={disabledMetadataClass}
+                >
+                  {scrimmage ? (
+                    <option value="" />
+                  ) : (
+                    <>
+                      <option value="regular">Regular season</option>
+                      <option value="playoff">Playoff</option>
                     </>
                   )}
-                  <input
-                    type="number"
-                    min={1}
-                    step={1}
-                    value={numberValue(match.match_number)}
-                    disabled={previewLoading || commitLoading}
-                    onChange={(e) =>
-                      updateMatch({
-                        match_number: e.target.value ? Number(e.target.value) : undefined,
-                      })
-                    }
-                    required={!scrimmage}
-                    aria-required={scrimmage ? undefined : true}
-                    aria-invalid={fieldHasError(issues, "match_number") || undefined}
-                    className={`${inputClass} ${fieldHasError(issues, "match_number") ? "border-red-400/70" : ""}`}
-                  />
-                </label>
-                <FieldIssues field="match_number" issues={issues} />
-                {fixtureOptions.length ? (
-                  <div className="mt-1 flex flex-wrap items-center gap-1 text-xs font-normal text-gray-300">
-                    {fixtureOptions.map(({ number, context }) => (
-                      <button
-                        key={number}
-                        type="button"
-                        disabled={previewLoading || commitLoading}
-                        className={`rounded border border-white/20 px-1.5 py-0.5 ${match.match_number === number ? "league-accent-text" : "hover:bg-white/10"}`}
-                        aria-pressed={match.match_number === number}
-                        onClick={() => updateMatch({ match_number: number })}
-                      >
-                        M{number}
-                        {context}
-                      </button>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-            ) : (
-              <>
-                <div className="text-sm font-semibold text-gray-200">
-                  <span>Playoff format</span>
-                  {playoffContext?.format ? (
-                    <ReadOnlyControl
-                      invalid={fieldHasError(issues, "playoff_format")}
-                      label="Playoff format"
-                      locked
-                      value={
-                        playoffContext.format.code === "three_team"
-                          ? "3 teams (one semifinal)"
-                          : "4 teams (two semifinals)"
-                      }
-                    />
-                  ) : playoffContextStatus === "loading" ? (
-                    <ReadOnlyControl label="Playoff format" locked value="Loading…" />
-                  ) : (
-                    <div className="mt-2 rounded border border-amber-400/40 bg-amber-950/25 px-3 py-2 text-sm font-normal text-amber-100">
-                      Configure this division’s playoff format in Database Management before adding
-                      playoff matches.
-                    </div>
-                  )}
-                  <FieldIssues field="playoff_format" issues={issues} />
-                </div>
-                <div className="text-sm font-semibold text-gray-200">
-                  <span>Playoff stage</span>
-                  <select
-                    aria-label="Playoff stage"
-                    value={match.playoff_stage ?? "semifinals"}
-                    onChange={(event) =>
-                      updateMatch({
-                        playoff_stage: event.target.value as "semifinals" | "finals",
-                        playoff_series_number:
-                          event.target.value === "finals" ? 1 : (match.playoff_series_number ?? 1),
-                      })
-                    }
-                    aria-invalid={fieldHasError(issues, "playoff_stage") || undefined}
-                    className={`${inputClass} ${fieldHasError(issues, "playoff_stage") ? "border-red-400/70" : ""}`}
-                  >
-                    <option value="semifinals">Semifinals</option>
-                    <option value="finals">Finals</option>
-                  </select>
-                  <FieldIssues field="playoff_stage" issues={issues} />
-                </div>
-                <div className="text-sm font-semibold text-gray-200">
-                  <span>Series number</span>
-                  {playoffSeriesNumberLocked ? (
-                    <ReadOnlyControl label="Series number" locked value={1} />
-                  ) : (
-                    <input
-                      id="playoff-series-number"
-                      aria-label="Series number"
-                      type="number"
-                      min={1}
-                      max={match.playoff_format === "four_team" ? 2 : 1}
-                      step={1}
-                      value={numberValue(match.playoff_series_number ?? 1)}
-                      onChange={(event) =>
-                        updateMatch({ playoff_series_number: Number(event.target.value) })
-                      }
-                      aria-invalid={fieldHasError(issues, "playoff_series_number") || undefined}
-                      className={`${inputClass} ${fieldHasError(issues, "playoff_series_number") ? "border-red-400/70" : ""}`}
-                    />
-                  )}
-                  <FieldIssues field="playoff_series_number" issues={issues} />
-                </div>
-                <div className="text-sm font-semibold text-gray-200">
-                  <span>Match in series</span>
-                  {selectedPlayoffSeries ? (
-                    <ReadOnlyControl
-                      invalid={fieldHasError(issues, "series_match_number")}
-                      label="Match in series"
-                      locked
-                      value={deterministicSeriesMatchNumber}
-                    />
-                  ) : (
-                    <ReadOnlyControl
-                      invalid={fieldHasError(issues, "series_match_number")}
-                      label="Match in series"
-                      value={1}
-                    />
-                  )}
-                  <FieldIssues field="series_match_number" issues={issues} />
-                </div>
-                <div className="text-sm font-semibold text-gray-200">
-                  <span>Best of</span>
-                  {selectedPlayoffSeries ? (
-                    <ReadOnlyControl
-                      invalid={fieldHasError(issues, "best_of")}
-                      label="Best of"
-                      locked
-                      value={selectedPlayoffSeries.best_of}
-                    />
-                  ) : (
-                    <input
-                      id="playoff-best-of"
-                      aria-label="Best of"
-                      type="number"
-                      min={1}
-                      step={2}
-                      value={numberValue(match.best_of ?? 3)}
-                      onChange={(event) => updateMatch({ best_of: Number(event.target.value) })}
-                      aria-invalid={fieldHasError(issues, "best_of") || undefined}
-                      className={`${inputClass} ${fieldHasError(issues, "best_of") ? "border-red-400/70" : ""}`}
-                    />
-                  )}
-                  <FieldIssues field="best_of" issues={issues} />
-                </div>
-              </>
-            )}
-            {!specialResult ? (
-              <>
+                </select>
+              </label>
+              {!scrimmage && (match.match_type ?? "regular") === "regular" ? (
                 <label className="text-sm font-semibold text-gray-200">
-                  Match data coverage
+                  Result entry
                   <select
-                    aria-label="Match data coverage"
-                    value={match.score_source ?? "accounted"}
-                    className={inputClass}
+                    value={match.result_type ?? "played"}
                     onChange={(event) => {
-                      const source = event.target.value as "accounted" | "unaccounted";
-                      if (
-                        (hasAggregateScores(match) ||
-                          races.some(
-                            (race) =>
-                              race.placements.some(Boolean) ||
-                              race.unplacedResults.length ||
-                              race.missingPlayerResults.length
-                          )) &&
-                        !window.confirm(
-                          "Changing match data coverage clears the score entries. Continue?"
-                        )
-                      )
-                        return;
-                      const next = resetScoreEntries(match, source);
-                      setMatch(next);
-                      setRaces(racesFromMatch(next));
+                      const resultType = event.target.value as "played" | "free_win" | "mutual_tie";
+                      const firstTeam = Object.keys(match.teams ?? {})[0];
+                      const nextMatch: MatchJson = {
+                        ...match,
+                        result_type: resultType,
+                        free_win_winner:
+                          match.free_win_winner ??
+                          (resultType === "free_win" ? firstTeam : undefined),
+                      };
+                      if (resultType === "played" && specialResult) {
+                        if (nextMatch.score_source !== "unaccounted") {
+                          const nextRaces = races.length
+                            ? races
+                            : racesFromMatch({ ...nextMatch, races_played: 12 });
+                          nextMatch.races_played = nextRaces.length;
+                          nextMatch.tracks = nextRaces.map((race) => race.trackName);
+                          setRaces(nextRaces);
+                          setActiveRace(0);
+                        }
+                      }
+                      setMatch(nextMatch);
                     }}
+                    className={inputClass}
                   >
-                    <option value="accounted">Full coverage</option>
-                    <option value="unaccounted">Limited coverage</option>
+                    <option value="played">Played match</option>
+                    <option value="free_win">Free win (150–0)</option>
+                    <option value="mutual_tie">Mutual tie (0–0)</option>
                   </select>
                 </label>
-                {unaccounted ? (
-                  <label className="text-sm font-semibold text-gray-200">
-                    Point entry
+              ) : null}
+              {match.result_type === "free_win" ? (
+                <label className="text-sm font-semibold text-gray-200">
+                  Free-win recipient
+                  <select
+                    value={match.free_win_winner ?? ""}
+                    onChange={(event) => updateMatch({ free_win_winner: event.target.value })}
+                    className={inputClass}
+                  >
+                    <option value="">Select a team</option>
+                    {Object.entries(match.teams ?? {}).map(([teamKey, team]) => (
+                      <option key={teamKey} value={teamKey}>
+                        {teamTag(teamKey, team)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+              {(match.match_type ?? "regular") === "regular" ? (
+                <div className="text-sm font-semibold text-gray-200">
+                  <label>
+                    Match number
+                    {scrimmage ? <span className="text-gray-400"> (optional)</span> : null}
+                    {!scrimmage && numberValue(match.match_number) === "" && (
+                      <>
+                        <span
+                          aria-hidden="true"
+                          className="ml-1 text-red-400"
+                          data-required-marker="true"
+                        >
+                          *
+                        </span>
+                        <span className="sr-only"> required</span>
+                      </>
+                    )}
+                    <input
+                      type="number"
+                      min={1}
+                      step={1}
+                      value={numberValue(match.match_number)}
+                      disabled={previewLoading || commitLoading}
+                      onChange={(e) =>
+                        updateMatch({
+                          match_number: e.target.value ? Number(e.target.value) : undefined,
+                        })
+                      }
+                      required={!scrimmage}
+                      aria-required={scrimmage ? undefined : true}
+                      aria-invalid={fieldHasError(issues, "match_number") || undefined}
+                      className={`${inputClass} ${fieldHasError(issues, "match_number") ? "border-red-400/70" : ""}`}
+                    />
+                  </label>
+                  <FieldIssues field="match_number" issues={issues} />
+                  {fixtureOptions.length ? (
+                    <div className="mt-1 flex flex-wrap items-center gap-1 text-xs font-normal text-gray-300">
+                      {fixtureOptions.map(({ number, context }) => (
+                        <button
+                          key={number}
+                          type="button"
+                          disabled={previewLoading || commitLoading}
+                          className={`rounded border border-white/20 px-1.5 py-0.5 ${match.match_number === number ? "league-accent-text" : "hover:bg-white/10"}`}
+                          aria-pressed={match.match_number === number}
+                          onClick={() => updateMatch({ match_number: number })}
+                        >
+                          M{number}
+                          {context}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ) : (
+                <>
+                  <div className="text-sm font-semibold text-gray-200">
+                    <span>Playoff format</span>
+                    {playoffContext?.format ? (
+                      <ReadOnlyControl
+                        invalid={fieldHasError(issues, "playoff_format")}
+                        label="Playoff format"
+                        locked
+                        value={
+                          playoffContext.format.code === "three_team"
+                            ? "3 teams (one semifinal)"
+                            : "4 teams (two semifinals)"
+                        }
+                      />
+                    ) : playoffContextStatus === "loading" ? (
+                      <ReadOnlyControl label="Playoff format" locked value="Loading…" />
+                    ) : (
+                      <div className="mt-2 rounded border border-amber-400/40 bg-amber-950/25 px-3 py-2 text-sm font-normal text-amber-100">
+                        Configure this division’s playoff format in Database Management before
+                        adding playoff matches.
+                      </div>
+                    )}
+                    <FieldIssues field="playoff_format" issues={issues} />
+                  </div>
+                  <div className="text-sm font-semibold text-gray-200">
+                    <span>Playoff stage</span>
                     <select
-                      aria-label="Point entry"
-                      value={match.entry_mode ?? "gp"}
+                      aria-label="Playoff stage"
+                      value={match.playoff_stage ?? "semifinals"}
+                      onChange={(event) =>
+                        updateMatch({
+                          playoff_stage: event.target.value as "semifinals" | "finals",
+                          playoff_series_number:
+                            event.target.value === "finals"
+                              ? 1
+                              : (match.playoff_series_number ?? 1),
+                        })
+                      }
+                      aria-invalid={fieldHasError(issues, "playoff_stage") || undefined}
+                      className={`${inputClass} ${fieldHasError(issues, "playoff_stage") ? "border-red-400/70" : ""}`}
+                    >
+                      <option value="semifinals">Semifinals</option>
+                      <option value="finals">Finals</option>
+                    </select>
+                    <FieldIssues field="playoff_stage" issues={issues} />
+                  </div>
+                  <div className="text-sm font-semibold text-gray-200">
+                    <span>Series number</span>
+                    {playoffSeriesNumberLocked ? (
+                      <ReadOnlyControl label="Series number" locked value={1} />
+                    ) : (
+                      <input
+                        id="playoff-series-number"
+                        aria-label="Series number"
+                        type="number"
+                        min={1}
+                        max={match.playoff_format === "four_team" ? 2 : 1}
+                        step={1}
+                        value={numberValue(match.playoff_series_number ?? 1)}
+                        onChange={(event) =>
+                          updateMatch({ playoff_series_number: Number(event.target.value) })
+                        }
+                        aria-invalid={fieldHasError(issues, "playoff_series_number") || undefined}
+                        className={`${inputClass} ${fieldHasError(issues, "playoff_series_number") ? "border-red-400/70" : ""}`}
+                      />
+                    )}
+                    <FieldIssues field="playoff_series_number" issues={issues} />
+                  </div>
+                  <div className="text-sm font-semibold text-gray-200">
+                    <span>Match in series</span>
+                    {selectedPlayoffSeries ? (
+                      <ReadOnlyControl
+                        invalid={fieldHasError(issues, "series_match_number")}
+                        label="Match in series"
+                        locked
+                        value={deterministicSeriesMatchNumber}
+                      />
+                    ) : (
+                      <ReadOnlyControl
+                        invalid={fieldHasError(issues, "series_match_number")}
+                        label="Match in series"
+                        value={1}
+                      />
+                    )}
+                    <FieldIssues field="series_match_number" issues={issues} />
+                  </div>
+                  <div className="text-sm font-semibold text-gray-200">
+                    <span>Best of</span>
+                    {selectedPlayoffSeries ? (
+                      <ReadOnlyControl
+                        invalid={fieldHasError(issues, "best_of")}
+                        label="Best of"
+                        locked
+                        value={selectedPlayoffSeries.best_of}
+                      />
+                    ) : (
+                      <input
+                        id="playoff-best-of"
+                        aria-label="Best of"
+                        type="number"
+                        min={1}
+                        step={2}
+                        value={numberValue(match.best_of ?? 3)}
+                        onChange={(event) => updateMatch({ best_of: Number(event.target.value) })}
+                        aria-invalid={fieldHasError(issues, "best_of") || undefined}
+                        className={`${inputClass} ${fieldHasError(issues, "best_of") ? "border-red-400/70" : ""}`}
+                      />
+                    )}
+                    <FieldIssues field="best_of" issues={issues} />
+                  </div>
+                </>
+              )}
+              {!specialResult ? (
+                <>
+                  <label className="text-sm font-semibold text-gray-200">
+                    Match data coverage
+                    <select
+                      aria-label="Match data coverage"
+                      value={match.score_source ?? "accounted"}
                       className={inputClass}
                       onChange={(event) => {
-                        const mode = event.target.value as "gp" | "totals";
+                        const source = event.target.value as "accounted" | "unaccounted";
                         if (
-                          hasAggregateScores(match) &&
+                          (hasAggregateScores(match) ||
+                            races.some(
+                              (race) =>
+                                race.placements.some(Boolean) ||
+                                race.unplacedResults.length ||
+                                race.missingPlayerResults.length
+                            )) &&
                           !window.confirm(
-                            "Changing point entry clears role scores and missing player points. Continue?"
+                            "Changing match data coverage clears the score entries. Continue?"
                           )
                         )
                           return;
-                        setMatch(resetScoreEntries(match, "unaccounted", mode));
+                        const next = resetScoreEntries(match, source);
+                        setMatch(next);
+                        setRaces(racesFromMatch(next));
                       }}
                     >
-                      <option value="gp">GP points (default)</option>
-                      <option value="totals">Total points (fallback)</option>
+                      <option value="accounted">Full coverage</option>
+                      <option value="unaccounted">Limited coverage</option>
                     </select>
                   </label>
-                ) : null}
-              </>
-            ) : null}
-            {!specialResult ? (
+                  {unaccounted ? (
+                    <label className="text-sm font-semibold text-gray-200">
+                      Point entry
+                      <select
+                        aria-label="Point entry"
+                        value={match.entry_mode ?? "gp"}
+                        className={inputClass}
+                        onChange={(event) => {
+                          const mode = event.target.value as "gp" | "totals";
+                          if (
+                            hasAggregateScores(match) &&
+                            !window.confirm(
+                              "Changing point entry clears role scores and missing player points. Continue?"
+                            )
+                          )
+                            return;
+                          setMatch(resetScoreEntries(match, "unaccounted", mode));
+                        }}
+                      >
+                        <option value="gp">GP points (default)</option>
+                        <option value="totals">Total points (fallback)</option>
+                      </select>
+                    </label>
+                  ) : null}
+                </>
+              ) : null}
+              {!specialResult ? (
+                <label className="text-sm font-semibold text-gray-200">
+                  Format
+                  <select
+                    value={match.format ?? "5v5"}
+                    onChange={(e) => updateMatch({ format: e.target.value })}
+                    className={inputClass}
+                  >
+                    <option>5v5</option>
+                    <option>4v4</option>
+                    <option>FFA</option>
+                  </select>
+                </label>
+              ) : null}
+              {!specialResult ? (
+                <label className="text-sm font-semibold text-gray-200">
+                  Races
+                  <input
+                    type="number"
+                    min={1}
+                    value={unaccounted ? (match.races_played ?? 12) : races.length}
+                    onChange={(e) =>
+                      unaccounted
+                        ? updateMatch({ races_played: Number(e.target.value) })
+                        : resizeRaces(Number(e.target.value))
+                    }
+                    className={inputClass}
+                  />
+                </label>
+              ) : null}
               <label className="text-sm font-semibold text-gray-200">
-                Format
-                <select
-                  value={match.format ?? "5v5"}
-                  onChange={(e) => updateMatch({ format: e.target.value })}
-                  className={inputClass}
-                >
-                  <option>5v5</option>
-                  <option>4v4</option>
-                  <option>FFA</option>
-                </select>
-              </label>
-            ) : null}
-            {!specialResult ? (
-              <label className="text-sm font-semibold text-gray-200">
-                Races
+                Review Notes
                 <input
-                  type="number"
-                  min={1}
-                  value={unaccounted ? (match.races_played ?? 12) : races.length}
-                  onChange={(e) =>
-                    unaccounted
-                      ? updateMatch({ races_played: Number(e.target.value) })
-                      : resizeRaces(Number(e.target.value))
-                  }
+                  value={match.review_notes ?? ""}
+                  onChange={(e) => updateMatch({ review_notes: e.target.value })}
                   className={inputClass}
                 />
               </label>
-            ) : null}
-            <label className="text-sm font-semibold text-gray-200">
-              Review Notes
-              <input
-                value={match.review_notes ?? ""}
-                onChange={(e) => updateMatch({ review_notes: e.target.value })}
-                className={inputClass}
-              />
-            </label>
-          </div>
-          {!specialResult ? (
-            <div className="mt-4 border-t border-white/10 pt-4">
-              <div className="mb-2 flex items-center justify-between gap-3">
-                <h3 className="text-sm font-bold">Room Codes</h3>
-                <button
-                  type="button"
-                  onClick={addRoomCode}
-                  className="rounded-md border border-white/15 bg-white/10 px-3 py-1.5 text-sm font-semibold hover:bg-white/15"
-                >
-                  Add room code
-                </button>
-              </div>
-              <div className="grid gap-3 md:grid-cols-3">
-                {(match.rxx?.length ? match.rxx : [""]).map((code, index) => (
-                  <div key={index} className="grid grid-cols-[1fr_auto] items-end gap-2">
-                    <label className={smallLabel}>
-                      Room code {index + 1}
-                      <input
-                        value={code}
-                        onChange={(e) => updateRoomCode(index, e.target.value)}
-                        className={inputClass}
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      title="Remove room code"
-                      onClick={() => removeRoomCode(index)}
-                      className="mb-0.5 h-10 px-3 text-red-300 hover:bg-red-950/40"
-                    >
-                      Remove
-                    </button>
-                  </div>
-                ))}
-              </div>
-              <p className="mt-2 text-xs text-gray-400">
-                Add a code only when the room resets or changes host. Codes are kept in
-                chronological order.
-              </p>
             </div>
-          ) : (
-            <p className="mt-4 rounded-md border border-sky-300/25 bg-sky-950/30 px-4 py-3 text-sm text-sky-100">
-              Metadata-only result: standings will use the fixed score, and no players, room codes,
-              tracks, or race results will be stored.
-            </p>
-          )}
-        </section>
-
+            {!specialResult ? (
+              <div className="mt-4 border-t border-white/10 pt-4">
+                <div className="mb-2 flex items-center justify-between gap-3">
+                  <h3 className="text-sm font-bold">Room Codes</h3>
+                  <button
+                    type="button"
+                    onClick={addRoomCode}
+                    className="rounded-md border border-white/15 bg-white/10 px-3 py-1.5 text-sm font-semibold hover:bg-white/15"
+                  >
+                    Add room code
+                  </button>
+                </div>
+                <div className="grid gap-3 md:grid-cols-3">
+                  {(match.rxx?.length ? match.rxx : [""]).map((code, index) => (
+                    <div key={index} className="grid grid-cols-[1fr_auto] items-end gap-2">
+                      <label className={smallLabel}>
+                        Room code {index + 1}
+                        <input
+                          value={code}
+                          onChange={(e) => updateRoomCode(index, e.target.value)}
+                          className={inputClass}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        title="Remove room code"
+                        onClick={() => removeRoomCode(index)}
+                        className="mb-0.5 h-10 px-3 text-red-300 hover:bg-red-950/40"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <p className="mt-2 text-xs text-gray-400">
+                  Add a code only when the room resets or changes host. Codes are kept in
+                  chronological order.
+                </p>
+              </div>
+            ) : (
+              <p className="mt-4 rounded-md border border-sky-300/25 bg-sky-950/30 px-4 py-3 text-sm text-sky-100">
+                Metadata-only result: standings will use the fixed score, and no players, room
+                codes, tracks, or race results will be stored.
+              </p>
+            )}
+          </section>
+        )}
         <section className="mb-5 rounded-lg border border-white/10 bg-zinc-950/85 p-4 shadow-2xl">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-xl font-bold">Teams And Players</h2>
@@ -3395,7 +3470,6 @@ export default function MatchJsonEditor(): React.JSX.Element {
             ])}
           </datalist>
         </section>
-
         {!specialResult && !unaccounted ? (
           <section className="mb-5 rounded-lg border border-white/10 bg-zinc-950/85 p-4 shadow-2xl">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -3950,302 +4024,311 @@ export default function MatchJsonEditor(): React.JSX.Element {
             </div>
           </section>
         ) : null}
-
         {!specialResult && (!unaccounted || scrimmage) && <LiveMatchTable compiled={compiled} />}
-
-        <section className="grid gap-5 lg:grid-cols-2">
-          <section
-            aria-label="Validation"
-            className="rounded-lg border border-white/10 bg-zinc-950/85 p-4"
-          >
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-xl font-bold">Validation</h2>
-                <p className="mt-1 text-sm text-gray-300">
-                  {displayedErrorCount} errors / {displayedIssues.length - displayedErrorCount}{" "}
-                  warnings
-                </p>
-              </div>
-              {!(editMatchId && commitResult) ? (
-                <button
-                  type="button"
-                  disabled={
-                    scrimmage ||
-                    previewLoading ||
-                    (Boolean(editMatchId) && !sourceFingerprint) ||
-                    identityChecksPending ||
-                    membershipStatus === "loading" ||
-                    playoffContextStatus === "loading" ||
-                    errorCount > 0 ||
-                    Boolean(commitResult)
-                  }
-                  onClick={requestTablePreview}
-                  className={reviewButtonClass}
-                >
-                  {reviewButtonLabel}
-                </button>
-              ) : null}
-            </div>
-            {scrimmage ? (
-              <p className="mb-3 text-sm text-gray-300">
-                Scrimmage tables are available in the Live Match Table. Review and upload are
-                disabled.
-              </p>
-            ) : errorCount > 0 ? (
-              <p className="mb-3 text-sm font-semibold text-red-300">
-                Resolve all errors before reviewing this match for upload.
-              </p>
-            ) : null}
-            <div className="max-h-96 space-y-2 overflow-auto">
-              {displayedIssues.length === 0 ? (
-                <p className="text-emerald-300">
-                  {scrimmage ? "No validation issues." : "Ready to review and upload."}
-                </p>
-              ) : (
-                displayedIssues.map((issue, index) => (
-                  <p
-                    key={index}
-                    className={`border p-2 text-sm ${issue.level === "error" ? "border-red-500/30 bg-red-950/30 text-red-200" : "border-amber-500/30 bg-amber-950/30 text-amber-200"}`}
-                  >
-                    <strong className="uppercase">{issue.level}</strong> {issue.message}
-                  </p>
-                ))
-              )}
-            </div>
-          </section>
-          <details className="rounded-lg border border-white/10 bg-zinc-950/85 p-4">
-            <summary className="cursor-pointer text-xl font-bold">Generated JSON Preview</summary>
-            <pre className="mt-3 max-h-96 overflow-auto whitespace-pre-wrap text-xs text-gray-300">
-              {JSON.stringify(compiled, null, 2)}
-            </pre>
-          </details>
-        </section>
-
-        {!scrimmage && (tablePreview || previewError) && (
-          <section
-            ref={previewSection}
-            className="mt-5 scroll-mt-4 rounded-lg border border-white/10 bg-zinc-950/85 p-4 shadow-2xl"
-          >
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-xl font-bold">Match Table Preview</h2>
-                {tablePreview?.review_notes && (
-                  <p className="mt-1 text-sm text-amber-300">{tablePreview.review_notes}</p>
-                )}
-                {previewMetadata && (
-                  <p className="mt-1 break-all text-sm text-gray-300">
-                    Archive destination:{" "}
-                    <strong className="text-white">{previewMetadata.archive_path}</strong>
-                  </p>
-                )}
-              </div>
-              {tablePreview && (
-                <div className="flex flex-wrap gap-2">
-                  {tablePreview.score_source !== "unaccounted" && (
-                    <MatchTableControls settings={tableSettings} setSettings={setTableSettings} />
-                  )}
-                  <LorenziTableButton
-                    source={{
-                      match: tablePreview,
-                      title: tablePreview.label,
-                      resultType: tablePreview.result_type,
-                    }}
-                  />
-                </div>
-              )}
-            </div>
-            {previewError && (
-              <p className="border border-red-500/30 bg-red-950/30 p-3 text-red-200">
-                {previewError}
-              </p>
-            )}
-            {commitError && (
-              <p className="mb-4 border border-red-500/30 bg-red-950/30 p-3 text-red-200">
-                {commitError}
-              </p>
-            )}
-            {commitResult && (
-              <div className="mb-4 border border-emerald-400/35 bg-emerald-950/25 p-3 text-emerald-100">
-                <p className="font-bold">{commitResult.message}</p>
-                <p className="mt-1 text-sm">
-                  Match ID {commitResult.match_id} · {commitResult.archive_path}
-                </p>
-                {editMatchId ? (
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      disabled={editReloading}
-                      onClick={() => void reloadEditedMatch()}
-                      className="rounded bg-emerald-500 px-4 py-2 font-bold text-black hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      {editReloading ? "Reloading…" : "Edit this match again"}
-                    </button>
-                    <Link
-                      to={`/admin/database?league=${encodeURIComponent(league)}`}
-                      className="rounded border border-white/20 px-4 py-2 font-semibold text-white hover:bg-white/10"
-                    >
-                      Return to Database Management
-                    </Link>
+        {!fixture && (
+          <>
+            {" "}
+            <section className="grid gap-5 lg:grid-cols-2">
+              <section
+                aria-label="Validation"
+                className="rounded-lg border border-white/10 bg-zinc-950/85 p-4"
+              >
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-xl font-bold">Validation</h2>
+                    <p className="mt-1 text-sm text-gray-300">
+                      {displayedErrorCount} errors / {displayedIssues.length - displayedErrorCount}{" "}
+                      warnings
+                    </p>
                   </div>
-                ) : null}
-              </div>
-            )}
-            {submissionReceipt && (
-              <div className="mb-4 border border-blue-400/35 bg-blue-950/35 p-3 text-blue-100">
-                <p className="font-bold">Submitted for administrator review.</p>
-                <p className="mt-1 text-sm">
-                  Save receipt <strong>{submissionReceipt.receipt}</strong> to check its status.
-                </p>
-              </div>
-            )}
-            {tablePreview && previewMetadata && !commitResult && !submissionReceipt && (
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-y border-white/10 py-3">
-                <div>
-                  <p className="font-semibold">
-                    Preview complete; its database transaction has been rolled back.
-                  </p>
-                  <p className="text-sm text-gray-400">
-                    {auth.session?.authenticated
-                      ? editMatchId
-                        ? "Saving reruns validation, replaces only match-owned records in one transaction, and archives the previous source."
-                        : reviewSubmissionId
-                          ? "Confirming reruns validation and commits the database before promoting the accepted archive object."
-                          : "Upload this match now, or submit it to the review queue without changing analytics."
-                      : "You can submit this cleaned JSON to the administrator review queue; it will not change analytics yet."}
-                  </p>
-                </div>
-                {issues.length > errorCount ? (
-                  <label className="w-full rounded border border-amber-300/25 bg-amber-950/25 p-3 text-sm text-amber-100">
-                    <input
-                      type="checkbox"
-                      checked={warningsAcknowledged}
-                      onChange={(event) => setWarningsAcknowledged(event.target.checked)}
-                      className="mr-2"
-                    />
-                    I reviewed and acknowledge the validation warnings above.
-                  </label>
-                ) : null}
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={discardPreview}
-                    className="rounded border border-white/15 px-4 py-2 font-semibold hover:bg-white/10"
-                  >
-                    Discard preview
-                  </button>
-                  {auth.session?.authenticated && !reviewSubmissionId && !editMatchId ? (
+                  {!(editMatchId && commitResult) ? (
                     <button
                       type="button"
                       disabled={
-                        commitLoading ||
+                        scrimmage ||
+                        previewLoading ||
+                        (Boolean(editMatchId) && !sourceFingerprint) ||
+                        identityChecksPending ||
+                        membershipStatus === "loading" ||
+                        playoffContextStatus === "loading" ||
                         errorCount > 0 ||
-                        (issues.length > errorCount && !warningsAcknowledged)
+                        Boolean(commitResult)
                       }
-                      onClick={submitForReview}
-                      className="rounded border border-blue-300/40 bg-blue-950/60 px-4 py-2 font-bold text-blue-100 hover:bg-blue-900/70 disabled:cursor-not-allowed disabled:opacity-40"
+                      onClick={requestTablePreview}
+                      className={reviewButtonClass}
                     >
-                      {commitAction === "review" ? "Submitting..." : "Submit to review queue"}
+                      {reviewButtonLabel}
                     </button>
                   ) : null}
-                  <button
-                    type="button"
-                    disabled={
-                      commitLoading ||
-                      errorCount > 0 ||
-                      (issues.length > errorCount && !warningsAcknowledged)
-                    }
-                    onClick={auth.session?.authenticated === true ? confirmUpload : submitForReview}
-                    className="rounded bg-emerald-500 px-4 py-2 font-bold text-black hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    {commitAction === "upload" ||
-                    (commitAction === "review" && !auth.session?.authenticated)
-                      ? commitAction === "review"
-                        ? "Submitting..."
-                        : "Uploading..."
-                      : auth.session?.authenticated
-                        ? editMatchId
-                          ? "Save match changes"
-                          : reviewSubmissionId
-                            ? "Accept reviewed match"
-                            : "Confirm upload"
-                        : "Submit for admin review"}
-                  </button>
                 </div>
-                {errorCount > 0 && (
-                  <p className="w-full text-sm text-red-300">
-                    Resolve all validation errors before uploading.
+                {scrimmage ? (
+                  <p className="mb-3 text-sm text-gray-300">
+                    Scrimmage tables are available in the Live Match Table. Review and upload are
+                    disabled.
+                  </p>
+                ) : errorCount > 0 ? (
+                  <p className="mb-3 text-sm font-semibold text-red-300">
+                    Resolve all errors before reviewing this match for upload.
+                  </p>
+                ) : null}
+                <div className="max-h-96 space-y-2 overflow-auto">
+                  {displayedIssues.length === 0 ? (
+                    <p className="text-emerald-300">
+                      {scrimmage ? "No validation issues." : "Ready to review and upload."}
+                    </p>
+                  ) : (
+                    displayedIssues.map((issue, index) => (
+                      <p
+                        key={index}
+                        className={`border p-2 text-sm ${issue.level === "error" ? "border-red-500/30 bg-red-950/30 text-red-200" : "border-amber-500/30 bg-amber-950/30 text-amber-200"}`}
+                      >
+                        <strong className="uppercase">{issue.level}</strong> {issue.message}
+                      </p>
+                    ))
+                  )}
+                </div>
+              </section>
+              <details className="rounded-lg border border-white/10 bg-zinc-950/85 p-4">
+                <summary className="cursor-pointer text-xl font-bold">
+                  Generated JSON Preview
+                </summary>
+                <pre className="mt-3 max-h-96 overflow-auto whitespace-pre-wrap text-xs text-gray-300">
+                  {JSON.stringify(compiled, null, 2)}
+                </pre>
+              </details>
+            </section>
+            {!scrimmage && (tablePreview || previewError) && (
+              <section
+                ref={previewSection}
+                className="mt-5 scroll-mt-4 rounded-lg border border-white/10 bg-zinc-950/85 p-4 shadow-2xl"
+              >
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-xl font-bold">Match Table Preview</h2>
+                    {tablePreview?.review_notes && (
+                      <p className="mt-1 text-sm text-amber-300">{tablePreview.review_notes}</p>
+                    )}
+                    {previewMetadata && (
+                      <p className="mt-1 break-all text-sm text-gray-300">
+                        Archive destination:{" "}
+                        <strong className="text-white">{previewMetadata.archive_path}</strong>
+                      </p>
+                    )}
+                  </div>
+                  {tablePreview && (
+                    <div className="flex flex-wrap gap-2">
+                      {tablePreview.score_source !== "unaccounted" && (
+                        <MatchTableControls
+                          settings={tableSettings}
+                          setSettings={setTableSettings}
+                        />
+                      )}
+                      <LorenziTableButton
+                        source={{
+                          match: tablePreview,
+                          title: tablePreview.label,
+                          resultType: tablePreview.result_type,
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+                {previewError && (
+                  <p className="border border-red-500/30 bg-red-950/30 p-3 text-red-200">
+                    {previewError}
                   </p>
                 )}
-              </div>
-            )}
-            {tablePreview && <EditorMatchTable match={tablePreview} settings={tableSettings} />}
-          </section>
-        )}
-
-        {canViewDatabaseLog ? (
-          <section className="mt-5 border border-white/10 bg-zinc-950/85 p-4 shadow-2xl">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-xl font-bold">Database Addition Log</h2>
-                <p className="mt-1 text-sm text-gray-400">
-                  Committed additions and match edits only; previews and failed changes never
-                  appear.
-                </p>
-              </div>
-              <span
-                className={`text-sm font-semibold ${additionStreamStatus === "live" ? "text-emerald-300" : "text-amber-300"}`}
-              >
-                {additionStreamStatus === "live"
-                  ? "Live"
-                  : additionStreamStatus === "connecting"
-                    ? "Connecting"
-                    : "Reconnecting"}
-              </span>
-            </div>
-            <div className="mt-4 max-h-80 overflow-auto border-t border-white/10">
-              {additionLogs.length === 0 ? (
-                <p className="py-4 text-sm text-gray-400">No committed additions recorded yet.</p>
-              ) : (
-                additionLogs.map((entry) => (
-                  <div
-                    key={entry.id}
-                    className="grid gap-1 border-b border-white/10 py-2 text-sm sm:grid-cols-[6rem_10rem_1fr_15rem_auto] sm:items-center"
-                  >
-                    <span
-                      className={`w-fit rounded px-2 py-0.5 text-xs font-bold uppercase ${entry.operation_type === "edit" ? "bg-amber-500/15 text-amber-300" : "bg-emerald-500/15 text-emerald-300"}`}
-                    >
-                      {entry.operation_type}
-                    </span>
-                    <span className="font-semibold text-blue-300">
-                      {entry.entity_type.replaceAll("_", " ")}
-                    </span>
-                    <span>{entry.summary}</span>
-                    <span
-                      className="truncate text-xs text-gray-400"
-                      title={entry.admin_email ?? ""}
-                    >
-                      {entry.admin_email ?? "Legacy import (email unavailable)"}
-                    </span>
-                    <span className="text-xs text-gray-500">
-                      {entry.created_at
-                        ? new Date(entry.created_at).toLocaleString()
-                        : `#${entry.id}`}
-                    </span>
+                {commitError && (
+                  <p className="mb-4 border border-red-500/30 bg-red-950/30 p-3 text-red-200">
+                    {commitError}
+                  </p>
+                )}
+                {commitResult && (
+                  <div className="mb-4 border border-emerald-400/35 bg-emerald-950/25 p-3 text-emerald-100">
+                    <p className="font-bold">{commitResult.message}</p>
+                    <p className="mt-1 text-sm">
+                      Match ID {commitResult.match_id} · {commitResult.archive_path}
+                    </p>
+                    {editMatchId ? (
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={editReloading}
+                          onClick={() => void reloadEditedMatch()}
+                          className="rounded bg-emerald-500 px-4 py-2 font-bold text-black hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          {editReloading ? "Reloading…" : "Edit this match again"}
+                        </button>
+                        <Link
+                          to={`/admin/database?league=${encodeURIComponent(league)}`}
+                          className="rounded border border-white/20 px-4 py-2 font-semibold text-white hover:bg-white/10"
+                        >
+                          Return to Database Management
+                        </Link>
+                      </div>
+                    ) : null}
                   </div>
-                ))
-              )}
-            </div>
-          </section>
-        ) : !scrimmage ? (
-          <section className="mt-5 border border-white/10 bg-zinc-950/85 p-4 text-sm text-gray-300">
-            Public submissions enter the review queue only. Administrator sign-in is required to
-            import matches or view database addition details.{" "}
-            <Link to="/admin/access" className="text-blue-300">
-              Administrator sign-in
-            </Link>
-          </section>
-        ) : null}
-
+                )}
+                {submissionReceipt && (
+                  <div className="mb-4 border border-blue-400/35 bg-blue-950/35 p-3 text-blue-100">
+                    <p className="font-bold">Submitted for administrator review.</p>
+                    <p className="mt-1 text-sm">
+                      Save receipt <strong>{submissionReceipt.receipt}</strong> to check its status.
+                    </p>
+                  </div>
+                )}
+                {tablePreview && previewMetadata && !commitResult && !submissionReceipt && (
+                  <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-y border-white/10 py-3">
+                    <div>
+                      <p className="font-semibold">
+                        Preview complete; its database transaction has been rolled back.
+                      </p>
+                      <p className="text-sm text-gray-400">
+                        {auth.session?.authenticated
+                          ? editMatchId
+                            ? "Saving reruns validation, replaces only match-owned records in one transaction, and archives the previous source."
+                            : reviewSubmissionId
+                              ? "Confirming reruns validation and commits the database before promoting the accepted archive object."
+                              : "Upload this match now, or submit it to the review queue without changing analytics."
+                          : "You can submit this cleaned JSON to the administrator review queue; it will not change analytics yet."}
+                      </p>
+                    </div>
+                    {issues.length > errorCount ? (
+                      <label className="w-full rounded border border-amber-300/25 bg-amber-950/25 p-3 text-sm text-amber-100">
+                        <input
+                          type="checkbox"
+                          checked={warningsAcknowledged}
+                          onChange={(event) => setWarningsAcknowledged(event.target.checked)}
+                          className="mr-2"
+                        />
+                        I reviewed and acknowledge the validation warnings above.
+                      </label>
+                    ) : null}
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={discardPreview}
+                        className="rounded border border-white/15 px-4 py-2 font-semibold hover:bg-white/10"
+                      >
+                        Discard preview
+                      </button>
+                      {auth.session?.authenticated && !reviewSubmissionId && !editMatchId ? (
+                        <button
+                          type="button"
+                          disabled={
+                            commitLoading ||
+                            errorCount > 0 ||
+                            (issues.length > errorCount && !warningsAcknowledged)
+                          }
+                          onClick={submitForReview}
+                          className="rounded border border-blue-300/40 bg-blue-950/60 px-4 py-2 font-bold text-blue-100 hover:bg-blue-900/70 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          {commitAction === "review" ? "Submitting..." : "Submit to review queue"}
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        disabled={
+                          commitLoading ||
+                          errorCount > 0 ||
+                          (issues.length > errorCount && !warningsAcknowledged)
+                        }
+                        onClick={
+                          auth.session?.authenticated === true ? confirmUpload : submitForReview
+                        }
+                        className="rounded bg-emerald-500 px-4 py-2 font-bold text-black hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        {commitAction === "upload" ||
+                        (commitAction === "review" && !auth.session?.authenticated)
+                          ? commitAction === "review"
+                            ? "Submitting..."
+                            : "Uploading..."
+                          : auth.session?.authenticated
+                            ? editMatchId
+                              ? "Save match changes"
+                              : reviewSubmissionId
+                                ? "Accept reviewed match"
+                                : "Confirm upload"
+                            : "Submit for admin review"}
+                      </button>
+                    </div>
+                    {errorCount > 0 && (
+                      <p className="w-full text-sm text-red-300">
+                        Resolve all validation errors before uploading.
+                      </p>
+                    )}
+                  </div>
+                )}
+                {tablePreview && <EditorMatchTable match={tablePreview} settings={tableSettings} />}
+              </section>
+            )}
+            {canViewDatabaseLog ? (
+              <section className="mt-5 border border-white/10 bg-zinc-950/85 p-4 shadow-2xl">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-xl font-bold">Database Addition Log</h2>
+                    <p className="mt-1 text-sm text-gray-400">
+                      Committed additions and match edits only; previews and failed changes never
+                      appear.
+                    </p>
+                  </div>
+                  <span
+                    className={`text-sm font-semibold ${additionStreamStatus === "live" ? "text-emerald-300" : "text-amber-300"}`}
+                  >
+                    {additionStreamStatus === "live"
+                      ? "Live"
+                      : additionStreamStatus === "connecting"
+                        ? "Connecting"
+                        : "Reconnecting"}
+                  </span>
+                </div>
+                <div className="mt-4 max-h-80 overflow-auto border-t border-white/10">
+                  {additionLogs.length === 0 ? (
+                    <p className="py-4 text-sm text-gray-400">
+                      No committed additions recorded yet.
+                    </p>
+                  ) : (
+                    additionLogs.map((entry) => (
+                      <div
+                        key={entry.id}
+                        className="grid gap-1 border-b border-white/10 py-2 text-sm sm:grid-cols-[6rem_10rem_1fr_15rem_auto] sm:items-center"
+                      >
+                        <span
+                          className={`w-fit rounded px-2 py-0.5 text-xs font-bold uppercase ${entry.operation_type === "edit" ? "bg-amber-500/15 text-amber-300" : "bg-emerald-500/15 text-emerald-300"}`}
+                        >
+                          {entry.operation_type}
+                        </span>
+                        <span className="font-semibold text-blue-300">
+                          {entry.entity_type.replaceAll("_", " ")}
+                        </span>
+                        <span>{entry.summary}</span>
+                        <span
+                          className="truncate text-xs text-gray-400"
+                          title={entry.admin_email ?? ""}
+                        >
+                          {entry.admin_email ?? "Legacy import (email unavailable)"}
+                        </span>
+                        <span className="text-xs text-gray-500">
+                          {entry.created_at
+                            ? new Date(entry.created_at).toLocaleString()
+                            : `#${entry.id}`}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </section>
+            ) : !scrimmage ? (
+              <section className="mt-5 border border-white/10 bg-zinc-950/85 p-4 text-sm text-gray-300">
+                Public submissions enter the review queue only. Administrator sign-in is required to
+                import matches or view database addition details.{" "}
+                <Link to="/admin/access" className="text-blue-300">
+                  Administrator sign-in
+                </Link>
+              </section>
+            ) : null}
+          </>
+        )}{" "}
         {bulkOpen && !specialResult && !unaccounted && (
           <BulkResultsImageDialog
             races={races}
@@ -4256,7 +4339,6 @@ export default function MatchJsonEditor(): React.JSX.Element {
             onExtracted={(index, rows) => applyRaceImage(index, races[index], rows).added}
           />
         )}
-
         {!scrimmage && approvalModalOpen && (
           <div
             className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4"

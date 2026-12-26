@@ -23,22 +23,28 @@ logger = logging.getLogger(__name__)
 reviews_api = Blueprint("reviews_api", __name__)
 
 
-def _submit_for_review(*, admin_actor=None):
+def _submit_for_review(*, admin_actor=None, route=None):
     maximum = int(os.environ.get("MAX_REVIEW_SUBMISSION_BYTES", str(1024 * 1024)))
     if request.content_length and request.content_length > maximum * 2:
         return jsonify({"error": "Submission request is too large."}), 413
     payload = request.get_json(silent=True) or {}
+    if not isinstance(payload, dict):
+        return jsonify(error="Include one document."), 400
     match_data = payload.get("match")
     if not isinstance(match_data, dict):
         return jsonify({"error": "A match JSON object is required."}), 400
     try:
-        check_match_scope(payload, match_data)
+        if route:
+            event_document(payload)
+        if not route:
+            check_match_scope(payload, match_data)
         storage = get_archive_storage()
         with SessionLocal.begin() as session:
             submission = create_submission(
                 session,
                 storage,
                 match_data,
+                route=route,
                 original_filename=str(payload.get("original_filename") or "match.json"),
                 warnings_acknowledged=payload.get("warnings_acknowledged") is True,
                 network_identifier=request.remote_addr or "unknown",
@@ -63,7 +69,7 @@ def _submit_for_review(*, admin_actor=None):
         except json.JSONDecodeError:
             raise
         return jsonify({"error": "Warnings must be acknowledged.", **warning_payload}), 409
-    except ValueError as error:
+    except (ValueError, LookupError, TypeError, AttributeError) as error:
         return jsonify({"error": str(error)}), 400
 
 
@@ -78,18 +84,24 @@ def admin_submit_for_review():
     return _submit_for_review(admin_actor=g.admin_actor)
 
 
+@reviews_api.get("/api/tournaments/<host>/<slug>/review-submissions/<submission_id>")
 @reviews_api.get("/api/review-submissions/<submission_id>")
-def review_receipt(submission_id):
+def review_receipt(submission_id, host=None, slug=None):
     with SessionLocal() as session:
+        if host:
+            from tournament_setup import resolve
+
+            resolve(session, host, slug)
         submission = session.get(ReviewSubmission, submission_id)
         if submission is None:
             return jsonify({"error": "Review receipt was not found."}), 404
         return jsonify(public_receipt(submission))
 
 
+@reviews_api.get("/api/admin/tournaments/<host>/<slug>/review-submissions")
 @reviews_api.get("/api/admin/review-submissions")
 @require_admin
-def list_review_submissions():
+def list_review_submissions(host=None, slug=None):
     storage = get_archive_storage()
     status = request.args.get("status", "active").strip()
     limit = min(max(request.args.get("limit", type=int) or 100, 1), 250)
@@ -99,36 +111,55 @@ def list_review_submissions():
     elif status and status != "all":
         query = query.where(ReviewSubmission.status == status)
     with SessionLocal() as session:
+        if host:
+            from tournament_setup import resolve
+
+            resolve(session, host, slug)
         payloads = []
         for row in session.scalars(query).all():
             document = None
-            if not row.match_label:
+            if (host and row.status in ("pending","in_review")) or (not host and not row.match_label):
                 try:
                     document = json.loads(storage.read(row.queue_object_key))
                 except Exception:
                     logger.exception(
                         "Could not load legacy review submission label for %s", row.submission_id
                     )
-            payloads.append(admin_submission(row, include_document=document))
+            result = admin_submission(row, include_document=None if host else document)
+            if host and document:
+                result["tournament"] = document.get("tournament")
+            payloads.append(result)
         return jsonify(payloads)
 
 
+@reviews_api.get("/api/admin/tournaments/<host>/<slug>/review-submissions/<submission_id>")
 @reviews_api.get("/api/admin/review-submissions/<submission_id>")
 @require_admin
-def get_review_submission(submission_id):
+def get_review_submission(submission_id, host=None, slug=None):
     storage = get_archive_storage()
     with SessionLocal() as session:
+        if host:
+            from tournament_setup import resolve
+
+            resolve(session, host, slug)
         submission = session.get(ReviewSubmission, submission_id)
         if submission is None:
             return jsonify({"error": "Review submission was not found."}), 404
+        if host and submission.status not in ("pending","in_review"):
+            return jsonify(admin_submission(submission))
         document = json.loads(storage.read(submission.queue_object_key))
         return jsonify(admin_submission(submission, include_document=document))
 
 
+@reviews_api.post("/api/admin/tournaments/<host>/<slug>/review-submissions/<submission_id>/claim")
 @reviews_api.post("/api/admin/review-submissions/<submission_id>/claim")
 @require_admin
-def claim_review_submission(submission_id):
+def claim_review_submission(submission_id, host=None, slug=None):
     with SessionLocal.begin() as session:
+        if host:
+            from tournament_setup import resolve
+
+            resolve(session, host, slug)
         submission = session.scalar(
             select(ReviewSubmission)
             .where(ReviewSubmission.submission_id == submission_id)
@@ -155,14 +186,19 @@ def claim_review_submission(submission_id):
     return jsonify(result)
 
 
+@reviews_api.post("/api/admin/tournaments/<host>/<slug>/review-submissions/<submission_id>/reject")
 @reviews_api.post("/api/admin/review-submissions/<submission_id>/reject")
 @require_admin
-def reject_review_submission(submission_id):
+def reject_review_submission(submission_id, host=None, slug=None):
     note = str((request.get_json(silent=True) or {}).get("note") or "").strip()
     if not note:
         return jsonify({"error": "A rejection reason is required."}), 400
     storage = get_archive_storage()
     with SessionLocal.begin() as session:
+        if host:
+            from tournament_setup import resolve
+
+            resolve(session, host, slug)
         submission = session.scalar(
             select(ReviewSubmission)
             .where(ReviewSubmission.submission_id == submission_id)
@@ -235,3 +271,171 @@ def accept_review_submission(submission_id):
         if temporary_key != original_queue_key:
             storage.delete(temporary_key)
         return jsonify({"error": str(error)}), 409
+
+
+def event_document(payload):
+    from competition_scope import TOURNAMENT_FIELDS
+
+    if not isinstance(payload, dict) or set(payload) & (
+        TOURNAMENT_FIELDS
+        | {
+            "event",
+            "host",
+            "league",
+            "season",
+            "division",
+            "pairing_id",
+            "series_match_number",
+            "match_number",
+        }
+    ):
+        raise ValueError("Use only the explicit event route and the matching document.")
+    if not isinstance(payload.get("match"), dict):
+        raise ValueError("Include a match object.")
+    return payload["match"]
+
+
+@reviews_api.post("/api/tournaments/<host>/<slug>/review-submissions")
+def event_submit(host, slug):
+    return _submit_for_review(route=(host, slug))
+
+
+@reviews_api.post("/api/tournaments/<host>/<slug>/matches/preview")
+def event_preview(host, slug):
+    from review_queue import validate_submission
+
+    try:
+        data = event_document(request.get_json())
+        with SessionLocal.begin() as session:
+            _, fingerprint, warnings = validate_submission(session, data, route=(host, slug))
+            return jsonify(
+                match=data, preview=dict(fingerprint=fingerprint, new_entries=[], warnings=warnings)
+            )
+    except (ValueError, LookupError, TypeError, AttributeError) as error:
+        return jsonify(error=str(error)), 400
+
+
+@reviews_api.post("/api/admin/tournaments/<host>/<slug>/matches/commit")
+@reviews_api.post("/api/admin/tournaments/<host>/<slug>/review-submissions/<submission_id>/accept")
+@require_admin
+def event_commit(host, slug, submission_id=None):
+    from tournament_entry import accept_result
+
+    try:
+        payload = request.get_json()
+        result, status = accept_result(
+            get_archive_storage(),
+            g.admin_actor,
+            (host, slug),
+            event_document(payload),
+            payload.get("expected_preview_fingerprint"),
+            submission_id,
+        )
+        return jsonify(result), status
+    except (ValueError, LookupError, TypeError, AttributeError) as error:
+        return jsonify(error=str(error)), 400
+
+
+@reviews_api.route(
+    "/api/admin/tournaments/<host>/<slug>/matches/<int:match_id>", methods=["GET", "PATCH"]
+)
+@reviews_api.post("/api/admin/tournaments/<host>/<slug>/matches/<int:match_id>/preview")
+@require_admin
+def event_correction(host, slug, match_id):
+    from models import Match, SourceFile
+    from tournament_entry import accept_result, checked, correction_target
+    from tournament_setup import resolve
+
+    try:
+        route = (host, slug)
+        payload = request.get_json(silent=True) or {}
+        correction = (match_id, payload.get("expected_source_fingerprint"), payload.get("reason"))
+        if request.method == "PATCH":
+            result, status = accept_result(
+                get_archive_storage(),
+                g.admin_actor,
+                route,
+                event_document(payload),
+                payload.get("expected_preview_fingerprint"),
+                correction=correction,
+            )
+            return jsonify(result), status
+        with SessionLocal.begin() as session:
+            event = resolve(session, *route)
+            if request.method == "GET":
+                match = session.get(Match, match_id)
+                if not match:
+                    raise LookupError("Match unavailable.")
+                source = session.get(SourceFile, match.source_file_id)
+                data = json.loads(match.raw_json)
+                from stats_queries import tournament_detail
+
+                return jsonify(
+                    match=data,
+                    fingerprint=source.file_sha256,
+                    revision=event.revision,
+                    detail=tournament_detail(session, *route, match_id),
+                )
+            old, _ = correction_target(session, route, *correction)
+            document, entries, players = checked(session, route, event_document(payload), old)
+            from match_management import _delete_match_rows, _detach_match_references
+            from tournament_entry import store_result
+
+            with session.begin_nested() as trial:
+                _detach_match_references(session, match_id)
+                _delete_match_rows(session, old)
+                store_result(
+                    session,
+                    route,
+                    payload["match"],
+                    document,
+                    entries,
+                    players,
+                    dict(archive_status="pending"),
+                    match_id=match_id,
+                )
+                trial.rollback()
+            return jsonify(preview=dict(fingerprint=document.fingerprint, warnings=[]))
+    except (ValueError, LookupError, TypeError, AttributeError) as error:
+        return jsonify(error=str(error)), 400
+
+
+@reviews_api.get("/api/admin/tournaments/<host>/<slug>/matches")
+@require_admin
+def event_results(host, slug):
+    from models import Match, SourceFile
+    from tournament_setup import resolve
+
+    try:
+        with SessionLocal.begin() as session:
+            event = resolve(session, host, slug)
+            rows = session.execute(
+                select(Match.match_id, Match.match_label, SourceFile.archive_status)
+                .join(SourceFile, SourceFile.source_file_id == Match.source_file_id)
+                .where(Match.tournament_id == event.tournament_id)
+                .order_by(Match.match_id.desc())
+            )
+            return jsonify([dict(id=key, label=name, archive=status) for key, name, status in rows])
+    except (ValueError, LookupError) as error:
+        return jsonify(error=str(error)), 400
+
+
+@reviews_api.post("/api/admin/tournaments/<host>/<slug>/matches/<int:match_id>/withdraw")
+@require_admin
+def withdraw_event_result(host, slug, match_id):
+    from tournament_entry import withdraw_last
+
+    try:
+        payload = request.get_json(silent=True) or {}
+        with SessionLocal.begin() as session:
+            result = withdraw_last(
+                session,
+                g.admin_actor,
+                (host, slug),
+                match_id,
+                payload.get("expected_source_fingerprint"),
+                payload.get("reason"),
+            )
+            return jsonify(result)
+    except (ValueError, LookupError, TypeError, AttributeError) as error:
+        return jsonify(error=str(error)), 400

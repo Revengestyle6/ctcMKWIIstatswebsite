@@ -1843,7 +1843,13 @@ def tournament_construction(host, slug):
             raise ValueError("Supply a construction request.")
         with stats.SessionLocal.begin() as session:
             result = construction.build(session, host, slug, payload)
-            if payload and payload.get("action") in ("save", "publish", "confirm", "reset"):
+            if payload and payload.get("action") in (
+                "save",
+                "publish",
+                "confirm",
+                "reset",
+                "reopen",
+            ):
                 record_audit(
                     session,
                     g.admin_actor,
@@ -1862,3 +1868,88 @@ def tournament_construction(host, slug):
             return jsonify(result)
     except Exception as error:
         return _competition_setup_error(error)
+
+
+@admin_api.get("/api/tournaments/<host>/<slug>/entry")
+def tournament_entry(host, slug):
+    from tournament_construction import build
+    from tournament_format import entry_slots
+
+    try:
+        if request.args.get("league", host) != host:
+            raise ValueError("Host mismatch.")
+        with stats.SessionLocal.begin() as session:
+            view = build(session, host, slug)
+            if not view["published_revision"] or (
+                view["revision"] != view["published_revision"]
+                and not view.get("approved_registration")
+            ):
+                raise ValueError("Publish the current revision before entering results.")
+            from tournament_entry import eligible, fixture_time, roster, windows
+            from tournament_setup import resolve
+
+            event = resolve(session, host, slug)
+            members = roster(session, event)
+            intervals = windows(session, event)
+
+            slots = entry_slots(view)
+            for slot in slots:
+                slot["pairing_id"] = view["ids"][slot["key"]]
+                slot["start"] = fixture_time(view, slot)
+                if not slot["blocked"]:
+                    try:
+                        slot["roster"] = [
+                            dict(code=code, name=name, entry=member.team_season_entry_id)
+                            for member, code, name in members
+                            if member.team_season_entry_id in slot["teams"]
+                            and eligible(
+                                member,
+                                intervals.get(str(member.player_season_entry_id), []),
+                                slot["start"],
+                            )
+                        ]
+                    except ValueError as error:
+                        slot["blocked"] = str(error)
+            return jsonify(
+                id=event.tournament_id,
+                host=host,
+                event=slug,
+                revision=view["revision"],
+                teams=view["teams"],
+                slots=slots,
+            )
+    except Exception as error:
+        return _competition_setup_error(error)
+
+
+@admin_api.post("/api/admin/tournaments/<host>/<slug>/eligibility")
+@require_admin
+def tournament_eligibility(host, slug):
+    from tournament_entry import adjust_member
+    from tournament_setup import resolve
+
+    try:
+        payload = request.get_json()
+        with stats.SessionLocal.begin() as session:
+            event = resolve(session, host, slug, lock=True)
+            result = adjust_member(session, event, payload)
+            if result["applied"]:
+                record_audit(
+                    session,
+                    g.admin_actor,
+                    "tournament.registration",
+                    target_type="tournament",
+                    target_id=event.tournament_id,
+                    details=payload,
+                )
+            return jsonify(result)
+    except (KeyError, TypeError, AttributeError) as error:
+        return jsonify(error=str(error)), 400
+    except Exception as error:
+        return _competition_setup_error(error)
+
+
+@admin_api.get("/api/admin/tournaments/<host>/<slug>/entry")
+@require_admin
+def admin_tournament_entry(host, slug):
+    return tournament_entry(host, slug)

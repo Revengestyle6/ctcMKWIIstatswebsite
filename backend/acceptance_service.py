@@ -37,12 +37,14 @@ def finish_archive(
     accepted_key: str,
     fingerprint: str,
     submission_id: str | None,
+    tournament_id: int | None = None,
 ) -> tuple[str, str | None]:
     try:
         stored = storage.promote(temporary_key, accepted_key, fingerprint)
     except Exception as error:
         error_code = type(error).__name__[:80]
         with stats.SessionLocal.begin() as session:
+            session.info["verified_tournament_id"] = tournament_id
             source = session.get(SourceFile, source_file_id)
             if source is None:
                 raise RuntimeError(f"Source file {source_file_id} disappeared after commit.")
@@ -56,6 +58,7 @@ def finish_archive(
         return "repair_required", None
 
     with stats.SessionLocal.begin() as session:
+        session.info["verified_tournament_id"] = tournament_id
         source = session.get(SourceFile, source_file_id)
         if source is None:
             raise RuntimeError(f"Source file {source_file_id} disappeared after commit.")

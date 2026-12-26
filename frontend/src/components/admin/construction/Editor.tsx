@@ -119,7 +119,7 @@ export default function TournamentConstruction({
         revision: snapshot.revision,
         action,
         review,
-        config: config ?? settings,
+        config: action === "reopen" ? undefined : (config ?? settings),
         ...extra,
       });
       if (action === "reset") {
@@ -148,6 +148,7 @@ export default function TournamentConstruction({
             save: "Saved",
             publish: "Published",
             confirm: "Seeds confirmed",
+            reopen: "Group standings reopened",
             simulate: "Rehearsal only",
           } as Record<string, string>
         )[action] +
@@ -253,9 +254,24 @@ export default function TournamentConstruction({
               Rehearsal · Example scores and seeds are private to this preview.
             </p>
           )}
+          {locked && view.confirmed && view.config.mode === "both" && (
+            <button
+              type="button"
+              disabled={busy || unsaved || !decision.trim()}
+              className="text-amber-300 underline"
+              onClick={() => {
+                if (
+                  window.confirm("Release confirmed seeds? Advancement will wait for a new review.")
+                )
+                  void run("reopen");
+              }}
+            >
+              Reopen group standings
+            </button>
+          )}
           {locked && (
             <label className={label}>
-              Reason for calendar changes
+              Reason for calendar or seeding changes
               <input
                 className={box}
                 value={decision}

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 
 import { fetchJson, postJson } from "../api";
 import AdminSessionPanel from "../components/AdminSessionPanel";
@@ -9,6 +9,7 @@ import { isLeagueCode } from "../config/leagues";
 import { useAdminSession } from "../hooks/useAdminSession";
 
 type Submission = {
+  tournament?: { round: string; number: number; key: string };
   submission_id: string;
   status: string;
   original_filename: string;
@@ -28,35 +29,44 @@ function submissionLabel(submission: Submission): string {
 export default function AdminReviewQueuePage(): React.JSX.Element {
   const auth = useAdminSession();
   const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const event = params.get("event");
+  const host = params.get("league");
+  const queue =
+    event === null
+      ? "/api/admin/review-submissions"
+      : `/api/admin/tournaments/${encodeURIComponent(host ?? "")}/${encodeURIComponent(event)}/review-submissions`;
+  const [accepted, setAccepted] = useState<{ id: number; label: string; archive: string }[]>([]);
   const [submissions, setSubmissions] = useState<Submission[]>([]);
   const [selected, setSelected] = useState<Submission | null>(null);
   const [error, setError] = useState<string | null>(null);
   const loadQueue = useCallback(async () => {
     if (!auth.session?.authenticated) return;
     try {
-      setSubmissions(await fetchJson<Submission[]>("/api/admin/review-submissions"));
+      setSubmissions(await fetchJson<Submission[]>(queue));
+      if (event) setAccepted(await fetchJson(queue.replace("/review-submissions", "/matches")));
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not load review queue.");
     }
-  }, [auth.session?.authenticated]);
+  }, [auth.session?.authenticated, queue, event]);
   useEffect(() => {
+    setSelected(null);
+    setAccepted([]);
+    setSubmissions([]);
     void loadQueue();
   }, [loadQueue]);
 
   const loadSubmission = async (id: string) => {
     setError(null);
     try {
-      setSelected(await fetchJson<Submission>(`/api/admin/review-submissions/${id}`));
+      setSelected(await fetchJson<Submission>(`${queue}/${id}`));
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not load submission.");
     }
   };
   const claim = async () => {
     if (!selected) return;
-    const updated = await postJson<Submission>(
-      `/api/admin/review-submissions/${selected.submission_id}/claim`,
-      {}
-    );
+    const updated = await postJson<Submission>(`${queue}/${selected.submission_id}/claim`, {});
     setSelected({ ...selected, ...updated });
     await loadQueue();
   };
@@ -64,12 +74,40 @@ export default function AdminReviewQueuePage(): React.JSX.Element {
     if (!selected) return;
     const note = window.prompt("Rejection reason")?.trim();
     if (!note) return;
-    await postJson(`/api/admin/review-submissions/${selected.submission_id}/reject`, { note });
+    await postJson(`${queue}/${selected.submission_id}/reject`, { note });
     setSelected(null);
     await loadQueue();
   };
   const openEditor = () => {
     if (!selected?.match) return;
+    if (event !== null) {
+      const slot = selected.match.tournament as {
+        host: string;
+        event: string;
+        key: string;
+        round: string;
+        number: number;
+      };
+      if (!host || slot?.host !== host || slot.event !== event) {
+        setError("Reload the event queue.");
+        return;
+      }
+      sessionStorage.setItem(
+        `event-review:${selected.submission_id}`,
+        JSON.stringify(selected.match)
+      );
+      navigate(
+        "/json-editor?" +
+          new URLSearchParams({
+            league: host,
+            event,
+            round: slot.round,
+            pairing: slot.key,
+            review_submission: selected.submission_id,
+          })
+      );
+      return;
+    }
     const submittedLeague = String(selected.match.league ?? "ctc")
       .trim()
       .toLowerCase();
@@ -93,7 +131,9 @@ export default function AdminReviewQueuePage(): React.JSX.Element {
           <div>
             <BackToHomeLink className="-ml-2 mb-1" />
             <p className="text-sm uppercase text-blue-200">Restricted administration</p>
-            <h1 className="text-3xl font-bold">JSON Review Queue</h1>
+            <h1 className="text-3xl font-bold">
+              JSON Review Queue {event && ` · ${host} / ${event}`}
+            </h1>
           </div>
           <div className="flex flex-wrap items-center justify-end gap-4">
             <nav className="flex gap-3">
@@ -110,6 +150,24 @@ export default function AdminReviewQueuePage(): React.JSX.Element {
         <section className="border border-white/15 bg-zinc-950/90 p-5">
           <AdminSessionPanel {...auth} />
         </section>
+        {event && host && accepted.length > 0 && (
+          <details>
+            <summary>Accepted matches and corrections</summary>
+            {accepted.map((row) => (
+              <div className="p-2" key={row.id}>
+                {row.label} · {row.archive}{" "}
+                {row.archive === "complete" && (
+                  <Link
+                    className="underline"
+                    to={`/json-editor?league=${host}&event=${event}&correct_result=${row.id}`}
+                  >
+                    Correct result
+                  </Link>
+                )}
+              </div>
+            ))}
+          </details>
+        )}
         {auth.session?.authenticated ? (
           <div className="grid gap-5 lg:grid-cols-[0.8fr_1.2fr]">
             <section className="border border-white/15 bg-zinc-950/90 p-4">
@@ -125,6 +183,8 @@ export default function AdminReviewQueuePage(): React.JSX.Element {
                     <strong>{submissionLabel(entry)}</strong>
                     <span className="float-right text-sm text-blue-200">{entry.status}</span>
                     <p className="text-xs text-gray-400">
+                      {entry.tournament &&
+                        `${event} · ${entry.tournament.round} · ${entry.tournament.key} M${entry.tournament.number} · `}
                       {new Date(entry.submitted_at).toLocaleString()}
                     </p>
                   </button>

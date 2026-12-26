@@ -137,6 +137,122 @@ function Logo({
     </div>
   );
 }
+function Eligibility({ draft, reload }: { draft: Draft; reload: () => Promise<void> }) {
+  const [changes, setChanges] = useState({
+    code: "",
+    active: true,
+    start: "",
+    end: "",
+    entry_id: draft.entries[0]?.entry_id ?? 0,
+    reason: "",
+  });
+  const [preview, setPreview] = useState("");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const decision = { ...changes, revision: draft.revision };
+  async function submit(apply: boolean) {
+    setBusy(true);
+    try {
+      const result = await postJson<{ conflicts: number[]; applied: boolean }>(
+        `/api/admin/tournaments/${draft.host}/${draft.slug}/eligibility`,
+        { ...decision, apply }
+      );
+      setPreview("");
+      if (result.applied) {
+        await reload();
+        return;
+      }
+      if (result.conflicts.length) {
+        setNote(`Correct these appearances before applying: ${result.conflicts.join(", ")}`);
+        return;
+      }
+      setPreview(JSON.stringify(decision));
+      setNote("No recorded appearances conflict.");
+    } catch (e) {
+      setNote(String(e));
+      setPreview("");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <details className="my-4 rounded-lg border border-white/15 p-4 text-white">
+      <summary>Registration changes</summary>
+      <fieldset className="grid gap-3 py-3 sm:grid-cols-2" disabled={busy}>
+        <label>
+          Entry
+          <select
+            className={input}
+            value={changes.entry_id}
+            onChange={(e) => setChanges({ ...changes, entry_id: Number(e.target.value) })}
+          >
+            {draft.entries.map((row) => (
+              <option key={row.entry_id} value={row.entry_id}>
+                {row.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Friend code
+          <input
+            className={input}
+            value={changes.code}
+            placeholder="0000-0000-0000"
+            onChange={(e) => setChanges({ ...changes, code: e.target.value })}
+          />
+        </label>
+        <label>
+          Effective from (optional)
+          <input
+            className={input}
+            placeholder="2027-08-10T14:00Z"
+            value={changes.start}
+            onChange={(e) => setChanges({ ...changes, start: e.target.value })}
+          />
+        </label>
+        <label>
+          Until, exclusive (optional)
+          <input
+            className={input}
+            placeholder="2027-09-10T14:00Z"
+            value={changes.end}
+            onChange={(e) => setChanges({ ...changes, end: e.target.value })}
+          />
+        </label>
+        <label>
+          Decision
+          <select
+            className={input}
+            value={String(changes.active)}
+            onChange={(e) => setChanges({ ...changes, active: e.target.value === "true" })}
+          >
+            <option value="true">Register or reinstate</option>
+            <option value="false">Remove</option>
+          </select>
+        </label>
+        <label>
+          Reason
+          <input
+            className={input}
+            value={changes.reason}
+            onChange={(e) => setChanges({ ...changes, reason: e.target.value })}
+          />
+        </label>
+        <button type="button" className={secondary} onClick={() => void submit(false)}>
+          Check prior appearances
+        </button>
+        {preview === JSON.stringify(decision) && (
+          <button className={secondary} type="button" onClick={() => void submit(true)}>
+            Apply registration
+          </button>
+        )}
+        <span role="status">{note}</span>
+      </fieldset>
+    </details>
+  );
+}
+
 export default function TournamentManager({ host }: { host: string }) {
   const path = `/api/admin/tournaments/${host}`;
   const [catalog, setCatalog] = useState<Catalog>({ drafts: [], teams: [], players: [] });
@@ -232,6 +348,13 @@ export default function TournamentManager({ host }: { host: string }) {
           </button>
         </div>
       )}
+      {locked && (
+        <Eligibility
+          key={path + draft.slug + draft.revision}
+          draft={draft}
+          reload={() => load(draft.slug)}
+        />
+      )}
       <fieldset disabled={busy || Boolean(catalogError)} className="grid min-w-0 gap-4">
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 flex-1 basis-48">
@@ -239,6 +362,14 @@ export default function TournamentManager({ host }: { host: string }) {
               {host.toUpperCase()} · {locked ? "Published setup" : "Private draft"}
             </p>
             <h2 className="truncate text-xl font-bold">{draft.name || "New tournament"}</h2>
+            {locked && (
+              <a
+                className="text-emerald-300 underline"
+                href={`/json-editor?league=${host}&event=${draft.slug}`}
+              >
+                Enter match
+              </a>
+            )}
           </div>
           <select
             aria-label="Select draft"

@@ -4,6 +4,11 @@ import { isLeagueCode, LEAGUES, type LeagueCode, type LeagueConfig } from "../co
 
 const STORAGE_KEY = "mkw-stats:league:v1";
 const LEAGUE_SCOPED_PARAMS = [
+  "event",
+  "correct_result",
+  "pairing",
+  "round",
+  "review_submission",
   "season",
   "division",
   "match",

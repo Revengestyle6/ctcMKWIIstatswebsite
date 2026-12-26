@@ -54,8 +54,8 @@ class ConstructionTests(unittest.TestCase):
         self.assertEqual([schedule["minimum"], schedule["maximum"]], [38, 43])
         self.assertEqual(len(generate(range(1, 10), 1)), 36)
         self.assertEqual(len(generate(ids, 2)), 56)
-        self.assertEqual(len({game["key"] for game in schedule["config"]["fixtures"]}),28)
-        self.assertEqual(schedule["config"]["fixtures"][0]["home"],manual[0]["home"])
+        self.assertEqual(len({game["key"] for game in schedule["config"]["fixtures"]}), 28)
+        self.assertEqual(schedule["config"]["fixtures"][0]["home"], manual[0]["home"])
         with self.assertRaises(ValueError):
             construct(ids, dict(fixtures=[manual[0], manual[0]]))
         self.assertEqual(len(construct(ids, dict(fixtures=manual[:-1]))[3]), 1)
@@ -171,21 +171,28 @@ class ConstructionTests(unittest.TestCase):
                     self.assertEqual(row["tiebreak"]["points"], row["standings_points"])
 
     def test_ctwc_probe_handles_an_upset_in_both_quarters_and_limits_feed_edits(self):
-        cup=plan(field(),{}, "UTC",{})
-        left,right,semi,next_semi,final=cup["series"]
-        scores={left["key"]:[[90,120],[60,80]],right["key"]:[[72,100],[40,20],[30,32]]}
+        cup = plan(field(), {}, "UTC", {})
+        left, right, semi, next_semi, final = cup["series"]
+        scores = {left["key"]: [[90, 120], [60, 80]], right["key"]: [[72, 100], [40, 20], [30, 32]]}
+
         def project(config):
-            return plan(field(),config,"UTC",scores,simulate=True,trial_seeds=True)
-        fixed=project({})
-        self.assertEqual(fixed["series"][2]["teams"],[1,5])
-        self.assertEqual(fixed["series"][3]["teams"],[2,6])
-        self.assertEqual(project({"rounds":{"R2":{"reseed":True}}})["series"][2]["teams"],[1,6])
-        custom={semi["key"]:["S1","W:"+right["key"]],next_semi["key"]:["S2","W:"+left["key"]]}
-        override=project({"slots":custom})
+            return plan(field(), config, "UTC", scores, simulate=True, trial_seeds=True)
+
+        fixed = project({})
+        self.assertEqual(fixed["series"][2]["teams"], [1, 5])
+        self.assertEqual(fixed["series"][3]["teams"], [2, 6])
+        self.assertEqual(
+            project({"rounds": {"R2": {"reseed": True}}})["series"][2]["teams"], [1, 6]
+        )
+        custom = {
+            semi["key"]: ["S1", "W:" + right["key"]],
+            next_semi["key"]: ["S2", "W:" + left["key"]],
+        }
+        override = project({"slots": custom})
         self.assertFalse(override["series"][2]["can_reseed"])
         with self.assertRaises(ValueError):
-            project({"slots":custom,"rounds":{"R2":{"reseed":True}}})
-        self.assertEqual(project({"rounds":{"R1":{"best_of":5}}})["series"][0]["winner"],None)
+            project({"slots": custom, "rounds": {"R2": {"reseed": True}}})
+        self.assertEqual(project({"rounds": {"R1": {"best_of": 5}}})["series"][0]["winner"], None)
 
     def test_simultaneous_meetings_and_reverse_second_leg(self):
         entries = field(5)
@@ -261,3 +268,28 @@ class ConstructionTests(unittest.TestCase):
         self.assertTrue(event["calendar"][key]["games"]["2"].endswith("06:05:00+00:00"))
         with self.assertRaises(ValueError):
             plan(field(), dict(times={key: slot | {"games": {"4": end}}}), "America/New_York", {})
+
+
+class EntryTests(unittest.TestCase):
+    def test_official_series(self):
+        from tournament_format import entry_slots, validate_entry
+
+        def draw(scores):
+            view = plan(field(2), {"mode": "playoffs"}, "UTC", scores)
+            view.update(revision=3, published_revision=3, ids={view["series"][0]["key"]: 7})
+            return view
+
+        view = draw({})
+        slot = entry_slots(view)[0]
+        key = slot["key"]
+        identity = dict(key=key, pairing_id=7, revision=3, round=slot["round"], number=1)
+        for count in (12, 16, 20, 24):
+            validate_entry(view, identity, slot["teams"], count, [120, 121])
+        for count, score in [(14, [1, 2]), (16, [100, 100])]:
+            with self.assertRaises(ValueError):
+                validate_entry(view, identity, slot["teams"], count, score)
+        for change in ({"revision": 2}, {"number": 2}, {"pairing_id": 8}):
+            with self.assertRaises(ValueError):
+                validate_entry(view, identity | change, slot["teams"], 12, [1, 2])
+        self.assertTrue(entry_slots(draw({key: [[1, 2], [1, 2]]}))[0]["blocked"])
+        self.assertEqual(entry_slots(draw({key: [[1, 2], [2, 1]]}))[0]["number"], 3)

@@ -125,6 +125,12 @@ def validate_committable_match(match_data: dict[str, Any]) -> None:
         validate_competition_metadata(match_data)
     except ValueError as error:
         errors.append(str(error))
+    validate_race_payload(match_data, errors)
+
+
+def validate_race_payload(match_data, errors=None):
+    """Shared race/result checks after the caller validates competition ownership."""
+    errors = [] if errors is None else errors
     try:
         kind = validate_result_metadata(match_data)
     except ValueError as error:
