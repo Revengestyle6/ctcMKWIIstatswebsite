@@ -2714,17 +2714,18 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
         ) : null}
         <section className="mb-5 rounded-lg border border-white/10 bg-zinc-950/85 p-4 shadow-2xl">
           <h2 className="mb-3 text-xl font-bold">Additional Metadata</h2>
-          {selectionMessage && (
-            <p role="status" className="mb-3 text-sm text-gray-300">
-              {selectionMessage}
-            </p>
-          )}
+          {selectionMessage &&
+            selectionMessage !== "Choose both teams before submitting for review." && (
+              <p role="status" className="mb-3 text-sm text-gray-300">
+                {selectionMessage}
+              </p>
+            )}
           <div className="grid gap-3 md:grid-cols-4">
             {fixture ? (
               <>
                 <div className="text-sm font-semibold text-gray-200">
-                  <span>Host</span>
-                  <ReadOnlyControl label="Host" locked value={fixture.host.toUpperCase()} />
+                  <span>Host league</span>
+                  <ReadOnlyControl label="Host league" locked value={fixture.host.toLowerCase()} />
                 </div>
                 <div className="text-sm font-semibold text-gray-200">
                   <span>Tournament</span>
@@ -2883,13 +2884,13 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                     : compiled.match_label || "Waiting for match number and teams"
                 }
               />
-              <span className="mt-1 block text-xs text-gray-400">
-                {fixture
-                  ? "From the published schedule"
-                  : match.match_label?.trim()
+              {!fixture && (
+                <span className="mt-1 block text-xs text-gray-400">
+                  {match.match_label?.trim()
                     ? "Uses the loaded label and the current match number"
                     : "Generated automatically from the match number and team tags"}
-              </span>
+                </span>
+              )}
             </div>
             {!fixture && (
               <>
@@ -3189,34 +3190,37 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                 <>
                   <label className="text-sm font-semibold text-gray-200">
                     Match data coverage
-                    <select
-                      disabled={isEvent}
-                      aria-label="Match data coverage"
-                      value={match.score_source ?? "accounted"}
-                      className={inputClass}
-                      onChange={(event) => {
-                        const source = event.target.value as "accounted" | "unaccounted";
-                        if (
-                          (hasAggregateScores(match) ||
-                            races.some(
-                              (race) =>
-                                race.placements.some(Boolean) ||
-                                race.unplacedResults.length ||
-                                race.missingPlayerResults.length
-                            )) &&
-                          !window.confirm(
-                            "Changing match data coverage clears the score entries. Continue?"
+                    {isEvent ? (
+                      <ReadOnlyControl label="Match data coverage" locked value="Full coverage" />
+                    ) : (
+                      <select
+                        aria-label="Match data coverage"
+                        value={match.score_source ?? "accounted"}
+                        className={inputClass}
+                        onChange={(event) => {
+                          const source = event.target.value as "accounted" | "unaccounted";
+                          if (
+                            (hasAggregateScores(match) ||
+                              races.some(
+                                (race) =>
+                                  race.placements.some(Boolean) ||
+                                  race.unplacedResults.length ||
+                                  race.missingPlayerResults.length
+                              )) &&
+                            !window.confirm(
+                              "Changing match data coverage clears the score entries. Continue?"
+                            )
                           )
-                        )
-                          return;
-                        const next = resetScoreEntries(match, source);
-                        setMatch(next);
-                        setRaces(racesFromMatch(next));
-                      }}
-                    >
-                      <option value="accounted">Full coverage</option>
-                      <option value="unaccounted">Limited coverage</option>
-                    </select>
+                            return;
+                          const next = resetScoreEntries(match, source);
+                          setMatch(next);
+                          setRaces(racesFromMatch(next));
+                        }}
+                      >
+                        <option value="accounted">Full coverage</option>
+                        <option value="unaccounted">Limited coverage</option>
+                      </select>
+                    )}
                   </label>
                   {unaccounted ? (
                     <label className="text-sm font-semibold text-gray-200">
@@ -3247,16 +3251,19 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
               {!specialResult ? (
                 <label className="text-sm font-semibold text-gray-200">
                   Format
-                  <select
-                    disabled={isEvent}
-                    value={match.format ?? "5v5"}
-                    onChange={(e) => updateMatch({ format: e.target.value })}
-                    className={inputClass}
-                  >
-                    <option>5v5</option>
-                    <option>4v4</option>
-                    <option>FFA</option>
-                  </select>
+                  {isEvent ? (
+                    <ReadOnlyControl label="Format" locked value="5v5" />
+                  ) : (
+                    <select
+                      value={match.format ?? "5v5"}
+                      onChange={(e) => updateMatch({ format: e.target.value })}
+                      className={inputClass}
+                    >
+                      <option>5v5</option>
+                      <option>4v4</option>
+                      <option>FFA</option>
+                    </select>
+                  )}
                 </label>
               ) : null}
               {!specialResult ? (
