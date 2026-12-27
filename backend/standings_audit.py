@@ -11,9 +11,13 @@ from player_role_analytics import (
     valid_race_score,
 )
 from sqlalchemy import select
-from standings_service import LEADERBOARD_ROLES, _player_leaderboard
+from standings_service import (
+    LEADERBOARD_ROLES,
+    _player_leaderboard,
+    leaderboard_aggregates,
+    league_round_matches,
+)
 from stats_queries import _get_scope
-from unaccounted_matches import aggregate_player_rows
 
 
 def _role_totals():
@@ -33,9 +37,23 @@ def _review_flags(*, room_size, dc, role, dominant_role):
     return flags
 
 
-def get_standings_audit(session, *, league, season, division, player_id, team_season_entry_id):
+def get_standings_audit(
+    session,
+    *,
+    league,
+    season,
+    division,
+    player_id,
+    team_season_entry_id,
+    leaderboard_round="regular",
+):
     scope = _get_scope(session, season=season, division=division, league_code=league)
-    leaderboard = _player_leaderboard(session, scope, {})
+    selected = league_round_matches(session, scope, leaderboard_round)
+    return audit_entry(session, scope, player_id, team_season_entry_id, selected, leaderboard_round)
+
+
+def audit_entry(session, scope, player_id, team_season_entry_id, selected, stage):
+    leaderboard = _player_leaderboard(session, scope, {}, selected_matches=selected)
     player = next(
         (
             row
@@ -45,7 +63,7 @@ def get_standings_audit(session, *, league, season, division, player_id, team_se
         None,
     )
     if player is None:
-        raise ValueError("Player entry is not part of this division's leaderboard.")
+        raise ValueError("Player entry is not part of this round.")
 
     # Include the team's matches even when the selected player did not participate:
     # those races still contribute to the eligibility denominator.
@@ -53,9 +71,15 @@ def get_standings_audit(session, *, league, season, division, player_id, team_se
         select(Match)
         .join(MatchTeam, MatchTeam.match_id == Match.match_id)
         .where(
-            Match.season_id == scope.season_id,
-            Match.division_id == scope.division_id,
-            Match.match_type == "regular",
+            *(
+                (Match.match_id.in_(selected),)
+                if selected is not None
+                else (
+                    Match.season_id == scope.season_id,
+                    Match.division_id == scope.division_id,
+                    Match.match_type == "regular",
+                )
+            ),
             Match.result_type == "played",
             MatchTeam.team_season_entry_id == team_season_entry_id,
         )
@@ -77,7 +101,9 @@ def get_standings_audit(session, *, league, season, division, player_id, team_se
         by_race[result.race_id].append(result)
     confirmed = confirmed_5v5_race_ids(session, results)
     excluded = analytics_excluded_race_ids(session)
-    aggregates = aggregate_player_rows(session, scope, team_season_entry_id=team_season_entry_id)
+    aggregates = leaderboard_aggregates(
+        session, scope, selected, team_season_entry_id=team_season_entry_id
+    )
     aggregate_by_match = defaultdict(list)
     for row in aggregates:
         aggregate_by_match[row.match_id].append(row)
@@ -104,7 +130,8 @@ def get_standings_audit(session, *, league, season, division, player_id, team_se
     for match in matches:
         audit_matches[match.match_id] = {
             "match_id": match.match_id,
-            "match_number": match.match_number,
+            "match_number": match.series_match_number or match.match_number,
+            "match_type": match.match_type,
             "label": match.match_label,
             "teams": teams_by_match[match.match_id],
             "source": "unaccounted" if match.match_id in aggregate_by_match else "accounted",
@@ -202,6 +229,7 @@ def get_standings_audit(session, *, league, season, division, player_id, team_se
             for field in ("points", "races"):
                 totals[role][field] += match["roles"][role][field]
     return {
+        "round": stage,
         "player": player,
         "team_races": sum(match["team_races"] for match in audit_matches.values()),
         "team_gps": player["team_gps"],

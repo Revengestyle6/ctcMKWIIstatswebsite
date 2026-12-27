@@ -157,6 +157,11 @@ class TournamentIsolation(unittest.TestCase):
             save(paths[0], edit)
             self.assertEqual(client.post(paths[0], headers=headers, json=edit).status_code, 400)
             self.assertEqual(client.get(paths[1], headers=headers).json, second)
+            for path in paths:
+                draft = path.replace("/admin", "")
+                self.assertEqual(client.get(draft).status_code, 404)
+                self.assertEqual(client.get(draft + "/stats").status_code, 404)
+                self.assertEqual(client.get(draft.rsplit("/", 1)[0]).json, [])
             with db.SessionLocal.begin() as session:
                 teams = [Team(canonical_name=f"Field {n}", canonical_tag=f"T{n}") for n in range(8)]
                 session.add_all(teams)
@@ -461,6 +466,9 @@ class TournamentIsolation(unittest.TestCase):
             official = construct()
             self.assertTrue(official["group_complete"])
             self.assertEqual(official["seeds"], [])
+            projected = client.get(public).json
+            self.assertTrue(all(projected["series"][0]["teams"]))
+            self.assertEqual(projected["seeds"], [])
             self.assertEqual([row["wins"] for row in official["table"]], list(range(7, -1, -1)))
             body = dict(revision=3, review=official["review"], config=official["config"])
             construct("confirm", 400, **(body | {"review": "stale"}))
@@ -485,6 +493,10 @@ class TournamentIsolation(unittest.TestCase):
             edited = construct("save", revision=4, config=rescheduled, reason="Quarterfinals moved")
             self.assertEqual(edited["changes"], [other])
             self.assertEqual(edited["published_revision"], 3)
+            self.assertEqual(client.get(public).json["calendar"], live["calendar"])
+            self.assertEqual(
+                client.get(public + "?league=" + paths[1].split("/")[-2]).status_code, 400
+            )
             self.assertEqual(edited["ids"], live["ids"])
             test = construct(
                 "simulate",
@@ -505,6 +517,7 @@ class TournamentIsolation(unittest.TestCase):
                 review=construct()["review"],
             )
             self.assertEqual(revised["published_revision"], 6)
+            self.assertEqual(client.get(public).json["calendar"], revised["calendar"])
             self.assertEqual(revised["changes"], [])
             self.assertEqual(revised["ids"], live["ids"])
             self.assertEqual(revised["standings_revision"], 3)
@@ -576,6 +589,50 @@ class TournamentIsolation(unittest.TestCase):
             self.assertEqual(decision.status_code, 200, decision.data)
             self.assertTrue(decision.json["applied"])
             self.assertEqual(client.get(public + "/entry").json["revision"], 14)
+            for url, count in [(public, 28), (other_public, 1)]:
+                response = client.get(url)
+                self.assertEqual(response.status_code, 200, response.data[:150])
+                payload = response.json
+                self.assertEqual(len(payload["matches"]), count)
+                self.assertEqual(sum(t["played"] for t in payload["table"]), count * 2)
+                self.assertNotIn("races", payload["matches"][0])
+                totals = client.get(url + "/stats").json
+                races = totals["races"]
+                self.assertEqual(
+                    sum(r["points"] for r in totals["players"] if r["role"] == "all"),
+                    count * 12 * 61,
+                )
+                self.assertEqual(client.get(url + "/stats?round=playoffs").json["races"], [])
+                self.assertEqual(client.get(url + "/stats?minimum=1/0").status_code, 400)
+                self.assertEqual(len(races), count * 12)
+                self.assertEqual(
+                    sum(p["points"] for race in races for p in race["players"]), count * 12 * 61
+                )
+                self.assertNotIn("friend_code", response.text)
+                self.assertNotIn("reason", payload)
+                self.assertEqual(client.get(url + "?season=s2").status_code, 400)
+                host = url.rsplit("/", 1)[0]
+                active_cards = {e["slug"]: e["status"] for e in client.get(host).json}
+                self.assertEqual(active_cards[url.split("/")[-1]], "in progress")
+            for scope, other in [(public, other_public), (other_public, public)]:
+                board = client.get(scope + "/stats?summary=1").json["leaderboard"][0]
+                lookup = dict(
+                    player_id=board["player_id"], team_season_entry_id=board["team_season_entry_id"]
+                )
+                self.assertEqual(client.get(other + "/audit", query_string=lookup).status_code, 400)
+                mid = client.get(scope).json["matches"][0]["id"]
+                self.assertEqual(len(client.get(scope + f"/stats?match={mid}").json["races"]), 12)
+                self.assertEqual(client.get(other + f"/stats?match={mid}").status_code, 404)
+                self.assertEqual(client.get(other + f"/matches/{mid}").status_code, 404)
+                detail = client.get(scope + f"/matches/{mid}")
+                self.assertEqual(detail.status_code, 200, detail.data[:180])
+                self.assertEqual(len(detail.json["tracks"]), 12)
+                summary = client.get(scope + "/stats?summary=1").json
+                self.assertEqual(summary["races"], [])
+                self.assertEqual(len(summary["leaderboard"]), 40 if scope == public else 10)
+                self.assertEqual(
+                    summary["leaderboard"][0]["team_races"], 84 if scope == public else 12
+                )
             self.assertEqual(baseline(), prior)
 
         with db.SessionLocal() as session:
@@ -845,6 +902,57 @@ class TournamentIsolation(unittest.TestCase):
         third = next(g for g in refreshed["slots"] if g["key"] == slot["key"])
         self.assertEqual(third["number"], 3)
         deciding_id = play(third, refreshed, 20)
+        event_view = client.get(public)
+        self.assertEqual(event_view.status_code, 200, event_view.data[:200])
+        series = next(s for s in event_view.json["series"] if s["key"] == slot["key"])
+        self.assertEqual(sum(series["wins"]), 3)
+        self.assertEqual(series["remaining"], 0)
+        stage = client.get(public + "/stats", query_string={"round": series["round"]}).json
+        for phase in ("round_robin", series["round"], "playoffs", "total"):
+            board = client.get(public + "/stats", query_string={"round": phase, "summary": 1}).json[
+                "leaderboard"
+            ]
+            player = next((p for p in board if p["team_races"] == 52), board[0])
+            args = dict(
+                round=phase,
+                player_id=player["player_id"],
+                team_season_entry_id=player["team_season_entry_id"],
+            )
+            response = client.get(public + "/audit", query_string=args)
+            self.assertEqual(response.status_code, 200, response.data[:180])
+            detail = response.json
+            self.assertEqual(detail["player"], player)
+            self.assertTrue(detail["reconciled"])
+            self.assertEqual(detail["team_races"], player["team_races"])
+            self.assertEqual(detail["round"], phase)
+            self.assertEqual(
+                client.get(
+                    public + "/audit", query_string=args | {"team_season_entry_id": 2147483647}
+                ).status_code,
+                400,
+            )
+            self.assertEqual(
+                client.get(
+                    public + "/audit", query_string=args | {"round": "unpublished"}
+                ).status_code,
+                400,
+            )
+            if phase == series["round"]:
+                self.assertEqual(detail["team_races"], 52)
+                self.assertEqual(len(detail["matches"]), 3)
+                self.assertEqual(max(len(m["races"]) for m in detail["matches"]), 20)
+        self.assertEqual(
+            client.get(public + "/audit", query_string=args | {"season": "s2"}).status_code, 400
+        )
+        self.assertEqual(len(stage["races"]), 52)
+        self.assertEqual(len(client.get(public + "/stats").json["races"]), 388)
+        self.assertEqual(sum(p["races"] for p in stage["players"] if p["role"] == "all"), 520)
+        self.assertTrue(all(p["teamRaces"] == 52 for p in stage["players"]))
+        self.assertEqual(
+            client.get(public + "/stats?round=round_robin").json["players"][0]["teamRaces"], 84
+        )
+        self.assertEqual(client.get(public + "/stats?round=total&round=playoffs").status_code, 400)
+        self.assertEqual(client.get(public + "/stats?division=d1").status_code, 400)
         active = client.get(public + "/entry").json
         other = next(g for g in active["slots"] if not g["blocked"] and g["round"] == slot["round"])
         for n in (1, 2):

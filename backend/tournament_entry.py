@@ -403,7 +403,7 @@ def eligible(member, changes, start):
     active = member.roster_active is not False
     for change in changes:
         if not start and (change["start"] or change["end"]):
-            raise ValueError("Schedule the fixture to resolve dated membership.")
+            raise ValueError("Set the match date to check roster eligibility.")
         if start:
             from datetime import datetime, timezone
 

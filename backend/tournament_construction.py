@@ -318,7 +318,7 @@ def build(session, host, slug, data=None, *, before_slot=None):
         if played:
             for code in played:
                 if view["calendar"][code] != settings["calendar"][code]:
-                    raise ValueError(f"Cannot reschedule occupied fixture {code}.")
+                    raise ValueError(f"Match {code} already has a result and cannot be rescheduled.")
         if action in ("publish", "confirm") and data.get("review") != review:
             raise ValueError("Preview this revision and the latest results before proceeding.")
         if action in ("publish", "confirm") and view["missing"]:

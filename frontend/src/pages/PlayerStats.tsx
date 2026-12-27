@@ -6,6 +6,7 @@ import {
   type PlayerDirectoryEntry,
   prefetchMatchSetVariants,
 } from "../api";
+import { ResultMetrics } from "../components/dashboard/ResultMetrics";
 import { LegacyStatHeader } from "../components/LegacyStatHeader";
 import { MatchSetToggle } from "../components/MatchSetToggle";
 import { RoleModeToggle } from "../components/RoleModeToggle";
@@ -26,6 +27,10 @@ function value(value: number | null, suffix = ""): string {
 }
 
 export default function PlayerStats() {
+  const { tournament } = useLeague();
+  return tournament ? <ResultMetrics event={tournament} /> : <LeaguePlayerStats />;
+}
+function LeaguePlayerStats() {
   const { league, leaguePath } = useLeague();
   const { seasons, divisions, season, division, loadingScope, scopeError, setSeason, setDivision } =
     useSeasonDivision();

@@ -1,5 +1,6 @@
 import type React from "react";
 import { type DivisionOption, formatDivisionName, type SeasonOption } from "../api";
+import { useLeague } from "../context/LeagueContext";
 
 interface SeasonDivisionSelectorProps {
   season: string;
@@ -31,6 +32,7 @@ export default function SeasonDivisionSelector({
     : "flex flex-col gap-4 sm:flex-row";
   const labelClass = `mb-1 block font-semibold ${compact ? "text-xs" : ""}`;
   const selectClass = `rounded-md border border-gray-400 bg-white text-black focus:outline-none focus:ring-2 focus:ring-blue-500 ${compact ? "w-full min-w-0 px-2 py-1.5 text-sm" : "min-w-40 px-4 py-2"}`;
+  if (useLeague().tournament) return <div className={layout}>{children}</div>;
   return (
     <div className={`${layout} ${className}`}>
       <div className={compact ? "min-w-0" : undefined}>

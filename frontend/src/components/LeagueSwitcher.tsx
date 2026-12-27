@@ -1,9 +1,19 @@
+import { Link } from "react-router-dom";
 import { LEAGUE_CODES, LEAGUES } from "../config/leagues";
 import { useLeague } from "../context/LeagueContext";
 import { LeagueLogoImage } from "./LeagueBrand";
 
 export default function LeagueSwitcher({ className = "" }: { className?: string }) {
-  const { league, setLeague } = useLeague();
+  const { league, setLeague, tournament, exitPath } = useLeague();
+  if (tournament)
+    return (
+      <Link
+        className={`rounded-md border border-white/20 bg-white/5 px-2 py-2 text-sm font-semibold league-accent-text transition hover:bg-white/10 focus:outline-none league-focus-ring ${className}`}
+        to={exitPath}
+      >
+        Exit tournament mode
+      </Link>
+    );
 
   return (
     <fieldset
@@ -31,8 +41,20 @@ export default function LeagueSwitcher({ className = "" }: { className?: string 
   );
 }
 
+const homeLogoSize = "h-24 w-24 sm:h-28 sm:w-28";
+
 export function HomeLeagueSelector() {
-  const { league, setLeague } = useLeague();
+  const { league, setLeague, tournament } = useLeague();
+  if (tournament)
+    return (
+      <div className="flex items-center gap-2">
+        <LeagueLogoImage
+          league={league}
+          className="h-[7.5rem] w-[7.5rem] sm:h-[8.75rem] sm:w-[8.75rem]"
+        />
+        <LeagueSwitcher className="absolute right-4 top-3 sm:right-8 sm:top-5" />
+      </div>
+    );
 
   return (
     <fieldset className="flex items-center justify-center" aria-label="Select league">
@@ -57,7 +79,7 @@ export function HomeLeagueSelector() {
                   : "opacity-35 grayscale hover:bg-white/5 hover:opacity-70"
               }`}
             >
-              <LeagueLogoImage league={code} className="h-24 w-24 sm:h-28 sm:w-28" />
+              <LeagueLogoImage league={code} className={homeLogoSize} />
             </button>
           </div>
         );

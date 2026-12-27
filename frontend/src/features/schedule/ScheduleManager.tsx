@@ -295,7 +295,7 @@ function ScheduleDraft({
         <>
           {!data.complete && draft.origin === "historical" ? (
             <p className="text-sm text-amber-200">
-              Some historical fixture placements are unknown.
+              The schedule is incomplete for some past matches.
             </p>
           ) : null}
           <div className="grid items-start gap-2 xl:grid-cols-2">
@@ -331,7 +331,7 @@ function ScheduleDraft({
                     ) : null}
                     {swapTargets.length ? (
                       <select
-                        aria-label={`Swap ${label.toLowerCase()} fixtures`}
+                        aria-label={`Swap ${label.toLowerCase()} matches`}
                         className={smallControlClass}
                         disabled={Boolean(pending)}
                         value=""

@@ -9,6 +9,7 @@ import {
   usePaginatedRows,
 } from "../components/analytics/TablePagination";
 import { DashboardShell, MetricGrid } from "../components/dashboard/DashboardPrimitives";
+import { ResultMetrics } from "../components/dashboard/ResultMetrics";
 import { useLeague } from "../context/LeagueContext";
 import { useSeasonDivision } from "../hooks/useSeasonDivision";
 import {
@@ -346,6 +347,10 @@ function FrequencyMarginPlot({
 }
 
 export default function TrackAnalyticsPage() {
+  const { tournament } = useLeague();
+  return tournament ? <ResultMetrics event={tournament} /> : <LeagueTrackAnalyticsPage />;
+}
+function LeagueTrackAnalyticsPage() {
   const { league, leaguePath } = useLeague();
   const [params, setParams] = useSearchParams();
   const initialSeason = params.get("season") ?? "";

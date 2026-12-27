@@ -197,7 +197,7 @@ export default function TournamentConstruction({
         <fieldset disabled={busy} className="grid min-w-0 gap-3">
           <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-gray-300">
             <b>{view.teams.length} teams</b>
-            <span>{view.config.fixtures.length} group fixtures</span>
+            <span>{view.config.fixtures.length} group matches</span>
             <span>{view.series.length} series</span>
             <span>{view.byes.length} byes</span>
             <span>
@@ -337,7 +337,7 @@ export default function TournamentConstruction({
               <div className="flex flex-wrap gap-2">
                 {view.teams.map((t) => (
                   <span key={t.id} className="rounded bg-white/5 px-2 py-1 text-sm">
-                    {t.tag} · {view.loads[t.id] ?? 0} fixtures
+                    {t.tag} · {view.loads[t.id] ?? 0} matches
                   </span>
                 ))}
               </div>

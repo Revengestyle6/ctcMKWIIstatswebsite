@@ -389,9 +389,9 @@ def validate_generated_hosting(document):
     for week in document["weeks"]:
         for fixture in week["fixtures"]:
             if not fixture["sides_known"]:
-                raise ValueError("Every generated fixture needs a home and away team.")
+                raise ValueError("Every generated match needs a home and away team.")
             home, away = fixture["teams"]
             balance[home] += 1
             balance[away] -= 1
     if any(balance.values()):
-        raise ValueError("Each team must host half of its fixtures in a generated schedule.")
+        raise ValueError("Each team must host half of its matches in a generated schedule.")

@@ -12,6 +12,7 @@ from models import (
     RacePlayerResult,
     Team,
     TeamSeasonEntry,
+    Tournament,
     UnaccountedMatch,
 )
 from player_dashboard_stats import team_logo_urls_for_entries
@@ -282,7 +283,52 @@ def _leaderboard_player(player_id, entry_id, team_id, tag, status):
     }
 
 
-def _player_leaderboard(session, scope, records):
+def leaderboard_aggregates(session, scope, selected_matches, *, team_season_entry_id=None):
+    if isinstance(scope, Tournament):
+        return []
+    return aggregate_player_rows(
+        session,
+        scope,
+        match_set="regular" if selected_matches is None else "all",
+        match_ids=selected_matches,
+        team_season_entry_id=team_season_entry_id,
+    )
+
+
+def league_round_matches(session, scope, stage, playoff_data=None):
+    """None uses the original regular-season filter. An empty set selects no matches."""
+    if stage == "regular":
+        return None
+    if playoff_data is None:
+        playoff_data = list_playoff_series(
+            league_code=scope.league_code,
+            season=scope.season_code,
+            division=scope.division_code,
+            session=session,
+        )
+    rounds = {series["stage"] for series in playoff_data["series"]}
+    if stage not in {"total", "playoffs", *rounds}:
+        raise ValueError("Unknown leaderboard round.")
+    selected = {
+        match["match_id"]
+        for series in playoff_data["series"]
+        if stage in {"total", "playoffs", series["stage"]}
+        for match in series["matches"]
+    }
+    if stage == "total":
+        selected.update(
+            session.scalars(
+                select(Match.match_id).where(
+                    Match.season_id == scope.season_id,
+                    Match.division_id == scope.division_id,
+                    Match.match_type == "regular",
+                )
+            )
+        )
+    return selected
+
+
+def _player_leaderboard(session, scope, records, *, selected_matches=None):
     excluded_races = analytics_excluded_race_ids(session)
     rows = session.execute(
         select(
@@ -303,9 +349,15 @@ def _player_leaderboard(session, scope, records):
         )
         .join(Player, Player.player_id == RacePlayerResult.player_id)
         .where(
-            Match.season_id == scope.season_id,
-            Match.division_id == scope.division_id,
-            Match.match_type == "regular",
+            *(
+                (Match.match_id.in_(selected_matches),)
+                if selected_matches is not None
+                else (
+                    Match.season_id == scope.season_id,
+                    Match.division_id == scope.division_id,
+                    Match.match_type == "regular",
+                )
+            ),
             Match.result_type == "played",
         )
         .order_by(Race.match_id, Race.race_number)
@@ -344,7 +396,7 @@ def _player_leaderboard(session, scope, records):
         canonical_names[result.player_id] = row.canonical_name
 
     aggregate_team_matches = {}
-    aggregate_rows = aggregate_player_rows(session, scope)
+    aggregate_rows = leaderboard_aggregates(session, scope, selected_matches)
     for row in aggregate_rows:
         score = row.UnaccountedPlayerScore
         entry_id = row.team_season_entry_id
@@ -366,7 +418,10 @@ def _player_leaderboard(session, scope, records):
         aggregate_team_races[entry_id] += count
 
     display_names = _display_names_for_players(
-        session, canonical_names.keys(), canonical_names, league_code=scope.league_code
+        session,
+        canonical_names.keys(),
+        canonical_names,
+        league_code=scope.host if isinstance(scope, Tournament) else scope.league_code,
     )
     leaderboard = []
     for data in player_data.values():
@@ -446,7 +501,7 @@ def regular_match_rows(session, season_id, division_id):
     ).all()
 
 
-def get_division_standings(session, *, league, season, division):
+def get_division_standings(session, *, league, season, division, leaderboard_round="regular"):
     scope = _get_scope(session, season=season, division=division, league_code=league)
     division_record = session.get(Division, scope.division_id)
     conference_rows = session.scalars(
@@ -609,7 +664,11 @@ def get_division_standings(session, *, league, season, division):
         }
         for index, record in enumerate(qualifiers, start=1)
     ]
-    leaderboard = _player_leaderboard(session, scope, records)
+    playoff_data = list_playoff_series(
+        league_code=league, season=scope.season_code, division=scope.division_code, session=session
+    )
+    selected = league_round_matches(session, scope, leaderboard_round, playoff_data)
+    leaderboard = _player_leaderboard(session, scope, records, selected_matches=selected)
     return {
         "league": league,
         "season": scope.season_code,
@@ -664,10 +723,5 @@ def get_division_standings(session, *, league, season, division):
         },
         "matches": matches,
         "leaderboard": leaderboard,
-        "playoffs": list_playoff_series(
-            league_code=league,
-            season=scope.season_code,
-            division=scope.division_code,
-            session=session,
-        ),
+        "playoffs": playoff_data,
     }

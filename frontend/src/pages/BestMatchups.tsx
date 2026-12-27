@@ -1,7 +1,7 @@
-import type React from "react";
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { fetchCachedJson, fetchJson, prefetchMatchSetVariants } from "../api";
+import { ResultMetrics } from "../components/dashboard/ResultMetrics";
 import { LegacyStatHeader } from "../components/LegacyStatHeader";
 import { MatchSetToggle } from "../components/MatchSetToggle";
 import SeasonDivisionSelector from "../components/SeasonDivisionSelector";
@@ -56,7 +56,11 @@ function normalizeTracks(raw: unknown): TrackStat[] {
     .filter((track): track is TrackStat => Boolean(track?.track));
 }
 
-export default function BestMatchups(): React.JSX.Element {
+export default function BestMatchups() {
+  const { tournament } = useLeague();
+  return tournament ? <ResultMetrics event={tournament} /> : <LeagueBestMatchups />;
+}
+function LeagueBestMatchups() {
   const { league } = useLeague();
   const { seasons, divisions, season, division, loadingScope, scopeError, setSeason, setDivision } =
     useSeasonDivision();

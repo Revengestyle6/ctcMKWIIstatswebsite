@@ -304,7 +304,10 @@ class DivisionScheduleWorkflowTests(unittest.TestCase):
         with self.sessions() as session:
             match = session.get(Match, award["match_id"])
             source = session.get(SourceFile, match.source_file_id)
-            self.assertIn(b"fixture", self.storage.read(source.storage_object_key))
+            self.assertIn(
+                f"Scheduled match {approved['fixture']}:".encode(),
+                self.storage.read(source.storage_object_key),
+            )
             self.assertEqual(session.get(type(queued), queued.submission_id).status, "pending")
             self.assertEqual(session.get(TeamSeasonEntry, opponent).competition_status, "active")
         self.assertIn(approved["fixture"], self.public()["results"])

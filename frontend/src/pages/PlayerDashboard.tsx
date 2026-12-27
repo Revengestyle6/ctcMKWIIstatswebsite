@@ -19,6 +19,7 @@ import {
   PlayerTracksView,
   TabState,
 } from "../components/dashboard/DashboardTabViews";
+import { ResultMetrics } from "../components/dashboard/ResultMetrics";
 import { MatchSetToggle } from "../components/MatchSetToggle";
 import { RoleModeToggle } from "../components/RoleModeToggle";
 import { UnaccountedContribution, UnaccountedToggle } from "../components/UnaccountedToggle";
@@ -44,6 +45,10 @@ function signedValue(value: number): string {
 }
 
 export default function PlayerDashboard() {
+  const { tournament } = useLeague();
+  return tournament ? <ResultMetrics event={tournament} /> : <LeaguePlayerDashboard />;
+}
+function LeaguePlayerDashboard() {
   const { league, leaguePath, config } = useLeague();
   const navigate = useNavigate();
   const { playerId = "" } = useParams();

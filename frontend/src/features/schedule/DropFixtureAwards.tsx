@@ -38,7 +38,7 @@ export default function DropFixtureAwards({
     try {
       setPreview(await fetchJson<AwardPreview>(endpoint));
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Could not preview fixture awards.");
+      setMessage(error instanceof Error ? error.message : "Could not preview match awards.");
     } finally {
       setBusy(false);
     }
@@ -57,7 +57,7 @@ export default function DropFixtureAwards({
       setPreview(null);
       onAwarded();
       const repair = response.awards.filter((award) => award.archive_status !== "complete").length;
-      const saved = `Recorded ${response.awards.length} fixture ${response.awards.length === 1 ? "award" : "awards"}.`;
+      const saved = `Recorded ${response.awards.length} match ${response.awards.length === 1 ? "award" : "awards"}.`;
       setMessage(repair ? `${saved} ${repair} require archive reconciliation.` : saved);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Could not record the selected awards.");
@@ -69,13 +69,13 @@ export default function DropFixtureAwards({
   return (
     <div className="mt-3 space-y-2 border-t border-white/10 pt-3 text-sm">
       <button type="button" disabled={busy} className={buttonClass} onClick={() => void review()}>
-        Review remaining fixtures
+        Review remaining matches
       </button>
       {preview && !preview.fixtures.length ? (
         <p className="text-gray-300">
           {preview.revision === null
             ? "This division has no published schedule."
-            : "This team has no open fixtures in the published schedule."}
+            : "This team has no remaining matches in the published schedule."}
         </p>
       ) : null}
       {preview?.fixtures.map((item) => (

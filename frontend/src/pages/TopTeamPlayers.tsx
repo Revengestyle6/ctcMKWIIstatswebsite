@@ -1,7 +1,7 @@
-import type React from "react";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { fetchCachedJson, fetchJson, fetchTeamScopes, prefetchMatchSetVariants } from "../api";
+import { ResultMetrics } from "../components/dashboard/ResultMetrics";
 import { LegacyStatHeader } from "../components/LegacyStatHeader";
 import { MatchSetToggle } from "../components/MatchSetToggle";
 import { RoleModeToggle } from "../components/RoleModeToggle";
@@ -16,7 +16,11 @@ function value(valueToFormat: number | null, suffix = ""): string {
   return valueToFormat === null ? "-" : `${valueToFormat}${suffix}`;
 }
 
-export default function TopTeamPlayers(): React.JSX.Element {
+export default function TopTeamPlayers() {
+  const { tournament } = useLeague();
+  return tournament ? <ResultMetrics event={tournament} /> : <LeagueTopTeamPlayers />;
+}
+function LeagueTopTeamPlayers() {
   const { league } = useLeague();
   const { seasons, divisions, season, division, loadingScope, scopeError, setSeason, setDivision } =
     useSeasonDivision();

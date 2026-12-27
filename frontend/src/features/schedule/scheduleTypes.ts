@@ -1,6 +1,9 @@
 import type { CompetitionStatus } from "../../api";
 
 export type Fixture = {
+  links?: { id: number; label: string }[];
+  time?: string;
+  series?: string;
   id: string;
   number: number;
   teams: [number, number];
@@ -9,6 +12,7 @@ export type Fixture = {
 };
 
 export type ScheduleWeek = {
+  title?: string;
   start_date: string | null;
   fixtures: Fixture[];
   byes: Array<{ entry: number; numbers: number[] }>;

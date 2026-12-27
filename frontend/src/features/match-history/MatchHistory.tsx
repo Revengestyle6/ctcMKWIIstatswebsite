@@ -30,7 +30,7 @@ import {
 } from "./matchHistoryViews";
 
 export default function MatchHistory(): React.JSX.Element {
-  const { league } = useLeague();
+  const { league, tournament } = useLeague();
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedSeason = searchParams.get("season") ?? "";
   const requestedDivision = searchParams.get("division") ?? "";
@@ -57,6 +57,10 @@ export default function MatchHistory(): React.JSX.Element {
     let cancelled = false;
     async function loadTeams() {
       if (!season || !division) return;
+      if (tournament) {
+        setTeams(tournament.teams.map((t) => t.tag));
+        return;
+      }
       setTeams([]);
       setSelectedTeam("");
       try {
@@ -71,7 +75,7 @@ export default function MatchHistory(): React.JSX.Element {
     return () => {
       cancelled = true;
     };
-  }, [league, season, division]);
+  }, [tournament, league, season, division]);
 
   useEffect(() => {
     let cancelled = false;
@@ -80,6 +84,42 @@ export default function MatchHistory(): React.JSX.Element {
       setLoadingMatches(true);
       setError("");
       try {
+        if (tournament) {
+          const games: MatchSummary[] = tournament.matches.flatMap((game) => {
+            const series = tournament.series.find((s) => s.key === game.key);
+            const tags = Object.keys(game.scores).map(
+              (id) => tournament.teams.find((t) => t.id === Number(id))?.tag ?? "TBD"
+            );
+            if (selectedTeam && !tags.includes(selectedTeam)) return [];
+            return [
+              {
+                match_id: game.id,
+                match_type: series ? "playoff" : "regular",
+                result_type: "played",
+                match_number:
+                  tournament.fixtures.find((f) => f.key === game.key)?.meeting ?? game.number,
+                playoff_series_id: null,
+                series_match_number: series ? game.number : null,
+                playoff_stage: null,
+                playoff_series_number: null,
+                playoff_semifinal_series_count: null,
+                label: series ? tournament.rounds[series.round].name : "Group stage",
+                races: game.count,
+                teams: tags.join(" vs "),
+                scores: Object.values(game.scores).join(" – "),
+                team_statuses: ["active", "active"],
+                import_status: "imported",
+                review_notes: null,
+              },
+            ];
+          });
+          setMatches(games);
+          if (requestedMatchId && !games.some((game) => game.match_id === requestedMatchId)) {
+            setSelectedMatchId(null);
+            setError("Match unavailable in this tournament.");
+          } else setSelectedMatchId(requestedMatchId ?? games[0]?.match_id ?? null);
+          return;
+        }
         const [data, seriesData] = await Promise.all([
           fetchCachedJson<MatchSummary[]>("/api/matches", {
             league,
@@ -130,10 +170,20 @@ export default function MatchHistory(): React.JSX.Element {
     return () => {
       cancelled = true;
     };
-  }, [league, season, division, selectedTeam, requestedMatchId, matchSet, setSearchParams]);
+  }, [
+    tournament,
+    league,
+    season,
+    division,
+    selectedTeam,
+    requestedMatchId,
+    matchSet,
+    setSearchParams,
+  ]);
 
   useEffect(() => {
     if (!season || !division) return;
+    if (tournament) return;
     for (const candidate of MATCH_SETS) {
       if (candidate === matchSet) continue;
       void fetchCachedJson<MatchSummary[]>("/api/matches", {
@@ -144,7 +194,7 @@ export default function MatchHistory(): React.JSX.Element {
         match_set: candidate,
       });
     }
-  }, [league, season, division, selectedTeam, matchSet]);
+  }, [tournament, league, season, division, selectedTeam, matchSet]);
 
   useEffect(() => {
     let cancelled = false;
@@ -153,7 +203,11 @@ export default function MatchHistory(): React.JSX.Element {
       setLoadingDetail(true);
       setError("");
       try {
-        const data = await fetchJson<MatchDetail>(`/api/matches/${selectedMatchId}`, { league });
+        const data = tournament
+          ? await fetchJson<MatchDetail>(
+              `/api/tournaments/${league}/${tournament.slug}/matches/${selectedMatchId}`
+            )
+          : await fetchJson<MatchDetail>(`/api/matches/${selectedMatchId}`, { league });
         if (!cancelled) setMatchDetail(data);
       } catch (_err) {
         if (!cancelled) setError("Failed to load match.");
@@ -165,7 +219,7 @@ export default function MatchHistory(): React.JSX.Element {
     return () => {
       cancelled = true;
     };
-  }, [league, selectedMatchId]);
+  }, [tournament, league, selectedMatchId]);
 
   const selectedSummary = useMemo(
     () => matches.find((match) => match.match_id === selectedMatchId) ?? null,
@@ -225,17 +279,19 @@ export default function MatchHistory(): React.JSX.Element {
             </select>
           </div>
 
-          <MatchSetToggle
-            value={matchSet}
-            disabled={loadingMatches}
-            onChange={(value) => {
-              const next = new URLSearchParams(searchParams);
-              if (value === "regular") next.delete("match_set");
-              else next.set("match_set", value);
-              next.delete("match");
-              setSearchParams(next, { replace: true });
-            }}
-          />
+          {!tournament && (
+            <MatchSetToggle
+              value={matchSet}
+              disabled={loadingMatches}
+              onChange={(value) => {
+                const next = new URLSearchParams(searchParams);
+                if (value === "regular") next.delete("match_set");
+                else next.set("match_set", value);
+                next.delete("match");
+                setSearchParams(next, { replace: true });
+              }}
+            />
+          )}
 
           <div className="min-w-72 flex-1">
             <label htmlFor="match-selection" className="block font-semibold mb-1">
@@ -245,11 +301,19 @@ export default function MatchHistory(): React.JSX.Element {
               id="match-selection"
               className="w-full rounded-md border border-gray-400 bg-white px-4 py-2 text-black focus:outline-none focus:ring-2 focus:ring-blue-500"
               value={selectedMatchId ?? ""}
-              onChange={(event) => setSelectedMatchId(Number(event.target.value))}
+              onChange={(event) => {
+                if (tournament) {
+                  const next = new URLSearchParams(searchParams);
+                  next.set("match", event.target.value);
+                  setSearchParams(next);
+                } else setSelectedMatchId(Number(event.target.value));
+              }}
               disabled={loadingMatches || matches.length === 0}
             >
               {matches.map((match) => {
-                const roundLabel = matchRoundLabel(match);
+                const roundLabel = tournament
+                  ? `${match.label} M${match.match_number}`
+                  : matchRoundLabel(match);
                 return (
                   <option key={match.match_id} value={match.match_id}>
                     {roundLabel ? `${roundLabel} - ` : ""}
@@ -327,8 +391,11 @@ export default function MatchHistory(): React.JSX.Element {
               <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
                 <div>
                   <p className="text-sm uppercase tracking-wide text-blue-200">
-                    {displayedMatchDetail.season.toUpperCase()} /{" "}
-                    {displayedMatchDetail.division.toUpperCase()}
+                    {tournament
+                      ? tournament.name
+                      : displayedMatchDetail.season.toUpperCase() +
+                        " / " +
+                        displayedMatchDetail.division.toUpperCase()}
                     {displayedMatchDetail.match_type === "playoff" ? (
                       <>
                         {detailPlayoffSeriesLabel ? ` / ${detailPlayoffSeriesLabel}` : ""}

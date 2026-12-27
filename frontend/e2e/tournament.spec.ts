@@ -382,3 +382,374 @@ test("review editor keeps five GPs and submits only the previewed fixture", asyn
   await page.getByText("Accept result", { exact: true }).click();
   await expect.poll(() => accepted).toBe(true);
 });
+
+test("published events reuse home, standings and schedule across mobile navigation and history", async ({
+  page,
+}) => {
+  const card = {
+    name: "Island Cup",
+    host: "ctc",
+    slug: "islands",
+    accent: "#468ee1",
+    id: 11,
+    status: "in progress",
+  };
+  const root = "/api/tournaments/ctc";
+  const teams = [
+    { id: 8, name: "Island East", tag: "East" },
+    { id: 9, name: "Island West", tag: "West" },
+  ];
+  const matches = [
+    {
+      key: "G",
+      id: 44,
+      number: 1,
+      scores: { 8: 400, 9: 332 },
+      penalties: {},
+      standings: { 8: 3, 9: 0 },
+      count: 12,
+    },
+  ];
+  const view = {
+    ...card,
+    points: { win: 5, draw: 3, bonus: 2, threshold: 15 },
+    teams,
+    matches,
+    qualifiers: 2,
+    table: teams.map((t, i) => ({
+      team_season_entry_id: t.id,
+      name: t.name,
+      played: 1,
+      rank: i + 1,
+      wins: 1 - i,
+      ties: 0,
+      losses: i,
+      points_for: 400,
+      points_against: 332,
+      point_differential: 68,
+      standings_points: 3,
+      bonus_points: 0,
+      head_to_head_differential: 0,
+    })),
+    rounds: {
+      QF: { name: "Quarterfinals", best_of: 3 },
+      SF: { name: "Semifinals", best_of: 3 },
+      R1: { name: "Final", best_of: 3 },
+    },
+    series: [
+      ...[
+        ["QF", 2],
+        ["QF", 4],
+        ["SF", 1],
+        ["SF", 2],
+      ].map(([round, position]) => ({
+        key: `${round}-${position}`,
+        round,
+        position,
+        teams: [null, null],
+        sources: ["S3", "S6"],
+        wins: [0, 0],
+        remaining: 3,
+      })),
+      {
+        key: "F",
+        round: "R1",
+        position: 1,
+        teams: [null, null],
+        sources: ["S1", "S2"],
+        wins: [0, 0],
+        remaining: 3,
+      },
+    ],
+    fixtures: [{ home: 8, away: 9, key: "G", meeting: 1 }],
+    byes: [],
+    seeds: [8, 9],
+    zone: "UTC",
+    calendar: {},
+  };
+  await page.route(`**${root}`, (route) => route.fulfill({ json: [card] }));
+  await page.route(`**${root}/islands`, (route) => route.fulfill({ json: view }));
+  const leaderboard = [
+    {
+      player_id: 99,
+      name: "Coral",
+      team_id: 8,
+      team_season_entry_id: 8,
+      team_tag: "East",
+      runner_eligible: true,
+      runner_gp_average: 36.67,
+      runner_points: 110,
+      team_status: "active",
+      bagger_points: 0,
+      bagger_races: 0,
+      bagger_gps_played: 0,
+      bagger_gp_average: null,
+      bagger_eligible: false,
+      team_gps: 3,
+      runner_gps_played: 3,
+      runner_races: 12,
+      team_races: 12,
+    },
+  ];
+  await page.route(`**${root}/islands/stats?*`, (route) =>
+    route.fulfill({
+      json: {
+        leaderboard,
+        players: [
+          {
+            team: 8,
+            id: 99,
+            name: "Coral",
+            points: 110,
+            races: 12,
+            teamRaces: 12,
+            role: "runner",
+            eligible: true,
+            average: 36.67,
+          },
+        ],
+        races: [
+          {
+            match: 44,
+            number: 1,
+            trackId: 1,
+            track: "Island Circuit",
+            players: [{ team: 8, id: 99, name: "Coral", points: 10 }],
+          },
+        ],
+      },
+    })
+  );
+  await page.route(`**${root}/islands/audit?*`, (route) =>
+    route.fulfill({
+      json: {
+        player: leaderboard[0],
+        team_races: 12,
+        team_gps: 3,
+        required_gps: 2,
+        required_races: 8,
+        dominant_role: "runner",
+        role_history: { runner: 12, bagger: 0 },
+        flagged_races: 0,
+        unknown_role_races: 0,
+        reconciled: true,
+        matches: [],
+      },
+    })
+  );
+  await page.goto("/?league=ctc");
+  await page.getByRole("link", { name: /Island Cup/ }).click();
+  await expect(page.getByRole("heading", { name: /Island Cup Statistics/ })).toBeVisible();
+  await page.locator('main a[href^="/standings?"]').first().click();
+  await expect(page.getByText("Playoff Bracket", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("5 for a win · 3 for a tie · 2 for a loss by 15 or fewer")
+  ).toBeVisible();
+  await expect(page.getByText("Playoffs", { exact: true }).first()).toBeVisible();
+  await expect(page.getByText(/Seed 1 · Group Table/i)).toBeVisible();
+  await expect(page.getByText(/League Table/i)).toHaveCount(0);
+  for (const round of ["Quarterfinals", "Semifinals"]) {
+    for (const letter of ["A", "B"])
+      await expect(page.getByText(`${round} ${letter}`, { exact: true })).toBeVisible();
+  }
+  const finalCard = page
+    .locator("article")
+    .filter({ has: page.getByText("Final", { exact: true }) });
+  await expect(finalCard).toHaveClass(/border-white\/10/);
+  view.series[view.series.length - 1].teams = [8, 9];
+  view.points.bonus = 0;
+  await page.reload();
+  await expect(finalCard).toHaveClass(/league-accent-border/);
+  await expect(page.getByText("5 for a win · 3 for a tie · 0 for a loss")).toBeVisible();
+
+  await expect(page.getByText("Group Table", { exact: true })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Round", exact: true })).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const titleBox = await page.getByRole("heading", { name: "Player GP Average" }).boundingBox();
+  const filterBox = await page.getByRole("combobox", { name: "Round", exact: true }).boundingBox();
+  if (!titleBox || !filterBox) throw new Error("Missing leaderboard controls");
+  expect(titleBox.x + titleBox.width).toBeLessThanOrEqual(filterBox.x);
+  expect(
+    Math.abs(titleBox.y + titleBox.height / 2 - filterBox.y - filterBox.height / 2)
+  ).toBeLessThan(2);
+  await expect(
+    page.getByRole("combobox", { name: "Round", exact: true }).locator("option:checked")
+  ).toHaveText("Group stage");
+  await page.getByRole("combobox", { name: "Round", exact: true }).selectOption("total");
+  const auditCall = page.waitForRequest((r) => r.url().includes("/islands/audit?"));
+  await page.getByRole("link", { name: "Audit", exact: true }).click();
+  expect(new URL((await auditCall).url()).searchParams.get("round")).toBe("total");
+  await expect(page.getByRole("heading", { name: "Coral", exact: true })).toBeVisible();
+  const changedAudit = page.waitForRequest(
+    (r) =>
+      r.url().includes("/islands/audit?") && new URL(r.url()).searchParams.get("round") === "SF"
+  );
+  await page.getByRole("combobox", { name: "Round", exact: true }).selectOption("SF");
+  await changedAudit;
+  await expect(page).toHaveURL(/round=SF/);
+  await page.getByRole("combobox", { name: "Round", exact: true }).selectOption("total");
+  await page.getByRole("link", { name: "Back to standings" }).click();
+  await expect(page).toHaveURL(/standings.*round=total.*tournament=islands/);
+  await page.getByRole("link", { name: /Coral/ }).first().click();
+  await expect(page).toHaveURL(/players\/99.*tournament=islands/);
+  await page.goBack();
+  await expect(page.getByRole("combobox", { name: "Round", exact: true })).toHaveValue("total");
+
+  await page.getByRole("link", { name: "Island East" }).first().click();
+  await expect(page).toHaveURL(/teams\/8.*tournament=islands/);
+  await expect(page.getByRole("link", { name: /400.*332/ })).toHaveAttribute(
+    "href",
+    /tournament=islands/
+  );
+  await page.goBack();
+  await page.getByRole("link", { name: "Schedule", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Group stage" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Final", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Exit tournament mode" }).click();
+  await expect(page).toHaveURL(/\/?\?league=ctc$/);
+  await page.goBack();
+  await expect(page.getByRole("link", { name: "Exit tournament mode" })).toBeVisible();
+});
+
+test("unpublished events and mixed selections recover without falling back to league results", async ({
+  page,
+}) => {
+  const calls: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.startsWith("/api/")) calls.push(url.pathname);
+  });
+  await page.route("**/api/tournaments/ctc/private", (route) =>
+    route.fulfill({ status: 404, json: { error: "Not published" } })
+  );
+  await page.goto("/standings?league=ctc&tournament=private");
+  await expect(page.getByRole("alert")).toContainText(/unavailable/);
+  await page.goto("/standings?league=ctc&tournament=private&season=s2");
+  await expect(page.getByRole("alert")).toContainText(/unavailable/);
+  expect(calls.filter((path) => path === "/api/standings")).toEqual([]);
+  await expect(page.getByRole("link", { name: /Return to/ })).toHaveAttribute(
+    "href",
+    "/?league=ctc"
+  );
+});
+
+test("league schedule keeps regular weeks and fills semifinal seeds only when all fixtures finish", async ({
+  page,
+}) => {
+  const teams = Array.from({ length: 4 }, (_, i) => ({
+    id: i + 1,
+    name: `Seeded Club ${i + 1}`,
+    tag: `T${i}`,
+    status: "active",
+  }));
+  const schedule = {
+    league: "ctc",
+    season: "s2",
+    division: "d1",
+    teams,
+    complete: true,
+    schedule: {
+      format: "paired",
+      weeks: [
+        {
+          start_date: null,
+          byes: [],
+          fixtures: [{ id: "game", number: 1, teams: [1, 2], sides_known: true }],
+        },
+      ],
+    },
+  };
+  let done = false;
+  await page.route("**/api/seasons?*", (route) =>
+    route.fulfill({ json: [{ season: "s2", name: "Season 2" }] })
+  );
+  await page.route("**/api/divisions?*", (route) =>
+    route.fulfill({ json: [{ division: "d1", name: "Division 1" }] })
+  );
+  await page.route("**/api/standings?*", (route) =>
+    route.fulfill({
+      json: {
+        playoffs: { series: [] },
+        playoff_qualification: {
+          team_count: 4,
+          seeds: teams.map((t) => ({ seed: t.id, team_season_entry_id: t.id })),
+        },
+      },
+    })
+  );
+  await page.route("**/api/schedule?*", (route) =>
+    route.fulfill({
+      json: {
+        ...schedule,
+        results: done
+          ? { game: { id: 42, type: "played", scores: { 1: 401, 2: 331 }, adjusted: false } }
+          : {},
+      },
+    })
+  );
+  await page.goto("/standings/schedule?league=ctc&season=s2&division=d1");
+  const semifinal = page.getByRole("region", { name: "Semifinals" });
+  await expect(semifinal.locator("td").getByText("TBD", { exact: true })).toHaveCount(4);
+  done = true;
+  await page.reload();
+  await expect(semifinal.getByText("Seeded Club 4")).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "Finals" }).locator("td").getByText("TBD", { exact: true })
+  ).toHaveCount(2);
+  await expect(page.getByRole("heading", { name: "Week 1" })).toBeVisible();
+});
+
+test("the full regular season label fits beside the player GP heading", async ({ page }) => {
+  await page.route("**/api/seasons?*", (route) =>
+    route.fulfill({ json: [{ season: "s2", name: "Season 2" }] })
+  );
+  await page.route("**/api/divisions?*", (route) =>
+    route.fulfill({ json: [{ division: "d1", name: "Division 1" }] })
+  );
+
+  await page.route("**/api/standings?*", (r) =>
+    r.fulfill({
+      json: {
+        league: "ctc",
+        season: "s2",
+        division: "d1",
+        standings: [],
+        conferences: [],
+        conference_config: { enabled: false, valid: true },
+        matches: [],
+        leaderboard: [],
+        playoffs: { series: [] },
+        playoff_qualification: { team_count: null, seeds: [] },
+      },
+    })
+  );
+  await page.goto("/standings?league=ctc&season=s2&division=d1");
+  const roundFilter = page.getByRole("combobox", { name: "Round", exact: true });
+  await expect(roundFilter).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const overflow = await roundFilter.evaluate((select: HTMLSelectElement) => {
+    const style = getComputedStyle(select);
+    const canvas = document.createElement("canvas").getContext("2d");
+    if (!canvas) throw new Error("Text measurement unavailable");
+    canvas.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    return (
+      canvas.measureText(select.selectedOptions[0].text).width +
+      parseFloat(style.paddingLeft) +
+      parseFloat(style.paddingRight) -
+      select.clientWidth
+    );
+  });
+  expect(overflow).toBeLessThanOrEqual(0);
+  const round = await roundFilter.boundingBox();
+  const audit = await page.getByRole("link", { name: "Audit", exact: true }).boundingBox();
+  const eligible = await page.getByRole("button", { name: "Eligible players" }).boundingBox();
+  const running = await page.getByRole("button", { name: "Running points" }).boundingBox();
+  if (!round || !audit || !eligible || !running) throw new Error("Missing leaderboard controls");
+  const inline = running.x > eligible.x;
+  if (inline) expect(Math.abs(eligible.y - running.y)).toBeLessThan(1);
+  const upper = inline ? round : eligible;
+  const above = audit.y - (upper.y + upper.height);
+  const below = running.y - (audit.y + audit.height);
+  expect(Math.min(above, below)).toBeGreaterThan(0);
+  expect(Math.abs(above - below)).toBeLessThan(3);
+});

@@ -13,6 +13,7 @@ import {
   DashboardShell,
   MetricGrid,
 } from "../components/dashboard/DashboardPrimitives";
+import { ResultMetrics } from "../components/dashboard/ResultMetrics";
 import { useLeague } from "../context/LeagueContext";
 import { matchHistoryPath } from "../features/match-history/matchHistoryLinks";
 import { useSeasonDivision } from "../hooks/useSeasonDivision";
@@ -128,6 +129,10 @@ function MarginHistogram({ rows, split }: { rows: TrackMarginBucket[]; split: bo
 }
 
 export default function TrackDashboard() {
+  const { tournament } = useLeague();
+  return tournament ? <ResultMetrics event={tournament} /> : <LeagueTrackDashboard />;
+}
+function LeagueTrackDashboard() {
   const { trackId = "" } = useParams();
   const numericTrackId = Number(trackId);
   const { league, leaguePath, config } = useLeague();

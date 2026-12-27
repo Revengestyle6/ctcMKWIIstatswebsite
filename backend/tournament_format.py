@@ -57,7 +57,7 @@ def group_fixtures(entries, meetings, manual):
     if manual is None:
         manual = generated
     if not isinstance(manual, list) or len(manual) > len(expected):
-        raise ValueError("Too many group fixtures for this field.")
+        raise ValueError("Too many group matches for this field.")
     rows = []
     for row in manual:
         fields(row, ("home", "away", "meeting", "wave", "key"))
@@ -207,7 +207,7 @@ def construct(ids, params):
     if mode == "groups" and (params.get("slots") or params.get("rounds")):
         raise ValueError("Remove bracket settings for a group-only tournament.")
     if mode == "playoffs" and params.get("fixtures"):
-        raise ValueError("Remove group fixtures for an elimination-only tournament.")
+        raise ValueError("Remove group matches for an elimination-only tournament.")
     if mode != "groups":
         series, rounds, byes = draw(q, placement, params.get("slots", {}), params.get("rounds", {}))
     config = dict(
@@ -417,7 +417,7 @@ def calendar(config, series, zone_name):
         row = fields(windows.get(key, {}), ("start", "end", "games"))
         games = fields(row.get("games", {}), [str(i) for i in range(1, limit + 1)])
         if limit == 1 and games:
-            raise ValueError("Use the fixture start time for Bo1.")
+            raise ValueError("Use the match start time for a best-of-one series.")
         start = instant(row["start"], zone) if row.get("start") else None
         end = instant(row["end"], zone) if row.get("end") else None
         if end and (not start or end <= start):

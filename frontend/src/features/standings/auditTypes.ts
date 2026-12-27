@@ -23,6 +23,7 @@ export type AuditRace = {
 };
 export type AuditMatch = {
   match_id: number;
+  match_type?: "regular" | "playoff";
   match_number: number;
   label: string;
   teams: string[];
@@ -40,6 +41,7 @@ export type AuditMatch = {
   }[];
 };
 export type StandingsAudit = {
+  round?: string;
   player: LeaderboardPlayer;
   team_races: number;
   team_gps: number;

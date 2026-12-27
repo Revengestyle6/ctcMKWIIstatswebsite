@@ -154,7 +154,7 @@ export default function Calendar({
           <label className={label}>
             Select round
             <select className={box} value={wave} onChange={(e) => setWave(e.target.value)}>
-              <option value="all">All fixtures</option>
+              <option value="all">All matches</option>
               {Array.from(new Set(rows.map((r) => r.group))).map((k) => (
                 <option key={k} value={k}>
                   {config.rounds[k]?.name ?? `Group pass ${k.slice(1)}`}
@@ -229,7 +229,7 @@ export default function Calendar({
             >
               All dates
             </button>
-            <span className="py-2 text-sm">{windowGames.length} dated fixtures</span>
+            <span className="py-2 text-sm">{windowGames.length} matches with dates</span>
           </div>
           <div className="flex flex-wrap gap-2 text-xs">
             {view.teams.map((t) => (
@@ -466,9 +466,7 @@ export default function Calendar({
             </div>
           );
         })}
-        {!filtered.length && (
-          <p className="text-sm text-gray-400">No fixtures in this selection.</p>
-        )}
+        {!filtered.length && <p className="text-sm text-gray-400">No matches in this selection.</p>}
       </section>
     </div>
   );

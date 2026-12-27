@@ -80,7 +80,9 @@ export default function ScheduleWeekTable({
               return (
                 <tr key={fixture.id} className="border-t border-white/10 align-top">
                   <th scope="row" className="px-2 py-1.5 font-semibold tabular-nums">
-                    M{fixture.number}
+                    {fixture.series && <small className="block">{fixture.series}</small>}
+                    {fixture.links ? "" : `M${fixture.number}`}
+                    {fixture.time && <div className="text-xs text-gray-400">{fixture.time}</div>}
                   </th>
                   {fixture.sides_known ? (
                     <>
@@ -102,7 +104,23 @@ export default function ScheduleWeekTable({
                     </td>
                   )}
                   <td className="px-2 py-1.5 text-right tabular-nums">
-                    {result ? (
+                    {fixture.links?.length ? (
+                      fixture.links.map((game) => (
+                        <Link
+                          key={game.id}
+                          to={leaguePath(
+                            matchHistoryPath({
+                              season,
+                              division,
+                              matchId: game.id,
+                              matchSet: "playoffs",
+                            })
+                          )}
+                        >
+                          {game.label}
+                        </Link>
+                      ))
+                    ) : result ? (
                       <span className="inline-flex items-baseline gap-1 whitespace-nowrap">
                         {result.adjusted || result.type !== "played" ? (
                           <span className="text-[0.7rem] leading-none text-gray-400">
@@ -135,7 +153,7 @@ export default function ScheduleWeekTable({
           </tbody>
         </table>
       ) : week.byes.length === 0 ? (
-        <p className="px-2 py-2 text-sm text-gray-400">Fixture placements are unknown.</p>
+        <p className="px-2 py-2 text-sm text-gray-400">No matches are listed for this round.</p>
       ) : null}
       {week.byes.map((bye) => (
         <p key={bye.entry} className="border-t border-white/10 px-2 py-1.5 text-xs text-gray-300">

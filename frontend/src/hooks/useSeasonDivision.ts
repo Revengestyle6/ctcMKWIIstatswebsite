@@ -10,7 +10,7 @@ export function useSeasonDivision(
     allowAllDivisions?: boolean;
   } = {}
 ) {
-  const { league } = useLeague();
+  const { league, tournament } = useLeague();
   const {
     initialSeason = "",
     initialDivision = "",
@@ -25,6 +25,7 @@ export function useSeasonDivision(
   const [scopeError, setScopeError] = useState("");
 
   useEffect(() => {
+    if (tournament) return;
     let cancelled = false;
 
     async function loadSeasons() {
@@ -55,9 +56,10 @@ export function useSeasonDivision(
     return () => {
       cancelled = true;
     };
-  }, [allowAllSeasons, initialSeason, league]);
+  }, [tournament, allowAllSeasons, initialSeason, league]);
 
   useEffect(() => {
+    if (tournament) return;
     let cancelled = false;
 
     async function loadDivisions() {
@@ -94,14 +96,14 @@ export function useSeasonDivision(
     return () => {
       cancelled = true;
     };
-  }, [allowAllDivisions, league, season, initialDivision]);
+  }, [tournament, allowAllDivisions, league, season, initialDivision]);
 
   return {
     seasons,
     divisions,
-    season,
-    division,
-    loadingScope,
+    season: tournament ? "event" : season,
+    division: tournament ? "event" : division,
+    loadingScope: !tournament && loadingScope,
     scopeError,
     setSeason,
     setDivision,

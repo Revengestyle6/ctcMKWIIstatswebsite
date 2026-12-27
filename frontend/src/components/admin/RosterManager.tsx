@@ -323,7 +323,7 @@ export default function RosterManager({ league, entry }: { league: string; entry
               />
             </label>
             <p className="text-xs text-gray-400">
-              Paste up to 100 codes separated by spaces, commas or new lines. Hyphens are optional.
+              Paste up to 100 codes separated by spaces, commas, or new lines. Hyphens are optional.
             </p>
             <button
               type="button"

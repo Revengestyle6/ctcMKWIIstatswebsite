@@ -417,6 +417,7 @@ def api_standings():
             return jsonify(
                 get_division_standings(
                     session,
+                    leaderboard_round=request.args.get("round", "regular"),
                     league=league_arg(),
                     season=season_arg(),
                     division=division_arg(),
@@ -438,6 +439,7 @@ def api_standings_audit():
             return jsonify(
                 get_standings_audit(
                     session,
+                    leaderboard_round=request.args.get("round", "regular"),
                     league=league_arg(),
                     season=season_arg(),
                     division=division_arg(),
@@ -606,3 +608,143 @@ def api_top_teams_on_track():
     except Exception as error:
         logger.exception("Failed to rank teams on track")
         return error_response(error)
+
+
+@public_api.get("/api/tournaments/<host>")
+def tournament_list(host):
+    from competition_scope import SUPPORTED_LEAGUES
+    from models import Match, Tournament
+    from sqlalchemy import select
+    from tournament_public import card
+
+    if (
+        host not in SUPPORTED_LEAGUES
+        or set(request.args) - {"league"}
+        or request.args.get("league", host) != host
+    ):
+        return jsonify(error="Unknown host."), 400
+    with stats.SessionLocal() as session:
+        events = session.execute(
+            select(
+                Tournament,
+                select(Match.__table__.c.match_id)
+                .where(Match.__table__.c.tournament_id == Tournament.tournament_id)
+                .exists(),
+            )
+            .where(Tournament.host == host, Tournament.published_revision.is_not(None))
+            .order_by(Tournament.name)
+        )
+        return jsonify([card(event, active=active) for event, active in events])
+
+
+@public_api.get("/api/tournaments/<host>/<slug>")
+@public_api.get("/api/tournaments/<host>/<slug>/logos/<digest>")
+def tournament_overview(host, slug, digest=None):
+    from tournament_public import overview, published
+    from tournament_setup import registrations
+
+    if set(request.args) - {"league"}:
+        return jsonify(error="Use the published event route."), 400
+    with stats.SessionLocal() as session:
+        event = published(session, host, slug)
+        if event is None:
+            return jsonify(error="Competition unavailable."), 404
+        if digest is None:
+            return jsonify(overview(session, event))
+        ref = f"/api/admin/tournaments/{host}/assets/{digest}"
+        if ref not in [event.logo_ref, *(t.logo_ref for t in registrations(session, event))]:
+            return jsonify(error="Unknown logo."), 404
+        try:
+            media = get_media_storage().read(f"tournament-logos/{host}/{digest}.webp")
+        except FileNotFoundError:
+            return jsonify(error="Missing logo."), 404
+        return send_file(BytesIO(media.content), mimetype="image/webp", max_age=31536000)
+
+
+@public_api.get("/api/tournaments/<host>/<slug>/stats")
+def public_tournament_stats(host, slug):
+    from fractions import Fraction
+
+    from tournament_public import analytics, overview, published
+
+    if set(request.args) - {"league", "round", "minimum", "match", "summary"} or any(
+        len(request.args.getlist(k)) > 1 for k in request.args
+    ):
+        return jsonify(error="Choose one event and round."), 400
+    try:
+        fraction = request.args.get("minimum", "2/3")
+        if len(fraction) > 12 or not all(part.isdigit() for part in fraction.split("/")):
+            raise ValueError
+        minimum = Fraction(fraction)
+        if not 0 <= minimum <= 1:
+            raise ValueError
+        with stats.SessionLocal() as session:
+            event = published(session, host, slug)
+            if not event:
+                return jsonify(error="Event unavailable."), 404
+            view = overview(session, event)
+            match_id = int(request.args["match"]) if "match" in request.args else None
+            if request.args.get("summary", "0") not in ("0", "1"):
+                raise ValueError
+            return jsonify(
+                analytics(
+                    session,
+                    event,
+                    view,
+                    request.args.get("round", "total"),
+                    minimum,
+                    match_id=match_id,
+                    summary=request.args.get("summary") == "1",
+                )
+            )
+    except LookupError:
+        return jsonify(error="Match unavailable."), 404
+    except (ValueError, ZeroDivisionError):
+        return jsonify(error="Choose a valid round and minimum participation fraction."), 400
+
+
+@public_api.get("/api/tournaments/<host>/<slug>/matches/<int:match_id>")
+def public_event_result(host, slug, match_id):
+    from tournament_public import published
+
+    if set(request.args) - {"league"}:
+        return jsonify(error="Choose one competition."), 400
+    with stats.SessionLocal() as session:
+        event = published(session, host, slug)
+        if not event:
+            return jsonify(error="Event unavailable."), 404
+        try:
+            from stats_queries import tournament_detail
+
+            detail = tournament_detail(session, host, slug, match_id)
+        except LookupError:
+            return jsonify(error="Unknown match."), 404
+        for team in detail["teams"]:
+            for player in team["players"]:
+                player["friend_code"] = ""
+        return jsonify(detail)
+
+
+@public_api.get("/api/tournaments/<host>/<slug>/audit")
+def public_tournament_audit(host, slug):
+    from standings_audit import audit_entry
+    from tournament_public import overview, published, round_games
+
+    allowed = {"league", "round", "player_id", "team_season_entry_id", "_refresh"}
+    if set(request.args) - allowed or any(len(request.args.getlist(k)) != 1 for k in request.args):
+        return jsonify(error="Select one event and round."), 400
+    try:
+        pid = optional_int_arg("player_id")
+        entry = optional_int_arg("team_season_entry_id")
+        if not pid or not entry:
+            raise ValueError("Select a player and team entry.")
+        with stats.SessionLocal() as session:
+            event = published(session, host, slug)
+            if not event:
+                return jsonify(error="Event unavailable."), 404
+            view = overview(session, event)
+            stage = request.args.get("round", "total")
+            selected = [g["id"] for g in round_games(view, stage)]
+            return jsonify(audit_entry(session, event, pid, entry, selected, stage))
+    except ValueError as error:
+        return jsonify(error=str(error)), 400

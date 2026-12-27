@@ -63,12 +63,12 @@ export default function AddHistoricalFixture({
   return (
     <details className="border-t border-white/10 px-2 py-1.5 text-xs">
       <summary className="cursor-pointer font-semibold league-accent-text">
-        Add verified fixture
+        Add verified match
       </summary>
       <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
         {crossConference ? (
           <select
-            aria-label="Fixture number"
+            aria-label="Match number"
             className={controlClass}
             value={number}
             onChange={(event) => {
