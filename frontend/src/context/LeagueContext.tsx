@@ -80,6 +80,7 @@ export function LeagueProvider({ children }: { children: ReactNode }) {
   const queryLeague = query.get("league");
   const slug = query.get("tournament");
   const editorEvent = usesEventParam(location.pathname) ? query.get("event") : null;
+  const onSchedule = location.pathname === "/standings/schedule";
   const activeSlug = slug ?? editorEvent;
   const invalidScope =
     (activeSlug !== null &&
@@ -116,18 +117,25 @@ export function LeagueProvider({ children }: { children: ReactNode }) {
       return;
     }
     let current = true;
-    setSnapshot(undefined);
-    fetchJson<EventView>(`/api/tournaments/${league}/${activeSlug}`)
-      .then((data) => {
-        if (current) setSnapshot(data?.host === league && data?.slug === activeSlug ? data : null);
-      })
-      .catch(() => {
-        if (current) setSnapshot(null);
-      });
+    let request = 0;
+    function refresh() {
+      const id = ++request;
+      fetchJson<EventView>(`/api/tournaments/${league}/${activeSlug}`)
+        .then((data) => {
+          if (current && id === request)
+            setSnapshot(data?.host === league && data?.slug === activeSlug ? data : null);
+        })
+        .catch(() => {
+          if (current && id === request && id === 1) setSnapshot(null);
+        });
+    }
+    refresh();
+    if (onSchedule) window.addEventListener("focus", refresh);
     return () => {
+      window.removeEventListener("focus", refresh);
       current = false;
     };
-  }, [league, activeSlug, invalidScope]);
+  }, [league, activeSlug, invalidScope, onSchedule]);
   const prior = new URLSearchParams({ league });
   for (const key of ["season", "division"]) {
     const v = query.get(`prior_${key}`);

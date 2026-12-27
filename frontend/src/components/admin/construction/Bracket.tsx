@@ -5,6 +5,7 @@ import {
   type Edit,
   heading,
   label,
+  matchLabels,
   panel,
   type Rule,
   type Series,
@@ -23,6 +24,7 @@ export default function Draw({
   edit: Edit;
   locked: boolean;
 }) {
+  const labels = matchLabels(view.series, config.rounds);
   function place(game: Series, index: number, source: string) {
     const previous = game.sources[index];
     const slots = { ...config.slots };
@@ -96,7 +98,7 @@ export default function Draw({
                 >
                   <div className="flex items-center justify-between gap-2 text-xs text-gray-300">
                     <b>
-                      {game.key} {view.ids[game.key] ? `· #${view.ids[game.key]}` : ""}
+                      {labels.get(game.key)} {view.ids[game.key] ? `· #${view.ids[game.key]}` : ""}
                     </b>
                     <span>
                       First to {Math.floor(rule.best_of / 2) + 1} · {game.wins.join("–")}
@@ -116,7 +118,7 @@ export default function Draw({
                               : i === 0
                                 ? "Lowest remaining seed"
                                 : "Other qualifier"
-                            : sourceLabel(source)}
+                            : sourceLabel(source, labels)}
                       </span>
                       {rule.reseed ? (
                         <span className="text-sm text-gray-400">
@@ -126,13 +128,15 @@ export default function Draw({
                         <select
                           className={box}
                           disabled={locked}
-                          aria-label={game.key + (index === 0 ? " home source" : " away source")}
+                          aria-label={
+                            labels.get(game.key) + (index === 0 ? " home source" : " away source")
+                          }
                           value={source}
                           onChange={(e) => place(game, index, e.target.value)}
                         >
                           {game.pool.map((slot) => (
                             <option key={slot} value={slot}>
-                              {sourceLabel(slot)}
+                              {sourceLabel(slot, labels)}
                             </option>
                           ))}
                         </select>

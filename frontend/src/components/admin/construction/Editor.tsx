@@ -74,7 +74,10 @@ export default function TournamentConstruction({
   const stageChanged = (["mode", "qualifiers", "placement", "meetings"] as const).some(
     (k) => snapshot?.config[k] !== settings?.[k]
   );
-  const locked = Boolean(snapshot?.published_revision);
+  const published = Boolean(snapshot?.published_revision);
+  const reasonRequired = published && snapshot?.draw_changed && !unreviewed;
+  const drawLocked = published && (Boolean(snapshot?.occupied.length) || snapshot?.calendar_draft);
+  const bracketLocked = published && (snapshot?.playoff_started || snapshot?.calendar_draft);
   function edit(patch: Partial<Config>) {
     if (!settings) return;
     setSettings({ ...settings, ...patch });
@@ -83,6 +86,8 @@ export default function TournamentConstruction({
     setNotice("");
   }
   async function run(action: string, config?: Partial<Config>) {
+    const calendarOnly = action === "publishCalendar";
+    if (calendarOnly) action = "publish";
     if (!snapshot || !settings || busy) return;
     if (stageChanged && !config && action !== "reset") {
       setError("Generate a new draw in Format to apply stage edits.");
@@ -95,7 +100,11 @@ export default function TournamentConstruction({
       return;
     if (
       action === "publish" &&
-      !window.confirm("Publish this reviewed draw and lock its structure?")
+      !window.confirm(
+        calendarOnly
+          ? "Publish these dates and times to the public schedule?"
+          : "Publish this reviewed draw and update the public schedule?"
+      )
     )
       return;
     if (
@@ -108,7 +117,19 @@ export default function TournamentConstruction({
     setNotice("");
     try {
       const ordering = scenario.order ?? snapshot.table.map((row) => row.team_season_entry_id);
-      const review = action === "confirm" || action === "publish" ? snapshot.review : undefined;
+      let reviewed = snapshot;
+      if (calendarOnly && unreviewed) {
+        reviewed = await postJson<View>(path, {
+          revision: snapshot.revision,
+          action: "preview",
+          config: settings,
+        });
+      }
+      if (calendarOnly && reviewed.draw_changed) {
+        setError("Review the draw changes and publish them from Review.");
+        return;
+      }
+      const review = action === "confirm" || action === "publish" ? reviewed.review : undefined;
       const extra =
         action === "simulate"
           ? scenario
@@ -119,7 +140,8 @@ export default function TournamentConstruction({
         revision: snapshot.revision,
         action,
         review,
-        config: action === "reopen" ? undefined : (config ?? settings),
+        config:
+          action === "reopen" ? undefined : calendarOnly ? reviewed.config : (config ?? settings),
         ...extra,
       });
       if (action === "reset") {
@@ -145,7 +167,9 @@ export default function TournamentConstruction({
         (
           {
             preview: "Preview updated",
-            save: "Saved",
+            save: published
+              ? "Draft saved. Publish calendar to update the public schedule"
+              : "Saved",
             publish: "Published",
             confirm: "Seeds confirmed",
             reopen: "Group standings reopened",
@@ -169,7 +193,7 @@ export default function TournamentConstruction({
         <div>
           <div className="text-xs font-bold uppercase tracking-wider text-emerald-200">
             {host.toUpperCase()} ·{" "}
-            {locked ? `Published revision ${view?.published_revision}` : "Private draft"}
+            {published ? `Published revision ${view?.published_revision}` : "Private draft"}
           </div>
           <h2 className="break-words text-xl font-bold">{name}</h2>
         </div>
@@ -232,13 +256,25 @@ export default function TournamentConstruction({
             >
               {view.simulation ? "Exit rehearsal" : "Update preview"}
             </button>
+            {published && tab === "Calendar" && !view.draw_changed && (
+              <button
+                type="button"
+                className={primary}
+                disabled={view.simulation || stageChanged || (!unreviewed && !view.changes.length)}
+                onClick={() => void run("publishCalendar")}
+              >
+                Publish calendar
+              </button>
+            )}
             <button
               type="button"
-              className={primary}
-              disabled={view.simulation || stageChanged}
+              className={published ? button : primary}
+              disabled={
+                view.simulation || stageChanged || (published && (unreviewed || view.draw_changed))
+              }
               onClick={() => void run("save")}
             >
-              {locked ? "Save calendar" : "Save construction"}
+              {published ? "Save draft" : "Save construction"}
             </button>
             <span
               role="status"
@@ -254,7 +290,7 @@ export default function TournamentConstruction({
               Rehearsal · Example scores and seeds are private to this preview.
             </p>
           )}
-          {locked && view.confirmed && view.config.mode === "both" && (
+          {published && view.confirmed && view.config.mode === "both" && (
             <button
               type="button"
               disabled={busy || unsaved || !decision.trim()}
@@ -269,18 +305,36 @@ export default function TournamentConstruction({
               Reopen group standings
             </button>
           )}
-          {locked && (
+          {published && (
             <label className={label}>
-              Reason for calendar or seeding changes
+              {reasonRequired
+                ? "Reason for draw changes (required)"
+                : "Reason for tournament changes"}
+              <span className="block text-xs font-normal text-gray-300">
+                Optional for date and time changes. Required to publish format, pairing or bracket
+                changes or to reopen confirmed standings.
+              </span>
               <input
                 className={box}
+                required={reasonRequired}
                 value={decision}
                 onChange={(e) => setDecision(e.target.value)}
               />
             </label>
           )}
+          {published && (
+            <p className="text-sm text-gray-300">
+              {view.calendar_draft
+                ? "Publish saved calendar edits before changing the draw."
+                : view.playoff_started
+                  ? "Playoff results protect the draw. You can reschedule unplayed matches."
+                  : view.occupied.length
+                    ? "Group results protect the format. You can still edit the unplayed bracket."
+                    : "Preview format changes and publish them from Review. The current draw stays live until publication."}
+            </p>
+          )}
           <fieldset
-            disabled={locked || view.simulation}
+            disabled={drawLocked || view.simulation}
             hidden={tab !== "Format"}
             className="min-w-0"
           >
@@ -292,12 +346,12 @@ export default function TournamentConstruction({
               view={view}
               config={config}
               edit={edit}
-              locked={locked || !!view.simulation}
+              locked={!!drawLocked || !!view.simulation}
             />
           )}
           {tab === "Bracket" && (
-            <fieldset className="min-w-0" disabled={locked || view.simulation}>
-              <Draw view={view} config={config} edit={edit} locked={locked} />
+            <fieldset className="min-w-0" disabled={bracketLocked || view.simulation}>
+              <Draw view={view} config={config} edit={edit} locked={!!bracketLocked} />
             </fieldset>
           )}
           {tab === "Standings" && (
@@ -349,13 +403,14 @@ export default function TournamentConstruction({
                     unreviewed ||
                     Boolean(view.simulation) ||
                     Boolean(view.missing.length) ||
-                    (locked && !view.changes.length)
+                    (reasonRequired && !decision.trim()) ||
+                    (published && !view.changes.length)
                   }
                   onClick={() => void run("publish")}
                 >
-                  {locked ? "Publish calendar" : "Publish draw"}
+                  {published && !view.draw_changed ? "Publish calendar" : "Publish draw"}
                 </button>
-                {!locked && Object.keys(view.ids).length > 0 && (
+                {!published && Object.keys(view.ids).length > 0 && (
                   <button type="button" className={button} onClick={() => void run("reset")}>
                     Reset construction
                   </button>

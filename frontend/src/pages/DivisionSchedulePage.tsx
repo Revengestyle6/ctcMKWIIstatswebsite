@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { fetchJson } from "../api";
+import { TablePaginationControls } from "../components/analytics/TablePagination";
 import { BackToHomeLink } from "../components/BackToHomeLink";
 import { LeagueHeaderControls } from "../components/LeagueHeaderControls";
 import SeasonDivisionSelector from "../components/SeasonDivisionSelector";
@@ -12,6 +13,7 @@ import {
   type ScheduleTeamLabels,
   type ScheduleWeek,
   schedulePath,
+  scheduleRoundTitle,
   scheduleTeamLabel,
 } from "../features/schedule/scheduleTypes";
 import { appendPlayoffs } from "../features/standings/playoffProjection";
@@ -25,7 +27,13 @@ const weekDate = new Intl.DateTimeFormat(undefined, {
   year: "numeric",
   timeZone: "UTC",
 });
+const entriesPerCard = 10;
 const teamLabelOptions = ["names", "tags"] as const;
+
+function roundTitle(week: ScheduleWeek, index: number, single: boolean) {
+  if (week.title) return scheduleRoundTitle(week.title);
+  return single ? `M${index + 1}` : `Week ${index + 1}`;
+}
 
 function DivisionSchedule({
   season,
@@ -33,15 +41,20 @@ function DivisionSchedule({
   response,
   error,
   filter,
+  round,
   teamLabels,
+  paginate,
 }: {
   season: string;
   division: string;
   response?: PublicSchedule;
   error?: string;
   filter: number | null;
+  round: number | null;
   teamLabels: ScheduleTeamLabels;
+  paginate: boolean;
 }) {
+  const [pages, setPages] = useState<Record<number, number>>({});
   if (error)
     return (
       <p role="alert" className="rounded bg-black/75 p-3 text-red-200">
@@ -71,8 +84,9 @@ function DivisionSchedule({
           Some matches are missing from the schedule.
         </p>
       ) : null}
-      <div className="grid items-start gap-3 xl:grid-cols-2">
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,41rem),1fr))] items-start gap-3">
         {weeks.map((week, index) => {
+          if (round !== null && round !== index) return null;
           const filtered =
             filter === null
               ? week
@@ -82,37 +96,69 @@ function DivisionSchedule({
                   byes: week.byes.filter((bye) => bye.entry === filter),
                 };
           if (filter !== null && !filtered.fixtures.length && !filtered.byes.length) return null;
-          const label = week.title ?? (single ? `M${index + 1}` : `Week ${index + 1}`);
-          return (
-            <section
-              key={label}
-              aria-label={label}
-              className="overflow-hidden rounded-lg border border-white/15 bg-black/75"
-            >
-              <header className="flex flex-wrap items-baseline justify-between gap-x-3 border-b border-white/15 bg-white/5 px-3 py-1.5">
-                <h2 className="font-bold">{label}</h2>
-                {week.start_date ? (
-                  <time dateTime={week.start_date} className="text-xs text-gray-300">
-                    {weekDate.format(new Date(week.start_date))}
-                  </time>
-                ) : null}
-              </header>
-              <ScheduleWeekTable
-                week={filtered}
-                teams={teams}
-                results={response.results}
-                season={season}
-                division={division}
-                teamLabels={teamLabels}
-              />
-            </section>
+          const label = roundTitle(week, index, single);
+          const count = Math.max(
+            1,
+            Math.ceil((filtered.fixtures.length + filtered.byes.length) / entriesPerCard)
           );
+          const currentPage = Math.min(pages[index] ?? 1, count);
+          return Array.from({ length: paginate ? 1 : count }, (_, part) => {
+            const page = paginate ? currentPage : part + 1;
+            const start = (page - 1) * entriesPerCard;
+            const end = start + entriesPerCard;
+            const title = !paginate && count > 1 ? `${label} (${page}/${count})` : label;
+            return (
+              <section
+                key={`${index}-${part}`}
+                aria-label={title}
+                className="min-w-0 rounded-lg border border-white/15 bg-black/75 [overflow-wrap:anywhere]"
+              >
+                <header className="flex flex-wrap items-baseline justify-between gap-x-3 border-b border-white/15 bg-white/5 px-3 py-1.5">
+                  <h2 className="font-bold">{title}</h2>
+                  {week.start_date ? (
+                    <time dateTime={week.start_date} className="text-xs text-gray-300">
+                      {weekDate.format(new Date(week.start_date))}
+                    </time>
+                  ) : null}
+                </header>
+                <ScheduleWeekTable
+                  week={{
+                    ...filtered,
+                    fixtures: filtered.fixtures.slice(start, end),
+                    byes: filtered.byes.slice(
+                      Math.max(0, start - filtered.fixtures.length),
+                      Math.max(0, end - filtered.fixtures.length)
+                    ),
+                  }}
+                  teams={teams}
+                  results={response.results}
+                  season={season}
+                  division={division}
+                  teamLabels={teamLabels}
+                />
+                {paginate && count > 1 && (
+                  <TablePaginationControls
+                    compact
+                    label={label}
+                    total={filtered.fixtures.length + filtered.byes.length}
+                    page={page}
+                    pageCount={count}
+                    firstIndex={start}
+                    onPageChange={(next) =>
+                      setPages((previous) => ({ ...previous, [index]: next }))
+                    }
+                  />
+                )}
+              </section>
+            );
+          });
         })}
         {filter !== null &&
         !weeks.some(
-          (week) =>
-            week.fixtures.some((fixture) => fixture.teams.includes(filter)) ||
-            week.byes.some((bye) => bye.entry === filter)
+          (week, index) =>
+            (round === null || index === round) &&
+            (week.fixtures.some((fixture) => fixture.teams.includes(filter)) ||
+              week.byes.some((bye) => bye.entry === filter))
         ) ? (
           <p className="rounded bg-black/75 p-3 text-sm text-gray-200">
             No matches are listed for this team.
@@ -138,14 +184,21 @@ export default function DivisionSchedulePage() {
     error?: string;
   }>();
   const [filter, setFilter] = useState<number | null>(null);
+  const [round, setRound] = useState<number | null>(null);
+  const [paginate, setPaginate] = useState(true);
   const [teamLabels, setTeamLabels] = useState<ScheduleTeamLabels>("names");
   const current = schedule?.key === scopeKey ? schedule : undefined;
+  const calendar = current?.data?.schedule;
+  const hasConditionalMatches = calendar?.weeks.some((week) =>
+    week.fixtures.some((match) => match.ifNecessary)
+  );
   const teams = current?.data?.schedule ? current.data.teams.filter((t) => t.id > 0) : [];
   const standingsPath = leaguePath(`/standings?${new URLSearchParams({ season, division })}`);
 
   useEffect(() => {
     setSchedule(undefined);
     setFilter(null);
+    setRound(null);
     if (!season || !division) return;
 
     let active = true;
@@ -197,10 +250,17 @@ export default function DivisionSchedulePage() {
           <h1 className="mt-1 text-3xl font-black sm:text-4xl">
             {tournament ? "Tournament Schedule" : "Division Schedule"}
           </h1>
+          {(tournament || hasConditionalMatches) && (
+            <p className="mt-1 text-sm text-gray-300">
+              {tournament && `All times in ${tournament.zone}`}
+              {tournament && hasConditionalMatches && " · "}
+              {hasConditionalMatches && "* If necessary"}
+            </p>
+          )}
           <div className="mt-3 flex flex-wrap items-end gap-x-4 gap-y-2.5">
             <SeasonDivisionSelector
               compact
-              className="w-full max-w-2xl md:flex-1"
+              className="w-full sm:max-w-xs sm:flex-1"
               season={season}
               division={division}
               seasons={scope.seasons}
@@ -215,8 +275,9 @@ export default function DivisionSchedulePage() {
                 scope.setDivision(nextDivision);
                 setScope(season, nextDivision);
               }}
-            >
-              <div className="col-span-2 min-w-0 sm:col-span-1">
+            />
+            <div className="grid w-full max-w-[19rem] grid-cols-2 gap-2 sm:w-[19rem]">
+              <div className="min-w-0">
                 <label
                   htmlFor="schedule-team-selector"
                   className="mb-1 block text-xs font-semibold"
@@ -240,7 +301,25 @@ export default function DivisionSchedulePage() {
                   ))}
                 </select>
               </div>
-            </SeasonDivisionSelector>
+              <label className="min-w-0">
+                <span className="mb-1 block text-xs font-semibold">Round</span>
+                <select
+                  className="w-full min-w-0 rounded-md border border-gray-400 bg-white px-2 py-1.5 text-sm text-black focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  value={round ?? ""}
+                  disabled={!calendar?.weeks.length || scope.loadingScope}
+                  onChange={(event) =>
+                    setRound(event.target.value ? Number(event.target.value) : null)
+                  }
+                >
+                  <option value="">All rounds</option>
+                  {calendar?.weeks.map((week, index) => (
+                    <option key={index} value={index}>
+                      {roundTitle(week, index, calendar.format === "single_round_robin")}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
             <fieldset>
               <legend className="mb-1 text-xs font-semibold">Team labels</legend>
               <div className="inline-flex rounded-md border border-white/20 bg-black/40 p-0.5">
@@ -261,6 +340,18 @@ export default function DivisionSchedulePage() {
                 ))}
               </div>
             </fieldset>
+            {current?.data?.schedule?.weeks.some(
+              (week) => week.fixtures.length + week.byes.length > entriesPerCard
+            ) && (
+              <label className="inline-flex items-center gap-2 min-h-9 cursor-pointer text-sm font-semibold">
+                <input
+                  type="checkbox"
+                  checked={paginate}
+                  onChange={(event) => setPaginate(event.target.checked)}
+                />
+                Paginate long cards
+              </label>
+            )}
           </div>
         </header>
         {scope.scopeError ? (
@@ -270,12 +361,15 @@ export default function DivisionSchedulePage() {
         ) : null}
         {season && division ? (
           <DivisionSchedule
+            key={`${season}:${division}:${filter}:${round}`}
             season={season}
             division={division}
             response={current?.data}
             error={current?.error}
             filter={current ? filter : null}
+            round={round}
             teamLabels={teamLabels}
+            paginate={paginate}
           />
         ) : null}
       </div>
@@ -303,7 +397,7 @@ function eventCalendar(event: EventView): PublicSchedule {
       teams,
       sides_known: true,
       evidence: "generated" as const,
-      time: `${date(event, key, n)} ${event.zone}`,
+      time: date(event, key, n),
     };
   }
   const weeks: ScheduleWeek[] = [];
@@ -336,9 +430,13 @@ function eventCalendar(event: EventView): PublicSchedule {
           });
           return placeholder;
         }) as [number, number];
-        return Array.from({ length: s.wins[0] + s.wins[1] + s.remaining }, (_, n) => ({
+        const played = s.wins[0] + s.wins[1];
+        const winsNeeded = Math.floor(round.best_of / 2) + 1;
+        const guaranteed = played + winsNeeded - Math.max(...s.wins);
+        return Array.from({ length: played + s.remaining }, (_, n) => ({
           ...fixture(s.key, n + 1, ids),
           series: nameOf(event, s.key),
+          ifNecessary: n + 1 > guaranteed,
         }));
       });
     weeks.push({ title: round.name, start_date: null, fixtures, byes: [] });

@@ -396,6 +396,34 @@ class TournamentIsolation(unittest.TestCase):
             )
             self.assertEqual(publication.status_code, 200, publication.data)
             other_public = gsc_path.replace("/admin", "")
+            # Change the live field to groups only, then restore the bracket before scoring.
+            live_draw = publication.json
+            for config in ({"mode": "groups"}, draft["config"]):
+                revision = live_draw["revision"]
+                preview = client.post(
+                    other, headers=headers, json=dict(action="preview", revision=revision, config=config)
+                )
+                self.assertEqual(preview.status_code, 200, preview.data)
+                self.assertTrue(preview.json["draw_changed"])
+                self.assertEqual(client.get(other_public).json["calendar"], live_draw["calendar"])
+                change = dict(
+                    revision=revision, config=preview.json["config"],
+                    reason="Correct stage sequence", review=preview.json["review"],
+                )
+                self.assertEqual(
+                    client.post(other, headers=headers, json=dict(action="save", **change)).status_code,
+                    400,
+                )
+                without_reason = dict(change, action="publish", reason=" ")
+                rejected = client.post(other, headers=headers, json=without_reason)
+                self.assertEqual(rejected.status_code, 400)
+                self.assertIn("reason", rejected.get_data(as_text=True))
+                updated = client.post(other, headers=headers, json=dict(action="publish", **change))
+                self.assertEqual(updated.status_code, 200, updated.data)
+                live_draw = updated.json
+                self.assertEqual(live_draw["published_revision"], revision + 1)
+                self.assertEqual(client.get(other_public).json["calendar"], live_draw["calendar"])
+                self.assertEqual(set(live_draw["ids"]), set(live_draw["calendar"]))
             other_catalog = client.get(other_public + "/entry").json
             other_slot = next(g for g in other_catalog["slots"] if not g["blocked"])
             game_doc = self.scorecard(other_catalog, other_slot, 12)
@@ -490,7 +518,7 @@ class TournamentIsolation(unittest.TestCase):
             rescheduled = official["config"] | {
                 "times": times | {other: {"start": "2027-08-10T18:00"}}
             }
-            edited = construct("save", revision=4, config=rescheduled, reason="Quarterfinals moved")
+            edited = construct("save", revision=4, config=rescheduled)
             self.assertEqual(edited["changes"], [other])
             self.assertEqual(edited["published_revision"], 3)
             self.assertEqual(client.get(public).json["calendar"], live["calendar"])
@@ -513,7 +541,6 @@ class TournamentIsolation(unittest.TestCase):
                 "publish",
                 revision=5,
                 config=edited["config"],
-                reason="Venue moved",
                 review=construct()["review"],
             )
             self.assertEqual(revised["published_revision"], 6)

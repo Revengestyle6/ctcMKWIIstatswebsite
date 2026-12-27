@@ -5,8 +5,8 @@ from collections import defaultdict
 from datetime import datetime
 from hashlib import sha256
 
-from models import Match, MatchTeam, PlayoffSeries, TournamentDefinition, TournamentPairing
-from sqlalchemy import select
+from models import Match, MatchTeam, PlayoffSeries, ReviewSubmission, TournamentDefinition, TournamentPairing
+from sqlalchemy import null, select
 from tournament_format import GROUP, fields, plan, seed_order
 from tournament_setup import registrations, resolve, snapshot
 
@@ -215,8 +215,6 @@ def build(session, host, slug, data=None, *, before_slot=None):
             raise ValueError("Resolve recorded playoff results in reverse dependency order first.")
         if not event.published_revision or settings.get("operation") == "save":
             raise ValueError("Publish calendar edits first.")
-        from sqlalchemy import null
-
         event.confirmed_seeds = null()
         event.standings_revision = None
         event.revision += 1
@@ -275,22 +273,12 @@ def build(session, host, slug, data=None, *, before_slot=None):
         )
 
     published = event.published_revision
-    if published or played:
-        if not previous:
-            raise ValueError("Restore the published definition before editing.")
-        for field in (
-            "mode",
-            "meetings",
-            "qualifiers",
-            "placement",
-            "points",
-            "criteria",
-            "fixtures",
-            "slots",
-            "rounds",
-        ):
-            if params.get(field) != previous[field]:
-                raise ValueError("Published draw is locked. Only calendar edits are allowed.")
+    if published and not previous:
+        raise ValueError("Restore the published definition before editing.")
+    # Registration seeds belong only to a playoff-only draw. Group qualification
+    # must never inherit them when the administrator changes stages.
+    if previous and previous["mode"] == "playoffs" and params.get("mode") != "playoffs":
+        seed_info = {}
     view = project(params, {})
     official = view["results"]
     review = digest([event.tournament_id, event.revision, view["config"], official])
@@ -302,6 +290,26 @@ def build(session, host, slug, data=None, *, before_slot=None):
         else None
     )
     changes = differences(prior, view["config"])
+    structure = {
+        key for key, value in view["config"].items()
+        if previous and key != "times" and value != previous[key]
+    }
+    playoff_started = any(row.stage != GROUP and pairing_key(row) in played for row in pairs)
+    if published and structure:
+        if action == "save":
+            raise ValueError("Preview and publish draw changes together. Calendar edits can be saved separately.")
+        if settings.get("operation") == "save":
+            raise ValueError("Publish saved calendar changes before changing the draw.")
+        if playoff_started or (played and structure - {"rounds", "slots"}):
+            raise ValueError("Recorded results protect this draw. Only unstarted playoffs can be changed.")
+        submissions = session.scalars(
+            select(ReviewSubmission).where(ReviewSubmission.tournament_id == event.tournament_id)
+        ).all()
+        if any(row.status in ("pending", "in_review") for row in submissions):
+            raise ValueError("Finish reviewing pending tournament submissions before changing the draw.")
+        removed = {ids[key] for key in ids.keys() - view["calendar"].keys()}
+        if any(row.pairing_id in removed for row in submissions):
+            raise ValueError("A reviewed submission references a pairing this change would remove.")
     previous_times = (prior or {}).get("times", {})
     date_changes = [
         {"key": key, "before": previous_times.get(key), "after": view["config"]["times"].get(key)}
@@ -338,10 +346,10 @@ def build(session, host, slug, data=None, *, before_slot=None):
             event.standings_revision = event.revision
             seed_info = event.confirmed_seeds
             view = project(params, {})
-        elif published and not reason.strip():
-            raise ValueError("Record a reason for rescheduling the published event.")
+        elif published and structure and not reason.strip():
+            raise ValueError("Enter a reason to publish format, pairing or bracket changes.")
         if action == "publish" and published and not changes:
-            raise ValueError("There are no reviewed calendar changes to publish.")
+            raise ValueError("There are no reviewed changes to publish.")
         event.revision += 1
 
         if action != "confirm":
@@ -349,6 +357,9 @@ def build(session, host, slug, data=None, *, before_slot=None):
                 select(PlayoffSeries).where(PlayoffSeries.tournament_id == event.tournament_id)
             ).all()
             ids = materialize(session, event, view, pairs, series_rows)
+        if action == "publish" and previous and previous["mode"] == "playoffs" and view["table"]:
+            event.confirmed_seeds = null()
+            event.standings_revision = None
         if not view["table"] and not event.confirmed_seeds and action == "publish":
             event.confirmed_seeds = {"entries": view["seeds"], "reason": "Registration order"}
             event.standings_revision = event.revision
@@ -393,6 +404,9 @@ def build(session, host, slug, data=None, *, before_slot=None):
         ids=ids,
         review=review,
         occupied=list(played),
+        playoff_started=playoff_started,
+        draw_changed=bool(published and structure and action != "publish"),
+        calendar_draft=settings.get("operation") == "save" if not write else action == "save",
         time_zone=event.time_zone,
         teams=[
             {

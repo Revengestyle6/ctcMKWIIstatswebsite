@@ -192,16 +192,18 @@ test("construction edits a saved field, keeps the event clock and publishes a re
   await page.route(`${path}/final/construction`, (route) => {
     if (route.request().method() === "GET") return route.fulfill({ json: preview });
     const data = route.request().postDataJSON();
-    expect(data.config.times[key].start).toBe("2027-07-23T15:30");
+    expect(data.config.times[key].start).toBe(
+      data.revision === 4 ? "2027-07-24T15:30" : "2027-07-23T15:30"
+    );
     if (data.action === "publish") expect(data.review).toBe("reviewed");
     const publish = data.action === "publish";
     return route.fulfill({
       json: {
         ...preview,
-        revision: publish ? 4 : 3,
+        revision: publish ? data.revision + 1 : data.revision,
         config: data.config,
         review: "reviewed",
-        published_revision: publish ? 4 : null,
+        published_revision: publish ? data.revision + 1 : data.revision === 4 ? 4 : null,
         changes: publish ? [] : preview.changes,
         calendar: { [key]: { start: "2027-07-23T19:30:00+00:00", end: null, games: {} } },
       },
@@ -216,19 +218,40 @@ test("construction edits a saved field, keeps the event clock and publishes a re
   await click("Bracket");
   await expect(panel.getByText("Seed 1", { exact: true }).first()).toBeAttached();
   await click("Calendar");
-  await panel.getByLabel("R1-1 start", { exact: true }).fill("2027-07-23T15:30");
+  const search = panel.getByLabel("Find a match");
+  const startInput = panel.getByLabel("R1-1 start", { exact: true });
+  const round = panel.getByRole("combobox", { name: "Round", exact: true });
+  await round.selectOption("R1");
+  await expect(startInput).toBeVisible();
+  await expect(panel.getByText(/^Final ·/)).toBeVisible();
+  await search.fill("no such team");
+  await expect(startInput).toHaveCount(0);
+  await search.fill(entries[0].name);
+  await expect(startInput).toBeVisible();
+  await panel.getByRole("combobox", { name: "Start time" }).selectOption("scheduled");
+  await expect(startInput).toHaveCount(0);
+  await panel.getByRole("button", { name: "Reset filters" }).click();
+  await expect(round).toHaveValue("all");
+  await startInput.fill("2027-07-23T15:30");
   await click("Review");
   await expect(panel.getByRole("button", { name: "Publish draw" })).toBeDisabled();
   await click("Update preview");
   await expect(panel.getByRole("status")).toHaveText(/Preview updated/);
   await click("Calendar");
-  await expect(panel.locator("time").first()).toHaveText(/12:30.PM PDT/);
+  await expect(panel.locator("time").first()).toHaveText(/12:30.PM$/);
   await click("Review");
   page.once("dialog", (dialog) => dialog.accept());
   await click("Publish draw");
   await expect(panel.getByText(/Published revision 4/i)).toBeVisible();
   await click("Bracket");
-  await expect(panel.getByRole("spinbutton").first()).toBeDisabled();
+  await expect(panel.getByRole("spinbutton").first()).toBeEnabled();
+  await click("Format");
+  await expect(panel.getByLabel("Stage sequence")).toBeEnabled();
+  await click("Calendar");
+  await startInput.fill("2027-07-24T15:30");
+  page.once("dialog", (dialog) => dialog.accept());
+  await click("Publish calendar");
+  await expect(panel.getByText(/Published revision 5/i)).toBeVisible();
   expect(
     await panel.evaluate((element) => element.scrollWidth - element.clientWidth)
   ).toBeLessThanOrEqual(1);
@@ -850,9 +873,86 @@ test("published events reuse home, standings and schedule across mobile navigati
     /tournament=islands/
   );
   await page.goBack();
+  teams[0].name = "Island East International Racing";
+  teams[1].name = "WestCoastChampionshipRacingClub";
+  view.zone = "America/New_York";
+  Object.assign(view.calendar, {
+    "QF-2": { start: "2027-12-28T19:00:00+00:00", games: {} },
+    G: { start: "2027-07-24T19:30:00+00:00", games: {} },
+  });
   await page.getByRole("link", { name: "Schedule", exact: true }).click();
+  await expect(page.getByText(/All times in America\/New_York/)).toBeVisible();
+  await expect(page.getByText(/America\/New_York/)).toHaveCount(1);
+  const kickoff = page.getByText(/Dec 28.*2:00.*PM$/).first();
+  const quarterfinals = page.getByRole("region", { name: "Quarterfinals" });
+  await expect(quarterfinals.getByText(/Dec 28.*2:00.*PM$/)).toBeVisible();
+  expect(
+    await quarterfinals.evaluate((card) => {
+      const [, home, away] = card.querySelectorAll("thead th");
+      const center = (element: Element) =>
+        element.getBoundingClientRect().left + element.getBoundingClientRect().width / 2;
+      return Math.abs((center(home) + center(away)) / 2 - center(card));
+    })
+  ).toBeLessThan(1);
+  await expect(kickoff).toBeVisible();
+  expect(
+    await kickoff.evaluate((time) => {
+      const cell = time.closest("th")!;
+      const range = document.createRange();
+      range.selectNodeContents(cell);
+      const lines = Array.from(range.getClientRects());
+      return lines.every(
+        (rect) =>
+          rect.right <= cell.getBoundingClientRect().right &&
+          rect.bottom >= lines[0].top &&
+          rect.top <= lines[0].bottom
+      );
+    })
+  ).toBe(true);
   await expect(page.getByRole("heading", { name: "Group stage" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Final", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Quarterfinals", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Grand Finals", exact: true })).toBeVisible();
+  await expect(page.getByTitle("If necessary", { exact: true })).toHaveCount(5);
+  await expect(
+    page.getByRole("region", { name: "Grand Finals", exact: true }).getByText(/M3\*/)
+  ).toBeVisible();
+  const groupRow = page.getByRole("region", { name: "Group stage" }).locator("tbody tr").first();
+  const gap = await groupRow.evaluate((row) => {
+    const [home, away] = row.querySelectorAll("td");
+    const bounds = (cell: Element) => {
+      const range = document.createRange();
+      range.selectNodeContents(cell);
+      return range.getBoundingClientRect();
+    };
+    return bounds(away).left - bounds(home).right;
+  });
+  expect(gap).toBeGreaterThanOrEqual(39);
+  const viewport = page.viewportSize()!;
+  for (const width of [1440, 1372, 1280, 1024, 768]) {
+    await page.setViewportSize({ width, height: viewport.height });
+    const overflow = await page.locator("section:has(table)").evaluateAll((cards) =>
+      cards
+        .flatMap((card) => [
+          card,
+          ...card.querySelectorAll("table, td, th, table > *"),
+          card.querySelector("table")!.parentElement!,
+        ])
+        .filter(
+          (element) =>
+            element.scrollWidth > element.clientWidth + 1 ||
+            element.scrollHeight > element.clientHeight + 1
+        )
+        .map((element) => element.tagName)
+    );
+    expect(overflow, `Overflow at ${width}px`).toEqual([]);
+  }
+  await page.setViewportSize(viewport);
+  const scheduleRound = page.getByRole("combobox", { name: "Round", exact: true });
+  await scheduleRound.selectOption({ label: "Grand Finals" });
+  await expect(page.getByRole("heading", { name: "Group stage" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Grand Finals" })).toBeVisible();
+  await scheduleRound.selectOption({ label: "All rounds" });
+  await expect(page.getByRole("heading", { name: "Group stage" })).toBeVisible();
   const homeExit = page.getByRole("link", { name: "Exit tournament mode" });
   await expect(homeExit).toHaveCSS("background-color", /color\(srgb .* \/ 0\.28\)/);
   await expect(homeExit).toHaveCSS("border-top-color", "rgb(70, 142, 225)");
@@ -912,6 +1012,27 @@ test("league schedule keeps regular weeks and fills semifinal seeds only when al
     },
   };
   let done = false;
+  const series = [1, 2].map((number) => ({
+    playoff_series_id: number,
+    stage: "semifinals",
+    label: `Semifinals Series ${number}`,
+    best_of: number === 1 ? 5 : 3,
+    status: number === 1 ? "in_progress" : "complete",
+    participants: [number, 5 - number].map((id, side) => ({
+      team_season_entry_id: id,
+      wins: side ? 0 : 2,
+    })),
+    matches: [1, 2].map((n) => ({
+      series_match_number: n,
+      match_id: number * 10 + n,
+      label: `Match ${n}`,
+      teams: [
+        { team_season_entry_id: number, score: 401 },
+        { team_season_entry_id: 5 - number, score: 331 },
+      ],
+    })),
+  }));
+  let started = false;
   await page.route("**/api/seasons?*", (route) =>
     route.fulfill({ json: [{ season: "s2", name: "Season 2" }] })
   );
@@ -921,7 +1042,7 @@ test("league schedule keeps regular weeks and fills semifinal seeds only when al
   await page.route("**/api/standings?*", (route) =>
     route.fulfill({
       json: {
-        playoffs: { series: [] },
+        playoffs: { series: started ? series : [] },
         playoff_qualification: {
           team_count: 4,
           seeds: teams.map((t) => ({ seed: t.id, team_season_entry_id: t.id })),
@@ -941,14 +1062,48 @@ test("league schedule keeps regular weeks and fills semifinal seeds only when al
   );
   await page.goto("/standings/schedule?league=ctc&season=s2&division=d1");
   const semifinal = page.getByRole("region", { name: "Semifinals" });
-  await expect(semifinal.locator("td").getByText("TBD", { exact: true })).toHaveCount(4);
+  await expect(semifinal.locator("td").getByText("TBD", { exact: true })).toHaveCount(12);
+  await expect(semifinal.locator("tbody tr")).toHaveCount(6);
+  await expect(semifinal.getByTitle("If necessary")).toHaveCount(2);
   done = true;
   await page.reload();
-  await expect(semifinal.getByText("Seeded Club 4")).toBeVisible();
+  await expect(semifinal.getByText("Seeded Club 4")).toHaveCount(3);
   await expect(
-    page.getByRole("region", { name: "Finals" }).locator("td").getByText("TBD", { exact: true })
-  ).toHaveCount(2);
+    page
+      .getByRole("region", { name: "Grand Finals" })
+      .locator("td")
+      .getByText("TBD", { exact: true })
+  ).toHaveCount(6);
   await expect(page.getByRole("heading", { name: "Week 1" })).toBeVisible();
+
+  started = true;
+  await page.reload();
+  await expect(semifinal.locator("tbody tr")).toHaveCount(7);
+  await expect(semifinal.getByText(/M5\*/)).toBeVisible();
+  await expect(semifinal.getByRole("link", { name: "401–331" })).toHaveCount(4);
+  await expect(semifinal.getByTitle("If necessary")).toHaveCount(2);
+
+  const fixtures = schedule.schedule.weeks[0].fixtures;
+  for (let number = 2; number <= 11; number++) {
+    fixtures.push({ ...fixtures[0], id: `game-${number}`, number });
+  }
+  await page.reload();
+  const toggle = page.getByLabel("Paginate long cards");
+  await expect(toggle).toBeChecked();
+  await toggle.uncheck();
+  const first = page.getByRole("region", { name: "Week 1 (1/2)" });
+  await expect(first.locator("tbody tr")).toHaveCount(10);
+  const second = page.getByRole("region", { name: "Week 1 (2/2)" });
+  await expect(second.locator("tbody tr")).toHaveCount(1);
+  await page.getByLabel("Paginate long cards").check();
+  await expect(second).toHaveCount(0);
+  const week = page.getByRole("region", { name: "Week 1", exact: true });
+  await expect(week.getByText("Page 1 of 2")).toBeVisible();
+  await week.getByRole("button", { name: "Next Week 1 page" }).click();
+  await expect(week.getByText("M11", { exact: true })).toBeVisible();
+  await expect(week.getByText("Page 2 of 2")).toBeVisible();
+  await week.getByRole("button", { name: "Previous Week 1 page" }).click();
+  await expect(week.locator("tbody tr")).toHaveCount(10);
 });
 
 test("the full regular season label fits beside the player GP heading", async ({ page }) => {

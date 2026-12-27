@@ -88,8 +88,9 @@ export type PlayoffSeries = {
   }>;
   matches: Array<{
     match_id: number;
+    series_match_number?: number;
     label: string;
-    teams: Array<{ team_id: number; tag: string; score: number }>;
+    teams: Array<{ team_id: number; team_season_entry_id?: number; tag: string; score: number }>;
   }>;
 };
 export type StandingsResponse = {

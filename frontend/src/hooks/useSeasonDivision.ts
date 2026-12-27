@@ -4,13 +4,16 @@ import { useLeague } from "../context/LeagueContext";
 
 export function useSeasonDivision(
   options: {
+    leagueOnly?: boolean;
     initialSeason?: string;
     initialDivision?: string;
     allowAllSeasons?: boolean;
     allowAllDivisions?: boolean;
   } = {}
 ) {
-  const { league, tournament } = useLeague();
+  const context = useLeague();
+  const league = context.league;
+  const tournament = options.leagueOnly ? null : context.tournament;
   const {
     initialSeason = "",
     initialDivision = "",

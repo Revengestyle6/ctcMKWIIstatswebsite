@@ -4,6 +4,7 @@ export type Fixture = {
   links?: { id: number; label: string }[];
   time?: string;
   series?: string;
+  ifNecessary?: boolean;
   id: string;
   number: number;
   teams: [number, number];
@@ -74,4 +75,24 @@ export type AdminSchedule = Omit<ScheduleDetails, "schedule"> & {
 
 export function schedulePath(season: string, division: string): string {
   return `/standings/schedule?${new URLSearchParams({ season, division })}`;
+}
+
+export function scheduleRoundLabel(name: string) {
+  return name
+    .replace(/^quarter[ -]?finals?\b/i, "QF")
+    .replace(/^semi[ -]?finals?\b/i, "SF")
+    .replace(/^(?:grand[ -]?)?finals?\b/i, "GF");
+}
+
+export function scheduleRoundTitle(name: string) {
+  switch (scheduleRoundLabel(name).toUpperCase()) {
+    case "QF":
+      return "Quarterfinals";
+    case "SF":
+      return "Semifinals";
+    case "GF":
+      return "Grand Finals";
+    default:
+      return name;
+  }
 }

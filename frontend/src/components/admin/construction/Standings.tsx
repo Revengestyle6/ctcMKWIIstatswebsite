@@ -140,7 +140,7 @@ export default function Table({
         {view.group_complete && view.config.mode === "both" && !confirmed && (
           <>
             <label className={label}>
-              Tie decision / seeding notes
+              Seeding notes (required to break a tie)
               <textarea
                 className={`${box} h-16 py-2`}
                 value={scenario.reason}

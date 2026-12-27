@@ -1,8 +1,13 @@
 import type { PlayoffSeries, StandingsResponse } from "../../pages/StandingsPage";
 import type { ScheduleDetails, ScheduleWeek } from "../schedule/scheduleTypes";
-export function appendPlayoffs(
+export function appendPlayoffs(calendar: ScheduleDetails, data: StandingsResponse) {
+  return projectPlayoffs(calendar, data, "matches");
+}
+
+function projectPlayoffs(
   calendar: ScheduleDetails,
-  data: StandingsResponse
+  data: StandingsResponse,
+  display: "matches" | "series"
 ): ScheduleDetails {
   const count = data.playoff_qualification?.team_count;
   const bracket = data.playoffs.series;
@@ -57,18 +62,47 @@ export function appendPlayoffs(
           teams.push({ id, name: "TBD", tag: "TBD", conference_id: null, status: "active" });
           return id;
         }) as [number, number];
-        return {
-          id: `series-${stage}${i}`,
-          number: i + 1,
+        const id = `series-${stage}${i}`;
+        const seriesLabel = game?.label ?? (stage === "finals" ? "Final" : `SF ${i + 1}`);
+        const base = {
           teams: entries,
           sides_known: false,
           evidence: "generated" as const,
-          series: game?.label ?? (stage === "finals" ? "Final" : `SF ${i + 1}`),
-          time: game ? game.participants.map((t) => t.wins).join("–") : "TBD",
-          links: game?.matches.map((m) => ({ id: m.match_id, label: m.label })),
+          series: seriesLabel,
         };
+        if (display === "series") return [{ ...base, id, number: i + 1 }];
+
+        // League series acquire their best-of setting with the first match submission.
+        const bestOf = game?.best_of || 3;
+        const matches = game?.matches ?? [];
+        const played = matches.length;
+        const winsNeeded = Math.floor(bestOf / 2) + 1;
+        const guaranteed =
+          played + winsNeeded - Math.max(0, ...(game?.participants.map((t) => t.wins) ?? []));
+        const length = game?.status === "complete" ? played : bestOf;
+        return Array.from({ length }, (_, index) => {
+          const number = index + 1;
+          const match = matches.find((m) => m.series_match_number === number);
+          const scores = entries.map(
+            (entry) => match?.teams.find((t) => t.team_season_entry_id === entry)?.score
+          );
+          return {
+            ...base,
+            id: `${id}:${number}`,
+            number,
+            ifNecessary: number > guaranteed,
+            links: match
+              ? [
+                  {
+                    id: match.match_id,
+                    label: scores.every((score) => score != null) ? scores.join("–") : match.label,
+                  },
+                ]
+              : undefined,
+          };
+        });
       }
-    );
+    ).flat();
     weeks.push({
       title: stage === "finals" ? "Finals" : "Semifinals",
       fixtures,
@@ -103,7 +137,7 @@ export function leagueDraw(data: StandingsResponse, calendar?: ScheduleDetails) 
     division_name: data.division,
     season_name: data.season,
   };
-  const draw = appendPlayoffs(source, data);
+  const draw = projectPlayoffs(source, data, "series");
   const byId = new Map(draw.teams.map((t) => [t.id, t]));
   const slots = draw.schedule.weeks.slice(source.schedule.weeks.length);
   return slots.flatMap((w) =>

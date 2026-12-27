@@ -7,12 +7,15 @@ import {
   type Game,
   heading,
   label,
+  matchLabels,
   panel,
   type Slot,
   sourceLabel,
   team,
   type View,
 } from "./types";
+
+const pageSize = 10;
 
 function FixtureTimes({
   view,
@@ -34,7 +37,7 @@ function FixtureTimes({
       <div className="flex flex-wrap gap-1">
         <input
           aria-label={`${pair} start`}
-          className={`${box} flex-1 basis-44`}
+          className={`${box} [color-scheme:dark] flex-1 basis-44`}
           type="datetime-local"
           value={slot.start ?? ""}
           onChange={(e) => update({ ...slot, start: e.target.value })}
@@ -48,7 +51,7 @@ function FixtureTimes({
               End
               <input
                 type="datetime-local"
-                className={box}
+                className={`${box} [color-scheme:dark]`}
                 value={slot.end ?? ""}
                 onChange={(e) => update({ ...slot, end: e.target.value })}
               />
@@ -58,7 +61,7 @@ function FixtureTimes({
                 <label key={n} className={label}>
                   M{n} start
                   <input
-                    className={box}
+                    className={`${box} [color-scheme:dark]`}
                     type="datetime-local"
                     value={slot.games?.[n] ?? ""}
                     onChange={(e) =>
@@ -78,7 +81,6 @@ function FixtureTimes({
             day: "numeric",
             hour: "numeric",
             minute: "2-digit",
-            timeZoneName: "short",
           })}
         </time>
       )}
@@ -97,6 +99,7 @@ export default function Calendar({
   edit: Edit;
   locked: boolean;
 }) {
+  const labels = matchLabels(view.series, config.rounds);
   const [wave, setWave] = useState("all");
   const [stamp, setStamp] = useState("");
   const [end, setEnd] = useState("");
@@ -112,16 +115,48 @@ export default function Calendar({
     ...games.map((g) => ({ key: g.key, group: `G${g.wave}`, game: g, series: null })),
     ...view.series.map((g) => ({ key: g.key, group: g.round, game: null, series: g })),
   ];
-  const filtered = rows.filter(
-    (r) =>
-      (wave === "all" || r.group === wave) &&
-      ((!filter && !until) ||
-        Boolean(
-          config.times[r.key]?.start &&
-            (!filter || String(config.times[r.key].start) >= filter) &&
-            (!until || String(config.times[r.key].start).slice(0, 10) <= until)
-        ))
-  );
+  const [query, setQuery] = useState("");
+  const [teamId, setTeamId] = useState("");
+  const [timing, setTiming] = useState("all");
+  const [page, setPage] = useState(0);
+  const teams = new Map(view.teams.map((t) => [t.id, t]));
+  const search = query.trim().toLowerCase();
+  const filtered = rows.filter(({ key, group, game, series }) => {
+    if (wave !== "all" && group !== wave) return false;
+    const date = config.times[key]?.start?.slice(0, 10);
+    if (timing === "scheduled" && !date) return false;
+    if (timing === "tbd" && date) return false;
+    if ((filter || until) && (!date || (filter && date < filter) || (until && date > until)))
+      return false;
+    const participants = game ? [game.home, game.away] : series.teams;
+    if (teamId && !participants.some((id) => id === Number(teamId))) return false;
+    if (!search) return true;
+    if (/^#\d+$/.test(search)) return view.ids[key] === Number(search.replace("#", ""));
+    const names = participants.map((id, i) => {
+      const entry = id ? teams.get(id) : undefined;
+      if (entry) return `${entry.tag} ${entry.name}`;
+      return series && !config.rounds[group].reseed
+        ? sourceLabel(series.sources[i], labels)
+        : "Pending reseed";
+    });
+    const match = game ? `M${game.meeting}` : labels.get(key);
+    const text = [key, match, ...names].join(" ").toLowerCase();
+    return search.split(/\s+/).every((word) => text.includes(word));
+  });
+  const lastPage = Math.max(0, Math.ceil(filtered.length / pageSize) - 1);
+  const current = Math.min(page, lastPage);
+  const start = current * pageSize;
+  const visible = filtered.slice(start, start + pageSize);
+  const hiddenSelected = selected.filter((key) => !visible.some((row) => row.key === key)).length;
+  function clearFilters() {
+    setQuery("");
+    setTeamId("");
+    setTiming("all");
+    setWave("all");
+    setFilter("");
+    setUntil("");
+    setPage(0);
+  }
   function bulk(keys: string[]) {
     const times = { ...config.times };
     for (const k of keys)
@@ -152,20 +187,9 @@ export default function Calendar({
         </div>
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
           <label className={label}>
-            Select round
-            <select className={box} value={wave} onChange={(e) => setWave(e.target.value)}>
-              <option value="all">All matches</option>
-              {Array.from(new Set(rows.map((r) => r.group))).map((k) => (
-                <option key={k} value={k}>
-                  {config.rounds[k]?.name ?? `Group pass ${k.slice(1)}`}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className={label}>
             Start
             <input
-              className={box}
+              className={`${box} [color-scheme:dark]`}
               type="datetime-local"
               value={stamp}
               onChange={(e) => setStamp(e.target.value)}
@@ -174,7 +198,7 @@ export default function Calendar({
           <label className={label}>
             End (optional)
             <input
-              className={box}
+              className={`${box} [color-scheme:dark]`}
               type="datetime-local"
               value={end}
               onChange={(e) => setEnd(e.target.value)}
@@ -184,13 +208,18 @@ export default function Calendar({
             <button
               type="button"
               className={button}
-              disabled={!selected.length && wave === "all"}
+              disabled={!selected.length && (wave === "all" || !filtered.length)}
               onClick={() => {
                 bulk(selected.length ? selected : filtered.map((g) => g.key));
                 select([]);
               }}
             >
-              Apply to {selected.length || "round"}
+              Apply to{" "}
+              {selected.length
+                ? `${selected.length} selected`
+                : wave === "all"
+                  ? "round"
+                  : `${filtered.length} matching`}
             </button>
             <button type="button" className={button} onClick={() => select([])}>
               Clear selection
@@ -204,19 +233,27 @@ export default function Calendar({
             <label className={label}>
               From date
               <input
-                className={box}
+                className={`${box} [color-scheme:dark]`}
                 type="date"
                 value={filter}
-                onChange={(e) => setFilter(e.target.value)}
+                onChange={(e) => {
+                  if (e.target.value && timing === "tbd") setTiming("all");
+                  setFilter(e.target.value);
+                  setPage(0);
+                }}
               />
             </label>
             <label className={label}>
               Through date
               <input
-                className={box}
+                className={`${box} [color-scheme:dark]`}
                 type="date"
                 value={until}
-                onChange={(e) => setUntil(e.target.value)}
+                onChange={(e) => {
+                  if (e.target.value && timing === "tbd") setTiming("all");
+                  setUntil(e.target.value);
+                  setPage(0);
+                }}
               />
             </label>
             <button
@@ -375,7 +412,113 @@ export default function Calendar({
         </section>
       )}
       <section className={panel}>
-        {filtered.map(({ key, game, series }) => {
+        <div className="sticky top-0 z-10 grid gap-2 rounded-md border border-white/15 bg-zinc-950 p-3">
+          <div className="grid items-end gap-2 sm:grid-cols-2 lg:grid-cols-[2fr_1fr_1fr_1fr_auto]">
+            <label className={label}>
+              Find a match
+              <input
+                type="search"
+                className={box}
+                placeholder="Team names, tags, round or #ID"
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setPage(0);
+                }}
+              />
+            </label>
+            <label className={label}>
+              Team
+              <select
+                className={box}
+                value={teamId}
+                onChange={(e) => {
+                  setTeamId(e.target.value);
+                  setPage(0);
+                }}
+              >
+                <option value="">All teams</option>
+                {view.teams.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.tag} · {t.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className={label}>
+              Round
+              <select
+                className={box}
+                value={wave}
+                onChange={(e) => {
+                  setWave(e.target.value);
+                  setPage(0);
+                }}
+              >
+                <option value="all">All rounds</option>
+                {Array.from(new Set(rows.map((r) => r.group))).map((k) => (
+                  <option key={k} value={k}>
+                    {config.rounds[k]?.name ?? `Group pass ${k.slice(1)}`}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className={label}>
+              Start time
+              <select
+                className={box}
+                value={timing}
+                onChange={(e) => {
+                  setTiming(e.target.value);
+                  if (e.target.value === "tbd") {
+                    setFilter("");
+                    setUntil("");
+                  }
+                  setPage(0);
+                }}
+              >
+                <option value="all">Any time</option>
+                <option value="tbd">Unscheduled</option>
+                <option value="scheduled">Scheduled</option>
+              </select>
+            </label>
+            <button type="button" className={button} onClick={clearFilters}>
+              Reset filters
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span role="status" className="mr-auto text-gray-200">
+              {filtered.length ? `${start + 1}–${start + visible.length}` : "0"} of{" "}
+              {filtered.length} matches
+              {filtered.length !== rows.length && ` (${rows.length} total)`}
+              {hiddenSelected > 0 && ` · ${hiddenSelected} selected out of view`}
+            </span>
+            {lastPage > 0 && (
+              <>
+                <button
+                  type="button"
+                  className={button}
+                  disabled={!current}
+                  onClick={() => setPage(current - 1)}
+                >
+                  Previous
+                </button>
+                <span>
+                  Page {current + 1} of {lastPage + 1}
+                </span>
+                <button
+                  type="button"
+                  className={button}
+                  disabled={current === lastPage}
+                  onClick={() => setPage(current + 1)}
+                >
+                  Next
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+        {visible.map(({ key, game, series }) => {
           const position = game ? games.indexOf(game) + 1 : 0;
           const rule = series ? config.rounds[series.round] : null;
           return (
@@ -441,14 +584,14 @@ export default function Calendar({
                 )}
                 {series && (
                   <b>
-                    {rule?.name} {series.position} ·{" "}
+                    {labels.get(key)} ·{" "}
                     {series.teams
                       .map((id, i) =>
                         id
                           ? team(view, id)
                           : rule?.reseed
                             ? "Pending reseed"
-                            : sourceLabel(series.sources[i])
+                            : sourceLabel(series.sources[i], labels)
                       )
                       .join(" vs ")}
                   </b>

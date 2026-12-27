@@ -70,6 +70,9 @@ export type View = {
   champion: number | null;
   third: number | null;
   occupied: string[];
+  playoff_started: boolean;
+  draw_changed: boolean;
+  calendar_draft: boolean;
   results: Record<string, number[][]>;
   simulation?: boolean;
   affected?: string[];
@@ -103,9 +106,30 @@ export type Run = (action: string, config?: Partial<Config>) => Promise<void>;
 export function team(view: View, id: number | null) {
   return view.teams.find((t) => t.id === id)?.tag ?? "Pending";
 }
-export function sourceLabel(value: string) {
+export function matchLabels(series: Series[], rounds: Config["rounds"]) {
+  const labels = new Map<string, string>();
+  const singular: Record<string, string> = {
+    Quarterfinals: "Quarterfinal",
+    Semifinals: "Semifinal",
+    Finals: "Final",
+  };
+  for (const [round, rule] of Object.entries(rounds)) {
+    // Byes leave gaps in the source keys. Number only the matches teams play.
+    const games = series.filter((game) => game.round === round);
+    games.forEach((game, index) => {
+      const name = singular[rule.name] ?? rule.name;
+      labels.set(game.key, games.length === 1 ? name : `${name} ${index + 1}`);
+    });
+  }
+  return labels;
+}
+
+export function sourceLabel(value: string, labels: Map<string, string>) {
   if (value.startsWith("S")) return `Seed ${value.slice(1)}`;
-  return (value.startsWith("W:") ? "Winner of " : "Loser of ") + value.slice(2);
+  return (
+    (value.startsWith("W:") ? "Winner of " : "Loser of ") +
+    (labels.get(value.slice(2)) ?? value.slice(2))
+  );
 }
 
 export type Simulation = {
