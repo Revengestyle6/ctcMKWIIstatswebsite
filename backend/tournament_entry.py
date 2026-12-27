@@ -31,6 +31,35 @@ def roster(session, event):
     ).all()
 
 
+def editor_roster(members, intervals, sides, start):
+    return [
+        dict(
+            code=code,
+            name=name,
+            entry=member.team_season_entry_id,
+            player_id=member.player_id,
+            registration_id=member.player_season_entry_id,
+        )
+        for member, code, name in members
+        if member.team_season_entry_id in sides
+        and eligible(member, intervals.get(str(member.player_season_entry_id), []), start)
+    ]
+
+
+def original_slot(identity):
+    return identity["key"], identity["number"] if identity["round"] != GROUP else 1
+
+
+def correction_slot(session, event, identity):
+    view = build(session, identity["host"], identity["event"], before_slot=original_slot(identity))
+    slot = next(row for row in entry_slots(view) if row["key"] == identity["key"])
+    slot["start"] = fixture_time(view, identity)
+    slot["roster"] = editor_roster(
+        roster(session, event), windows(session, event), slot["teams"], slot["start"]
+    )
+    return slot
+
+
 def checked(session, route, data, replacement=None):
     if not isinstance(data, dict):
         raise ValueError("Provide one match document.")
@@ -42,7 +71,7 @@ def checked(session, route, data, replacement=None):
         original = json.loads(replacement.raw_json)["tournament"]
         if not isinstance(identity, dict) or identity != original | {"revision": event.revision}:
             raise ValueError("A correction must keep the original slot.")
-        before = (original["key"], original["number"] if original["round"] != GROUP else 1)
+        before = original_slot(original)
     if (
         not isinstance(identity, dict)
         or type(identity.get("id")) is not int

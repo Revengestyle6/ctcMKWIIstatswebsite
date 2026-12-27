@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-
 import { fetchJson, postJson } from "../api";
 import AdminSessionPanel from "../components/AdminSessionPanel";
 import { BackToHomeLink } from "../components/BackToHomeLink";
 import { LeagueHeaderControls } from "../components/LeagueHeaderControls";
 import { isLeagueCode } from "../config/leagues";
+import { useLeague } from "../context/LeagueContext";
 import { useAdminSession } from "../hooks/useAdminSession";
 
 type Submission = {
@@ -27,10 +27,11 @@ function submissionLabel(submission: Submission): string {
 }
 
 export default function AdminReviewQueuePage(): React.JSX.Element {
+  const { leaguePath, activeSlug: event } = useLeague();
   const auth = useAdminSession();
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const event = params.get("event");
+
   const host = params.get("league");
   const queue =
     event === null
@@ -97,14 +98,14 @@ export default function AdminReviewQueuePage(): React.JSX.Element {
         JSON.stringify(selected.match)
       );
       navigate(
-        "/json-editor?" +
-          new URLSearchParams({
-            league: host,
-            event,
-            round: slot.round,
-            pairing: slot.key,
-            review_submission: selected.submission_id,
-          })
+        leaguePath(
+          "/json-editor?" +
+            new URLSearchParams({
+              round: slot.round,
+              pairing: slot.key,
+              review_submission: selected.submission_id,
+            })
+        )
       );
       return;
     }
@@ -137,10 +138,10 @@ export default function AdminReviewQueuePage(): React.JSX.Element {
           </div>
           <div className="flex flex-wrap items-center justify-end gap-4">
             <nav className="flex gap-3">
-              <Link to="/admin/database" className="text-blue-300">
+              <Link to={leaguePath("/admin/database")} className="text-blue-300">
                 Database management
               </Link>
-              <Link to="/admin/access" className="text-blue-300">
+              <Link to={leaguePath("/admin/access")} className="text-blue-300">
                 Access
               </Link>
             </nav>
@@ -159,7 +160,7 @@ export default function AdminReviewQueuePage(): React.JSX.Element {
                 {row.archive === "complete" && (
                   <Link
                     className="underline"
-                    to={`/json-editor?league=${host}&event=${event}&correct_result=${row.id}`}
+                    to={leaguePath(`/json-editor?correct_result=${row.id}`)}
                   >
                     Correct result
                   </Link>

@@ -1,6 +1,7 @@
 import React from "react";
 import { Link } from "react-router-dom";
 import type { CompetitionStatus } from "../../api";
+import { useLeague } from "../../context/LeagueContext";
 import type { AggregateAward, AggregateScore } from "../match-editor/unaccountedMatchModel";
 import { UnaccountedScorecard } from "./UnaccountedScorecard";
 
@@ -529,13 +530,14 @@ function ScorecardLink({
   linkClassName?: string;
   title?: string;
 }): React.JSX.Element {
+  const { leaguePath } = useLeague();
   return id === undefined ? (
     <span className={className} title={title}>
       {name}
     </span>
   ) : (
     <Link
-      to={`/${section}/${id}`}
+      to={leaguePath(`/${section}/${id}`)}
       className={[className, linkClassName].filter(Boolean).join(" ")}
       title={title}
     >

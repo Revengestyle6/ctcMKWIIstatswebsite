@@ -34,6 +34,7 @@ interface LeagueContextValue {
   league: LeagueCode;
   config: LeagueConfig;
   tournament: EventView | null;
+  activeSlug: string | null;
   exitPath: string;
   setLeague: (league: LeagueCode, options?: { replace: boolean }) => void;
   leaguePath: (path: string) => string;
@@ -68,25 +69,33 @@ function setLeagueFavicon(league: LeagueCode, faviconUrl: string): void {
   }
 }
 
+function usesEventParam(pathname: string) {
+  return pathname === "/json-editor" || pathname === "/admin/review-queue";
+}
+
 export function LeagueProvider({ children }: { children: ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
   const query = new URLSearchParams(location.search);
   const queryLeague = query.get("league");
   const slug = query.get("tournament");
+  const editorEvent = usesEventParam(location.pathname) ? query.get("event") : null;
+  const activeSlug = slug ?? editorEvent;
   const invalidScope =
-    (slug !== null &&
+    (activeSlug !== null &&
       (!queryLeague ||
-        query.getAll("tournament").length !== 1 ||
-        !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug) ||
-        ["season", "division", "event", "pairing", "edit_match"].some((k) => query.has(k)))) ||
+        query.getAll("tournament").length + query.getAll("event").length !== 1 ||
+        !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(activeSlug) ||
+        ["season", "division", "edit_match"].some((k) => query.has(k)) ||
+        (slug !== null && query.has("pairing")))) ||
     query.getAll("league").length > 1 ||
     (queryLeague !== null && !isLeagueCode(queryLeague)) ||
     ["tournament_id", "tournament_slug"].some((key) => query.has(key));
   const league = isLeagueCode(queryLeague) ? queryLeague : storedLeague();
   const host = LEAGUES[league];
   const [snapshot, setSnapshot] = useState<EventView | null>();
-  const tournament = slug && snapshot?.slug === slug && snapshot.host === league ? snapshot : null;
+  const tournament =
+    activeSlug && snapshot?.slug === activeSlug && snapshot.host === league ? snapshot : null;
   const config = useMemo(
     () =>
       tournament
@@ -102,12 +111,15 @@ export function LeagueProvider({ children }: { children: ReactNode }) {
     [host, tournament]
   );
   useEffect(() => {
-    if (!slug || invalidScope) return;
+    if (!activeSlug || invalidScope) {
+      setSnapshot(undefined);
+      return;
+    }
     let current = true;
     setSnapshot(undefined);
-    fetchJson<EventView>(`/api/tournaments/${league}/${slug}`)
+    fetchJson<EventView>(`/api/tournaments/${league}/${activeSlug}`)
       .then((data) => {
-        if (current) setSnapshot(data?.host === league && data?.slug === slug ? data : null);
+        if (current) setSnapshot(data?.host === league && data?.slug === activeSlug ? data : null);
       })
       .catch(() => {
         if (current) setSnapshot(null);
@@ -115,7 +127,7 @@ export function LeagueProvider({ children }: { children: ReactNode }) {
     return () => {
       current = false;
     };
-  }, [league, slug, invalidScope]);
+  }, [league, activeSlug, invalidScope]);
   const prior = new URLSearchParams({ league });
   for (const key of ["season", "division"]) {
     const v = query.get(`prior_${key}`);
@@ -124,7 +136,7 @@ export function LeagueProvider({ children }: { children: ReactNode }) {
   const exitPath = `/?${prior}`;
 
   useEffect(() => {
-    if (slug === null) {
+    if (activeSlug === null) {
       try {
         window.localStorage.setItem(STORAGE_KEY, league);
       } catch {
@@ -158,55 +170,55 @@ export function LeagueProvider({ children }: { children: ReactNode }) {
     navigate,
     queryLeague,
     invalidScope,
-    slug,
+    activeSlug,
   ]);
 
   const setLeague = useCallback(
     (nextLeague: LeagueCode, options?: { replace: boolean }) => {
-      if (nextLeague === league) return;
+      if (activeSlug || nextLeague === league) return;
       const params = new URLSearchParams(location.search);
       params.set("league", nextLeague);
       for (const key of LEAGUE_SCOPED_PARAMS) params.delete(key);
       navigate({ pathname: location.pathname, search: params.toString() }, options);
     },
-    [league, location.pathname, location.search, navigate]
+    [activeSlug, league, location.pathname, location.search, navigate]
   );
 
   const leaguePath = useCallback(
     (path: string) => {
       const url = new URL(path, window.location.origin);
       url.searchParams.set("league", league);
-      if (tournament) {
+      if (activeSlug) {
         url.searchParams.delete("season");
         url.searchParams.delete("division");
-        if (url.pathname === "/json-editor") url.searchParams.set("event", tournament.slug);
-        else if (!url.pathname.startsWith("/admin/")) {
-          url.searchParams.set("tournament", tournament.slug);
-          for (const key of ["prior_season", "prior_division"]) {
-            const previous = new URLSearchParams(location.search).get(key);
-            if (previous) url.searchParams.set(key, previous);
-          }
+        const editor = usesEventParam(url.pathname);
+        url.searchParams.delete(editor ? "tournament" : "event");
+        url.searchParams.set(editor ? "event" : "tournament", activeSlug);
+        const current = new URLSearchParams(location.search);
+        for (const key of ["prior_season", "prior_division"]) {
+          const previous = current.get(key);
+          if (previous) url.searchParams.set(key, previous);
         }
       }
       return `${url.pathname}${url.search}${url.hash}`;
     },
-    [league, tournament, location.search]
+    [league, activeSlug, location.search]
   );
 
   const value = useMemo(
-    () => ({ league, config, setLeague, leaguePath, tournament, exitPath }),
-    [config, league, leaguePath, setLeague, tournament, exitPath]
+    () => ({ league, config, setLeague, leaguePath, tournament, activeSlug, exitPath }),
+    [config, league, leaguePath, setLeague, tournament, activeSlug, exitPath]
   );
 
-  if (invalidScope || (slug && snapshot === null))
+  if (invalidScope || (activeSlug && snapshot === null))
     return (
       <main className="relative bg-black/80 p-6 text-white" role="alert">
         Competition unavailable. <a href={exitPath}>Return to {host.name}</a>
       </main>
     );
-  if (slug && !tournament) return <p role="status">Loading competition…</p>;
+  if (activeSlug && !tournament) return <p role="status">Loading competition…</p>;
   return (
-    <LeagueContext.Provider key={tournament ? `${league}:${slug}` : "league"} value={value}>
+    <LeagueContext.Provider key={activeSlug ? `${league}:${activeSlug}` : "league"} value={value}>
       {children}
     </LeagueContext.Provider>
   );

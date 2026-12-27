@@ -962,6 +962,9 @@ class TournamentIsolation(unittest.TestCase):
         extended_detail = client.get(event_path + "/matches/" + str(deciding_id), headers=headers)
         self.assertEqual(extended_detail.status_code, 200, extended_detail.data)
         self.assertEqual(len(extended_detail.json["detail"]["tracks"]), 20)
+        prior_slot = extended_detail.json["slot"]
+        self.assertEqual(prior_slot["number"], 3)
+        self.assertEqual({row["entry"] for row in prior_slot["roster"]}, set(prior_slot["teams"]))
         self.assertIn(client.get("/api/matches/" + str(deciding_id)).status_code, (400, 404))
         semi = next(g for g in next_view["slots"] if not g["blocked"])
         self.assertEqual(semi["number"], 1)

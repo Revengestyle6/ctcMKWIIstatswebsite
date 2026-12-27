@@ -1,4 +1,5 @@
 import { Link } from "react-router-dom";
+import { useLeague } from "../../context/LeagueContext";
 import type { ScorecardMatch, TeamColors } from "./matchHistoryViews";
 
 export function UnaccountedScorecard({
@@ -62,6 +63,7 @@ function TeamRows({
   periods: number[];
   color: string;
 }) {
+  const { leaguePath } = useLeague();
   const awards = team.aggregate_awards ?? [];
   return (
     <>
@@ -70,7 +72,7 @@ function TeamRows({
           {team.team_id === undefined ? (
             team.tag
           ) : (
-            <Link to={`/teams/${team.team_id}`}>{team.tag}</Link>
+            <Link to={leaguePath(`/teams/${team.team_id}`)}>{team.tag}</Link>
           )}
         </th>
         <td colSpan={periods.length + 2} className="p-3">
@@ -90,7 +92,7 @@ function TeamRows({
               {player.player_id === undefined ? (
                 player.name
               ) : (
-                <Link to={`/players/${player.player_id}`}>{player.name}</Link>
+                <Link to={leaguePath(`/players/${player.player_id}`)}>{player.name}</Link>
               )}
             </th>
             {periods.map((gp) => {

@@ -395,7 +395,7 @@ function TeamComparisonCard({
 
 export default function AdminAliasManagementPage(): React.JSX.Element {
   const auth = useAdminSession();
-  const { league } = useLeague();
+  const { league, leaguePath } = useLeague();
   const [managerTab, setManagerTab] = useState<ManagerTab>("competition");
   const [visitedManagerTabs, setVisitedManagerTabs] = useState<Record<ManagerTab, boolean>>({
     competition: true,
@@ -1107,7 +1107,7 @@ export default function AdminAliasManagementPage(): React.JSX.Element {
           </div>
           <div className="flex flex-wrap items-center justify-end gap-4">
             <nav className="flex flex-wrap gap-3">
-              <Link to="/admin/access" className="text-blue-300 hover:text-blue-200">
+              <Link to={leaguePath("/admin/access")} className="text-blue-300 hover:text-blue-200">
                 Admin access
               </Link>
             </nav>

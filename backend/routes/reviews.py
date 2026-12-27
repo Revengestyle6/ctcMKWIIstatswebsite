@@ -343,7 +343,7 @@ def event_commit(host, slug, submission_id=None):
 @require_admin
 def event_correction(host, slug, match_id):
     from models import Match, SourceFile
-    from tournament_entry import accept_result, checked, correction_target
+    from tournament_entry import accept_result, checked, correction_slot, correction_target
     from tournament_setup import resolve
 
     try:
@@ -370,11 +370,13 @@ def event_correction(host, slug, match_id):
                 data = json.loads(match.raw_json)
                 from stats_queries import tournament_detail
 
+                detail = tournament_detail(session, *route, match_id)
                 return jsonify(
                     match=data,
                     fingerprint=source.file_sha256,
                     revision=event.revision,
-                    detail=tournament_detail(session, *route, match_id),
+                    detail=detail,
+                    slot=correction_slot(session, event, data["tournament"]),
                 )
             old, _ = correction_target(session, route, *correction)
             document, entries, players = checked(session, route, event_document(payload), old)

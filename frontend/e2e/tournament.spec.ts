@@ -235,17 +235,37 @@ test("construction edits a saved field, keeps the event clock and publishes a re
 });
 
 test("event editor isolates slots across navigation and history", async ({ page }) => {
+  await page.route("**/event-badge.png", (route) =>
+    route.fulfill({
+      contentType: "image/svg+xml",
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><circle cx="10" cy="10" r="9"/></svg>',
+    })
+  );
   await page.route("**/api/**", (route) => {
     const url = new URL(route.request().url());
+    if (/^\/api\/tournaments\/gsc\/(cup|second)$/.test(url.pathname)) {
+      const slug = url.pathname.split("/").at(-1);
+      return route.fulfill({
+        json: { host: "gsc", slug, name: slug, accent: "#ac74ff", logo: "/event-badge.png" },
+      });
+    }
     if (!url.pathname.endsWith("/entry")) return route.fulfill({ json: [] });
     const event = url.pathname.split("/").at(-2);
     return route.fulfill({
       json: {
         id: event === "cup" ? 11 : 22,
+        logo: "/event-badge.png",
+        accent: "#ac74ff",
         event,
         host: "gsc",
         revision: 2,
-        teams: [1, 2].map((id) => ({ id, name: `Team ${id}`, tag: `T${id}`, players: [] })),
+        teams: [1, 2].map((id) => ({
+          id,
+          team_id: id + 30,
+          name: `Team ${id}`,
+          tag: `T${id}`,
+          players: [],
+        })),
         slots: [1, 2].map((n) => ({
           key: `P${n}`,
           teams: [1, 2],
@@ -253,34 +273,143 @@ test("event editor isolates slots across navigation and history", async ({ page 
           number: n,
           blocked: null,
           pairing_id: n,
+          roster: [1, 2].map((id) => ({
+            entry: id,
+            name: `Racer ${id}`,
+            code: `1234-5678-000${id}`,
+            player_id: id,
+            registration_id: id + 10,
+          })),
         })),
       },
     });
   });
-  await page.goto("/json-editor?league=gsc&event=cup");
-  await page.getByLabel("Pairing", { exact: true }).selectOption("P1");
-  await expect(page.getByText("Validate preview", { exact: true })).toBeVisible();
+  await page.goto("/json-editor?league=gsc&event=cup&prior_season=s3&prior_division=d1");
+  await expect(page.getByRole("link", { name: "Back", exact: true })).toHaveAttribute(
+    "href",
+    "/?league=gsc&tournament=cup&prior_season=s3&prior_division=d1"
+  );
+  await expect(page.getByRole("heading", { name: "Match JSON Editor" })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Teams", exact: true })).toHaveCount(0);
+  const pools = page.getByRole("button", { name: "Tournament team pool" });
+  await expect(pools).toHaveCount(2);
+  await expect(page.getByText("Season team pool")).toHaveCount(0);
+  await expect(
+    page.getByRole("combobox", { name: "Round", exact: true }).locator("option:checked")
+  ).toHaveText("Group stage");
+  await expect(page.getByRole("region", { name: "Validation" })).not.toContainText(
+    "scheduled for this pairing"
+  );
+  await page.getByRole("button", { name: "Paste JSON", exact: true }).click();
+  const example = await page.getByLabel("Raw match JSON").getAttribute("placeholder");
+  expect(JSON.parse(example ?? "null")).toEqual({
+    format: "5v5",
+    teams: { TeamA: { players: {} }, TeamB: { players: {} } },
+    tracks: [],
+  });
+  await page.getByLabel("Raw match JSON").fill(
+    JSON.stringify({
+      format: "5v5",
+      teams: { TeamA: { players: {} }, TeamB: { players: {} } },
+      tracks: Array(12).fill("Sample"),
+    })
+  );
+  await page.getByText("Load pasted JSON", { exact: true }).click();
+  await expect(page.getByLabel("Race 1 track", { exact: true })).toHaveValue("Sample");
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download JSON" }).click();
+  await download;
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Clear", exact: true }).first().click();
+  await expect(page.getByLabel("Race 1 track", { exact: true })).toHaveValue("");
+  await pools.first().click();
+  await page.locator('[data-team-scope-id="1"] button').first().click();
+  await pools.last().click();
+  await page.locator('[data-team-key="TeamB"] [data-team-scope-id="2"] button').click();
+  await expect(page.getByRole("link", { name: "Back", exact: true })).toHaveAttribute(
+    "href",
+    "/?league=gsc&tournament=cup&prior_season=s3&prior_division=d1"
+  );
+  await expect(page.getByLabel("Match label, locked")).toHaveValue(
+    "Group stage · T1 vs T2 · Match 1"
+  );
+  await expect(page.getByRole("button", { name: "Review & Upload", exact: true })).toHaveCount(2);
+  await expect(page.getByRole("heading", { name: "Additional Metadata" })).toBeVisible();
+  await expect(page.getByLabel("Tournament, locked", { exact: true })).toHaveValue("cup");
+  await expect(page.getByRole("region", { name: "Validation" })).toBeVisible();
+  await expect(page.getByText("Generated JSON Preview")).toBeVisible();
+  await expect(page.getByText("Season is missing.")).toHaveCount(0);
+  await expect(
+    page.getByText("Match number is required and must be a positive integer.")
+  ).toHaveCount(0);
+  await expect(
+    page.locator("header").getByRole("button", { name: "Review & Upload" })
+  ).toBeDisabled();
+  await expect(page.getByText("Team roster pool")).toHaveCount(2);
+  const preview = page
+    .locator("details")
+    .filter({ hasText: "Generated JSON Preview" })
+    .locator("pre");
+  await expect(preview).not.toContainText("1234-5678-0001");
+  await expect(preview).not.toContainText("1234-5678-0002");
+  await page.getByText("Team roster pool").first().click();
+  await expect(page.getByText("Racer 1", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Add to lineup", exact: true }).click();
+  await expect(preview).toContainText("1234-5678-0001");
+  await expect(preview).not.toContainText("1234-5678-0002");
+  await expect(page.getByText("Extract roster")).toBeVisible();
+  await expect(page.getByText("Paste JSON", { exact: true })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Match number", exact: true })).toHaveValue("P1");
+  await expect(page.getByText("Division is missing.")).toHaveCount(0);
   await expect
     .poll(() =>
       page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.includes("cup")).length)
     )
     .toBe(1);
-  await page.getByLabel("Pairing", { exact: true }).selectOption("P2");
+  await page.getByRole("combobox", { name: "Match number", exact: true }).selectOption("P2");
   await expect
     .poll(() =>
       page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.includes("cup")).length)
     )
     .toBe(2);
   await page.goBack();
-  await expect(page.getByLabel("Pairing", { exact: true })).toHaveValue("P1");
-  await page.goto("/json-editor?league=gsc&event=second&pairing=P1");
+  await expect(page.getByRole("combobox", { name: "Match number", exact: true })).toHaveValue("P1");
+  await page.goto("/json-editor?league=gsc&event=second");
+  const picker = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Upload JSON" }).click();
+  await (await picker).setFiles({
+    name: "unassigned.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(
+      JSON.stringify({
+        format: "5v5",
+        teams: { T1: { players: {} }, T2: { players: {} } },
+        tracks: Array(12).fill("Uploaded track"),
+      })
+    ),
+  });
+  await expect(page.getByLabel("Match label, locked")).toHaveValue(
+    "Group stage · T1 vs T2 · Match 1"
+  );
+  await expect(page.getByLabel("Race 1 track", { exact: true })).toHaveValue("Uploaded track");
   await expect
     .poll(() =>
       page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.includes("second")).length)
     )
     .toBe(1);
-  await page.getByText("Exit tournament").click();
-  await expect(page.getByText("Validate preview", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Review queue", { exact: true })).toHaveCount(0);
+  const exit = page.getByRole("link", { name: "Exit tournament mode" });
+  await expect(page.locator("header").getByRole("img", { name: "second" })).toHaveAttribute(
+    "src",
+    /event-badge.png/
+  );
+  await expect(exit).toHaveCSS("color", "rgb(255, 255, 255)");
+  await expect(exit).toHaveCSS("background-color", /color\(srgb .* \/ 0\.28\)/);
+  await expect(exit).toHaveCSS("border-top-color", "rgb(172, 116, 255)");
+  await expect(exit).toHaveText("Exit tournament mode");
+  await exit.click();
+  await expect(page).toHaveURL(/json-editor\?league=gsc$/);
+  await expect(page.getByText("Tournament team pool")).toHaveCount(0);
 });
 
 test("review editor keeps five GPs and submits only the previewed fixture", async ({ page }) => {
@@ -330,6 +459,10 @@ test("review editor keeps five GPs and submits only the previewed fixture", asyn
   let accepted = false;
   await page.route("**/api/**", (route) => {
     const path = new URL(route.request().url()).pathname;
+    if (path === "/api/tournaments/ctc/playoffs")
+      return route.fulfill({
+        json: { host: "ctc", slug: "playoffs", name: "Cup", accent: "#ac74ff" },
+      });
     if (path.endsWith("/entry"))
       return route.fulfill({
         json: {
@@ -337,10 +470,51 @@ test("review editor keeps five GPs and submits only the previewed fixture", asyn
           event: "playoffs",
           revision: 8,
           id: 9,
-          teams: [],
-          slots: [{ ...identity, teams: [3, 8], blocked: null }],
+          teams: [
+            { id: 3, team_id: 33, name: "Red", tag: "Red" },
+            { id: 8, team_id: 38, name: "Blue", tag: "Blue" },
+          ],
+          slots: [
+            {
+              ...identity,
+              teams: [3, 8],
+              blocked: null,
+              roster: Array.from({ length: 10 }, (_, i) => ({
+                code: `1234-5678-000${i}`,
+                name: `Driver ${i}`,
+                entry: i < 5 ? 3 : 8,
+                player_id: i + 1,
+                registration_id: i + 1,
+              })),
+            },
+          ],
         },
       });
+    if (path.endsWith("/player-identities/batch"))
+      return route.fulfill({
+        json: Object.fromEntries(
+          Array.from({ length: 10 }, (_, i) => {
+            const code = `1234-5678-000${i}`;
+            return [
+              code,
+              {
+                reason: "exact_friend_code",
+                results: [
+                  {
+                    player_id: i + 1,
+                    canonical_name: `Driver ${i}`,
+                    primary_friend_code: code,
+                    friend_codes: [code],
+                    aliases: [],
+                  },
+                ],
+              },
+            ];
+          })
+        ),
+      });
+    if (path.endsWith("/track-search"))
+      return route.fulfill({ json: [{ track_id: 1, name: "Sample", league: "ctc", aliases: [] }] });
     if (path.endsWith("/matches/preview")) {
       preview = route.request().postDataJSON().match;
       return route.fulfill({ json: { preview: { fingerprint: "fixture-hash", warnings: [] } } });
@@ -358,7 +532,17 @@ test("review editor keeps five GPs and submits only the previewed fixture", asyn
   await page.goto(
     "/json-editor?league=ctc&event=playoffs&round=R1&pairing=Q-A&review_submission=pending"
   );
-  await page.getByText("Validate preview", { exact: true }).click();
+  const validation = page.getByRole("region", { name: "Validation" });
+  await expect(validation).toContainText("0 errors / 0 warnings");
+  const track = page.getByLabel("Race 1 track", { exact: true });
+  await track.fill("Unknown circuit");
+  await expect(validation).toContainText("missing from the host track catalog");
+  await expect(
+    page.locator("header").getByRole("button", { name: "Review & Upload" })
+  ).toBeDisabled();
+  await track.fill("Sample");
+  await expect(validation).toContainText("0 errors / 0 warnings");
+  await page.locator("header").getByRole("button", { name: "Review & Upload" }).click();
   await expect(page.getByText("Preview validated.", { exact: true })).toBeVisible();
   expect(preview).toMatchObject({
     tournament: identity,
@@ -540,7 +724,71 @@ test("published events reuse home, standings and schedule across mobile navigati
   await page.goto("/?league=ctc");
   await page.getByRole("link", { name: /Island Cup/ }).click();
   await expect(page.getByRole("heading", { name: /Island Cup Statistics/ })).toBeVisible();
-  await page.locator('main a[href^="/standings?"]').first().click();
+  await page.route(`**${root}/islands/entry`, (route) =>
+    route.fulfill({
+      json: {
+        id: card.id,
+        host: card.host,
+        event: card.slug,
+        name: card.name,
+        revision: 3,
+        teams: teams.map((t) => ({ ...t, team_id: t.id })),
+        slots: [
+          {
+            key: "G",
+            teams: [8, 9],
+            round: "round_robin",
+            number: 1,
+            blocked: null,
+            pairing_id: 3,
+            roster: [],
+          },
+        ],
+      },
+    })
+  );
+  const settings = page.getByRole("button", { name: "Settings", exact: true });
+  const panel = page.getByRole("region", { name: "Site settings" });
+  await settings.click();
+  await panel.getByRole("button", { name: "Pause slideshow" }).click();
+  await panel.getByRole("button", { name: "Next image" }).click();
+  await panel.getByRole("button", { name: "Play music" }).click();
+  const audio = page.locator("audio");
+  await expect(audio).toHaveJSProperty("paused", false);
+  const image = page.locator(".league-page-fallback img");
+  const originalImage = await image.elementHandle();
+  const player = await audio.elementHandle();
+  const checkSession = async () => {
+    await expect(settings.locator(".league-accent-text")).toHaveCSS("color", "rgb(70, 142, 225)");
+    expect(await originalImage?.evaluate((el) => el.isConnected)).toBe(true);
+    expect(await player?.evaluate((el) => el.isConnected)).toBe(true);
+    await expect(audio).toHaveJSProperty("paused", false);
+    await settings.click();
+    await expect(panel.getByRole("button", { name: "Resume slideshow" })).toBeVisible();
+    await page.keyboard.press("Escape");
+  };
+  await page.keyboard.press("Escape");
+  await page.locator('main a[href^="/json-editor?"]').first().click();
+  await expect(page.getByRole("heading", { name: "Match JSON Editor" })).toBeVisible();
+  await checkSession();
+  const back = page.getByRole("link", { name: "Back", exact: true });
+  await expect(back).toHaveAttribute("href", /league=ctc&tournament=islands/);
+  await back.click();
+  await expect(page.getByRole("heading", { name: /Island Cup Statistics/ })).toBeVisible();
+  await checkSession();
+  await page.goBack();
+  await expect(page.getByRole("heading", { name: "Match JSON Editor" })).toBeVisible();
+  await checkSession();
+  await page.reload();
+  await page.getByRole("button", { name: "Pages", exact: true }).click();
+  const links = page.getByRole("navigation", { name: "Page navigation" }).getByRole("link");
+  await expect(links.first()).toBeVisible();
+  for (const link of await links.all()) {
+    const url = new URL(await link.evaluate((el) => (el as HTMLAnchorElement).href));
+    expect(url.searchParams.get("league")).toBe("ctc");
+    expect(url.searchParams.get("tournament") ?? url.searchParams.get("event")).toBe("islands");
+  }
+  await page.locator('nav a[href^="/standings?"]').first().click();
   await expect(page.getByText("Playoff Bracket", { exact: true })).toBeVisible();
   await expect(
     page.getByText("5 for a win · 3 for a tie · 2 for a loss by 15 or fewer")
@@ -605,7 +853,11 @@ test("published events reuse home, standings and schedule across mobile navigati
   await page.getByRole("link", { name: "Schedule", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Group stage" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Final", exact: true })).toBeVisible();
-  await page.getByRole("link", { name: "Exit tournament mode" }).click();
+  const homeExit = page.getByRole("link", { name: "Exit tournament mode" });
+  await expect(homeExit).toHaveCSS("background-color", /color\(srgb .* \/ 0\.28\)/);
+  await expect(homeExit).toHaveCSS("border-top-color", "rgb(70, 142, 225)");
+  await expect(homeExit).toHaveCSS("color", "rgb(255, 255, 255)");
+  await homeExit.click();
   await expect(page).toHaveURL(/\/?\?league=ctc$/);
   await page.goBack();
   await expect(page.getByRole("link", { name: "Exit tournament mode" })).toBeVisible();

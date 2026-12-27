@@ -1874,6 +1874,7 @@ def tournament_construction(host, slug):
 def tournament_entry(host, slug):
     from tournament_construction import build
     from tournament_format import entry_slots
+    from tournament_public import badge
 
     try:
         if request.args.get("league", host) != host:
@@ -1885,7 +1886,7 @@ def tournament_entry(host, slug):
                 and not view.get("approved_registration")
             ):
                 raise ValueError("Publish the current revision before entering results.")
-            from tournament_entry import eligible, fixture_time, roster, windows
+            from tournament_entry import editor_roster, fixture_time, roster, windows
             from tournament_setup import resolve
 
             event = resolve(session, host, slug)
@@ -1898,16 +1899,9 @@ def tournament_entry(host, slug):
                 slot["start"] = fixture_time(view, slot)
                 if not slot["blocked"]:
                     try:
-                        slot["roster"] = [
-                            dict(code=code, name=name, entry=member.team_season_entry_id)
-                            for member, code, name in members
-                            if member.team_season_entry_id in slot["teams"]
-                            and eligible(
-                                member,
-                                intervals.get(str(member.player_season_entry_id), []),
-                                slot["start"],
-                            )
-                        ]
+                        slot["roster"] = editor_roster(
+                            members, intervals, slot["teams"], slot["start"]
+                        )
                     except ValueError as error:
                         slot["blocked"] = str(error)
             return jsonify(
@@ -1915,6 +1909,10 @@ def tournament_entry(host, slug):
                 host=host,
                 event=slug,
                 revision=view["revision"],
+                name=event.name,
+                logo=badge(event, event.logo_ref),
+                accent=event.accent,
+                rounds={key: rule["name"] for key, rule in view["config"]["rounds"].items()},
                 teams=view["teams"],
                 slots=slots,
             )

@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { fetchJson, patchJson, postJson } from "../api";
 import AdminSessionPanel from "../components/AdminSessionPanel";
 import { BackToHomeLink } from "../components/BackToHomeLink";
 import { LeagueHeaderControls } from "../components/LeagueHeaderControls";
+import { useLeague } from "../context/LeagueContext";
 import { useAdminSession } from "../hooks/useAdminSession";
 
 type AdminUser = {
@@ -40,6 +40,7 @@ const administratorTools = [
 ] as const;
 
 export default function AdminAccessPage(): React.JSX.Element {
+  const { leaguePath } = useLeague();
   const auth = useAdminSession();
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [instructions, setInstructions] = useState<Instructions | null>(null);
@@ -121,7 +122,7 @@ export default function AdminAccessPage(): React.JSX.Element {
               {administratorTools.map((tool) => (
                 <Link
                   key={tool.to}
-                  to={tool.to}
+                  to={leaguePath(tool.to)}
                   className="group rounded-lg border border-white/15 bg-black/55 px-4 py-4 transition hover:-translate-y-0.5 hover:border-white/35 hover:bg-black/80 focus:outline-none league-focus-ring"
                 >
                   <span className="flex items-center justify-between gap-3 text-base font-bold">

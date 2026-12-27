@@ -9,6 +9,7 @@ type Props = {
   match: MatchJson;
   scrimmage: boolean;
   scopeValid: boolean;
+  eventRoster?: { code: string; entry: number }[];
   seasonTeams: TeamScope[];
   disabled: boolean;
   onApply: (assignments: RosterAssignment[], newTags: Record<string, string>) => void;
@@ -32,6 +33,7 @@ export default function PasteRosterPanel({
   match,
   scrimmage,
   scopeValid,
+  eventRoster,
   seasonTeams,
   disabled,
   onApply,
@@ -61,7 +63,12 @@ export default function PasteRosterPanel({
       match,
       newPlayers,
       scopeValid
-        ? { teams: seasonTeams, memberships: currentLookup?.memberships ?? {} }
+        ? {
+            teams: seasonTeams,
+            memberships: eventRoster
+              ? Object.fromEntries(eventRoster.map((p) => [p.code, [p.entry]]))
+              : (currentLookup?.memberships ?? {}),
+          }
         : undefined,
       lockedTags,
       tagEdits
@@ -294,7 +301,8 @@ export default function PasteRosterPanel({
                   ) : null}
                   {rosterHints[friendCode] ? (
                     <p className="text-xs text-amber-300">
-                      Season roster · {rosterHints[friendCode]}
+                      {eventRoster ? "Tournament roster" : "Season roster"} ·{" "}
+                      {rosterHints[friendCode]}
                     </p>
                   ) : null}
                   {overlappingTags.has(friendCode) ? (

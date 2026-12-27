@@ -180,7 +180,7 @@ function FieldIssues({
 import { type Fixture, TournamentActions, TournamentEntry } from "./TournamentEntry";
 export default function MatchJsonEditor(): React.JSX.Element {
   const [params] = useSearchParams();
-  const event = params.get("event");
+  const { activeSlug: event } = useLeague();
   const host = params.get("league");
   if (event !== null) {
     if (!event || (host !== "ctc" && host !== "gsc") || params.has("edit_match"))
@@ -200,11 +200,12 @@ export default function MatchJsonEditor(): React.JSX.Element {
 function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
   const auth = useAdminSession();
   const isEvent = Boolean(fixture);
-  const { league: currentLeague, setLeague } = useLeague();
+
+  const { league: currentLeague, setLeague, leaguePath } = useLeague();
   const league = fixture?.host === "ctc" ? "ctc" : fixture?.host === "gsc" ? "gsc" : currentLeague;
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const editMatchIdValue = Number(searchParams.get("edit_match"));
+  const editMatchIdValue = fixture ? 0 : Number(searchParams.get("edit_match"));
   const editMatchId =
     Number.isInteger(editMatchIdValue) && editMatchIdValue > 0 ? editMatchIdValue : null;
   const [match, setMatch] = useState<MatchJson>(
@@ -215,6 +216,7 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
   const scrimmageTrackPool = match.scrimmage_track_pool ?? defaultTrackPool;
   const scrimmageLeague = scrimmage ? scrimmageTrackPools[scrimmageTrackPool].league : null;
   const canViewDatabaseLog =
+    !isEvent &&
     !scrimmage &&
     auth.session?.authenticated === true &&
     (auth.session.admin?.role === "admin" || auth.session.admin?.role === "owner");
@@ -298,7 +300,7 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
   const [submissionReceipt, setSubmissionReceipt] = useState<ReviewSubmissionReceipt | null>(null);
   const [warningsAcknowledged, setWarningsAcknowledged] = useState(false);
   const [reviewSubmissionId, setReviewSubmissionId] = useState<string | null>(null);
-  const canSwitchMode = !editMatchId && !reviewSubmissionId;
+  const canSwitchMode = !fixture && !editMatchId && !reviewSubmissionId;
   const modeSwitchDisabled = previewLoading || commitLoading || identityMappingLoading;
   const [additionLogs, setAdditionLogs] = useState<DatabaseAddition[]>([]);
   const [additionStreamStatus, setAdditionStreamStatus] = useState<
@@ -325,10 +327,11 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
     });
     return counts;
   }, [players]);
-  const compiled = useMemo(
-    () => compileMatch(match, races, loadedMatchNumbers),
-    [match, races, loadedMatchNumbers]
-  );
+  const compiled = useMemo(() => {
+    const document = compileMatch(match, races, loadedMatchNumbers);
+    if (fixture && !fixture.slot.blocked) document.match_label = fixture.empty.match_label;
+    return document;
+  }, [match, races, loadedMatchNumbers, fixture]);
   const unaccounted = match.score_source === "unaccounted";
   const specialResult = match.result_type === "free_win" || match.result_type === "mutual_tie";
   const identityChecksPending =
@@ -375,13 +378,15 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
   const configuredPlayerIdsKey = [...configuredPlayerIds].sort((a, b) => a - b).join(",");
   const availableTeams = useMemo(
     () =>
-      teamScopes.filter(
-        (scope) =>
-          normalized(scope.league) === normalized(match.league) &&
-          normalized(scope.season) === normalized(match.season) &&
-          normalized(scope.division) === normalized(match.division)
-      ),
-    [match.division, match.league, match.season, teamScopes]
+      fixture
+        ? fixture.teams
+        : teamScopes.filter(
+            (scope) =>
+              normalized(scope.league) === normalized(match.league) &&
+              normalized(scope.season) === normalized(match.season) &&
+              normalized(scope.division) === normalized(match.division)
+          ),
+    [fixture, match.division, match.league, match.season, teamScopes]
   );
   const assignedEntryIds = useMemo(
     () =>
@@ -393,11 +398,46 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
       ),
     [availableTeams, match.teams]
   );
+  const selectedGames = useMemo(
+    () =>
+      fixture?.games?.filter(
+        (game) =>
+          assignedEntryIds.size === 2 &&
+          game.teams.length === 2 &&
+          game.teams.every((id) => assignedEntryIds.has(id))
+      ) ?? [],
+    [fixture, assignedEntryIds]
+  );
+  const openGames = selectedGames
+    .filter((game) => !game.blocked)
+    .sort((a, b) => Number(a.number) - Number(b.number));
+  const importedKey = (match.tournament as { key?: string } | undefined)?.key;
+  const nextGame =
+    fixture?.slot.blocked && importedKey
+      ? openGames.find((game) => game.key === importedKey)
+      : openGames[0];
+  const selectedSlot = fixture && selectedGames.includes(fixture.slot);
+  useEffect(() => {
+    if (!fixture?.choose || !nextGame || selectedSlot) return;
+    const hasResults =
+      fileName !== "New match JSON" ||
+      players.length > 0 ||
+      races.some((r) => r.trackName || r.placements.some(Boolean)) ||
+      match.review_notes ||
+      match.rxx?.some(Boolean);
+    fixture.choose(nextGame.key, fixture.slot.blocked && hasResults ? compiled : undefined);
+  }, [fixture, nextGame, selectedSlot, compiled, players, races, match, fileName]);
+  const selectionMessage =
+    fixture?.games && !selectedSlot
+      ? assignedEntryIds.size === 2
+        ? (selectedGames[0]?.blocked ?? "These teams are not scheduled to play in this round.")
+        : "Choose both teams before submitting for review."
+      : fixture?.slot.blocked;
   const scheduleLeague = normalized(match.league);
   const scheduleSeason = normalized(match.season);
   const scheduleDivision = normalized(match.division);
   const canLookUpFixtures =
-    !scrimmage && match.match_type !== "playoff" && availableTeams.length > 0;
+    !isEvent && !scrimmage && match.match_type !== "playoff" && availableTeams.length > 0;
   const fixtureScope = canLookUpFixtures
     ? `${scheduleLeague}:${scheduleSeason}:${scheduleDivision}`
     : "";
@@ -480,7 +520,7 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
       : null;
 
   const unusualTeamIssues = useMemo<Issue[]>(() => {
-    if (scrimmage) return [];
+    if (scrimmage || isEvent) return [];
     if (membershipStatus === "error") {
       return [
         {
@@ -542,6 +582,7 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
     });
   }, [
     identityStates,
+    isEvent,
     match,
     membershipStatus,
     playerIdentityLinks,
@@ -566,7 +607,12 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
         approvalDecisions,
         playoffContext,
         playoffContextStatus !== "error",
-        compiled
+        compiled,
+        fixture && {
+          host: fixture.host,
+          round: fixture.slot.round,
+          roster: selectionMessage ? undefined : fixture.slot.roster,
+        }
       ),
       ...unusualTeamIssues,
       ...(matchNumberError
@@ -591,6 +637,8 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
       playoffContext,
       playoffContextStatus,
       compiled,
+      fixture,
+      selectionMessage,
       unusualTeamIssues,
       matchNumberError,
       previewMetadata?.submission_warnings,
@@ -959,6 +1007,7 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
     });
   }, [league, races, trackOptions, tracksLoaded, setLookupIssue]);
   useEffect(() => {
+    if (isEvent) return;
     fetchMatchScopes()
       .then((scopes) => {
         setMatchScopes(scopes);
@@ -970,7 +1019,7 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
         setScopesLoaded(false);
         setLookupIssue("scopes", lookupFailure(error, "Competition scopes could not be loaded"));
       });
-  }, [setLookupIssue]);
+  }, [setLookupIssue, isEvent]);
   useEffect(() => {
     if (!match.season || !match.division) {
       setPlayoffContext(null);
@@ -1065,6 +1114,11 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
     }
   }, [match.match_type, match.playoff_series_number, playoffSeriesNumberLocked]);
   useEffect(() => {
+    if (fixture) {
+      setTeamScopes(fixture.teams);
+      setTeamsLoaded(true);
+      return;
+    }
     fetchTeamScopes()
       .then((scopes) => {
         setTeamScopes(scopes);
@@ -1076,7 +1130,7 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
         setTeamsLoaded(false);
         setLookupIssue("teams", lookupFailure(error, "Team catalog could not be loaded"));
       });
-  }, [setLookupIssue]);
+  }, [setLookupIssue, fixture]);
 
   useEffect(() => {
     if (scrimmage) return;
@@ -1778,22 +1832,69 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
     try {
       const parsed = parseMatchJson(rawJson);
       if (parsed.tournament || fixture) {
+        const identity = parsed.tournament as
+          | {
+              host: string;
+              event: string;
+              id: number;
+              revision: number;
+              round: string;
+              key: string;
+              number: number;
+              pairing_id: number;
+            }
+          | undefined;
         if (
           !fixture ||
-          JSON.stringify(
-            parsed.tournament,
-            Object.keys(fixture.initial.tournament as object).sort()
-          ) !==
+          (identity &&
+            (identity.host !== fixture.host ||
+              identity.event !== fixture.slug ||
+              identity.id !== fixture.eventId ||
+              identity.revision !== fixture.revision ||
+              identity.round !== fixture.slot.round)) ||
+          (identity &&
+            fixture.slot.blocked &&
+            !fixture.games?.some(
+              (game) =>
+                game.key === identity.key &&
+                game.number === identity.number &&
+                game.pairing_id === identity.pairing_id &&
+                !game.blocked
+            )) ||
+          (identity &&
+            !fixture.slot.blocked &&
             JSON.stringify(
-              fixture.initial.tournament,
+              parsed.tournament,
               Object.keys(fixture.initial.tournament as object).sort()
-            ) ||
+            ) !==
+              JSON.stringify(
+                fixture.initial.tournament,
+                Object.keys(fixture.initial.tournament as object).sort()
+              )) ||
           "league" in parsed ||
           "season" in parsed ||
-          "division" in parsed
+          "division" in parsed ||
+          "match_type" in parsed ||
+          "match_number" in parsed ||
+          "score_source" in parsed ||
+          "scrimmage_track_pool" in parsed ||
+          (parsed.result_type && parsed.result_type !== "played")
         )
           throw new Error("Open the matching tournament slot first.");
-        resetEditor(parsed, sourceName);
+        if (!identity && !fixture.choose)
+          throw new Error("Keep the tournament identity for this review or correction.");
+        if (identity && fixture.slot.blocked) {
+          const game = fixture.games?.find((row) => row.key === identity.key);
+          const teams = new Set(
+            Object.entries(parsed.teams ?? {}).map(
+              ([key, side]) =>
+                findTeamScope(fixture.teams, teamTag(key, side))?.team_season_entry_id
+            )
+          );
+          if (!game || teams.size !== 2 || !game.teams.every((id) => teams.has(id)))
+            throw new Error("The document teams do not match the tournament match.");
+        }
+        resetEditor({ ...parsed, tournament: identity ?? fixture.initial.tournament }, sourceName);
         return;
       }
       const isScrimmageFile = isScrimmageMatch(parsed);
@@ -1839,6 +1940,15 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
     }
 
     editorVersion.current += 1;
+    if (fixture) {
+      if (fixture.choose && fixture.slot.key) {
+        sessionStorage.removeItem(fixture.draft);
+        fixture.choose("");
+        return;
+      }
+      resetEditor(clone(fixture.empty), "New match JSON");
+      return;
+    }
     const empty = { ...clone(blankMatch), league };
     resetEditor(scrimmage ? scrimmageMatch(empty, scrimmageTrackPool) : empty, "New match JSON");
   }
@@ -2273,174 +2383,153 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
   return (
     <main className="relative min-h-screen px-4 py-8 text-white sm:px-6">
       <div className="mx-auto max-w-[92rem]">
-        {fixture ? (
-          <>
-            <TournamentActions
-              fixture={fixture}
-              match={compiled}
-              admin={!!auth.session?.authenticated}
-            />
-            <div className="flex gap-4 py-4">
-              <input
-                type="file"
-                accept=".json"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) loadFile(file);
-                }}
-              />
-              <button type="button" onClick={() => download(compiled)}>
-                Download JSON
-              </button>
-            </div>
-          </>
-        ) : (
-          <header className="mb-5 flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <div className="flex items-center gap-2">
-                <BackToHomeLink className="-ml-2" />
-                {canSwitchMode ? (
-                  <fieldset
-                    aria-label="Mode"
-                    disabled={modeSwitchDisabled}
-                    className="rounded-lg border border-white/15 bg-black/70 p-1 shadow-md backdrop-blur-md"
-                  >
-                    <div className="grid grid-cols-2">
-                      {[false, true].map((option) => (
-                        <button
-                          key={String(option)}
-                          type="button"
-                          aria-pressed={scrimmage === option}
-                          onClick={() => changeEditorMode(option)}
-                          className={`rounded-md px-3 py-2 text-xs font-bold transition focus:outline-none league-focus-ring disabled:opacity-40 ${
-                            scrimmage === option
-                              ? "league-accent-bg text-black"
-                              : "text-gray-300 hover:bg-white/10 hover:text-white"
-                          }`}
-                        >
-                          <span className="inline-block scale-[1.15]">
-                            {option ? "Scrim" : "League"}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </fieldset>
-                ) : null}
-              </div>
-              <h1 className="mt-2 text-2xl font-bold sm:text-3xl">
-                {editMatchId ? `Edit Match ${editMatchId}` : "Match JSON Editor"}
-              </h1>
-              <p className="text-sm text-gray-300">{fileName}</p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {scrimmage ? (
-                <label className="inline-flex items-center gap-2 text-sm font-semibold text-gray-200">
-                  Track pool
-                  <select
-                    value={scrimmageTrackPool}
-                    onChange={(event) => {
-                      const pool = event.target.value;
-                      if (isScrimmageTrackPool(pool)) updateMatch({ scrimmage_track_pool: pool });
-                    }}
-                    className="rounded-md border border-white/20 bg-black/70 px-3 py-2 text-white focus:outline-none league-focus-ring"
-                  >
-                    {Object.entries(scrimmageTrackPools).map(([pool, { label }]) => (
-                      <option key={pool} value={pool}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ) : !editMatchId ? (
-                <LeagueHeaderControls className="mr-1" />
-              ) : null}
-              <input
-                ref={fileInput}
-                type="file"
-                disabled={previewLoading || commitLoading}
-                accept=".json,.txt,application/json,text/plain"
-                className="hidden"
-                onChange={(event) => {
-                  const file = event.target.files?.[0];
-                  if (file) loadFile(file);
-                  event.currentTarget.value = "";
-                }}
-              />
-              {editMatchId ? (
-                <button
-                  type="button"
-                  disabled={previewLoading || commitLoading || editReloading}
-                  onClick={exitEditMode}
-                  className="rounded-md border border-amber-300/40 bg-amber-950/30 px-4 py-2 font-semibold text-amber-100 hover:bg-amber-950/50 disabled:cursor-not-allowed disabled:opacity-40"
+        <header className="mb-5 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <BackToHomeLink className="-ml-2 shrink-0" />
+              {canSwitchMode ? (
+                <fieldset
+                  aria-label="Mode"
+                  disabled={modeSwitchDisabled}
+                  className="rounded-lg border border-white/15 bg-black/70 p-1 shadow-md backdrop-blur-md"
                 >
-                  Exit edit mode
-                </button>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    disabled={previewLoading || commitLoading}
-                    onClick={() => fileInput.current?.click()}
-                    className="rounded-md border border-white/20 bg-white/10 px-4 py-2 font-semibold disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    {scrimmage ? "Open JSON" : "Upload JSON"}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={previewLoading || commitLoading}
-                    onClick={() => {
-                      setPastePanelOpen((current) => !current);
-                      setLoadError(null);
-                    }}
-                    aria-expanded={pastePanelOpen}
-                    aria-controls="paste-json-panel"
-                    className="rounded-md border border-white/20 bg-white/10 px-4 py-2 font-semibold disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    Paste JSON
-                  </button>
-                  <button
-                    type="button"
-                    disabled={previewLoading || commitLoading}
-                    onClick={clearEditor}
-                    title={
-                      previewLoading || commitLoading
-                        ? "Wait for the current preview or upload to finish before clearing."
-                        : undefined
-                    }
-                    className="rounded-md border border-red-400/40 bg-red-950/30 px-4 py-2 font-semibold text-red-100 hover:bg-red-950/50 disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    Clear
-                  </button>
-                </>
-              )}
+                  <div className="grid grid-cols-2">
+                    {[false, true].map((option) => (
+                      <button
+                        key={String(option)}
+                        type="button"
+                        aria-pressed={scrimmage === option}
+                        onClick={() => changeEditorMode(option)}
+                        className={`rounded-md px-3 py-2 text-xs font-bold transition focus:outline-none league-focus-ring disabled:opacity-40 ${
+                          scrimmage === option
+                            ? "league-accent-bg text-black"
+                            : "text-gray-300 hover:bg-white/10 hover:text-white"
+                        }`}
+                      >
+                        <span className="inline-block scale-[1.15]">
+                          {option ? "Scrim" : "League"}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </fieldset>
+              ) : null}
+            </div>
+            <h1 className="mt-2 text-2xl font-bold sm:text-3xl">
+              {editMatchId ? `Edit Match ${editMatchId}` : "Match JSON Editor"}
+            </h1>
+            <p className="text-sm text-gray-300">{fileName}</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {scrimmage ? (
+              <label className="inline-flex items-center gap-2 text-sm font-semibold text-gray-200">
+                Track pool
+                <select
+                  value={scrimmageTrackPool}
+                  onChange={(event) => {
+                    const pool = event.target.value;
+                    if (isScrimmageTrackPool(pool)) updateMatch({ scrimmage_track_pool: pool });
+                  }}
+                  className="rounded-md border border-white/20 bg-black/70 px-3 py-2 text-white focus:outline-none league-focus-ring"
+                >
+                  {Object.entries(scrimmageTrackPools).map(([pool, { label }]) => (
+                    <option key={pool} value={pool}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : !editMatchId ? (
+              <LeagueHeaderControls eventBrand={fixture?.brand} className="mr-1" />
+            ) : null}
+            <input
+              ref={fileInput}
+              type="file"
+              disabled={previewLoading || commitLoading}
+              accept=".json,.txt,application/json,text/plain"
+              className="hidden"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) loadFile(file);
+                event.currentTarget.value = "";
+              }}
+            />
+            {editMatchId ? (
               <button
                 type="button"
-                onClick={() => download(compiled)}
-                className="rounded-md bg-blue-500 px-4 py-2 font-bold hover:bg-blue-400"
+                disabled={previewLoading || commitLoading || editReloading}
+                onClick={exitEditMode}
+                className="rounded-md border border-amber-300/40 bg-amber-950/30 px-4 py-2 font-semibold text-amber-100 hover:bg-amber-950/50 disabled:cursor-not-allowed disabled:opacity-40"
               >
-                Download JSON
+                Exit edit mode
               </button>
-              {!(editMatchId && commitResult) ? (
+            ) : (
+              <>
                 <button
                   type="button"
-                  disabled={
-                    scrimmage ||
-                    previewLoading ||
-                    (Boolean(editMatchId) && !sourceFingerprint) ||
-                    identityChecksPending ||
-                    membershipStatus === "loading" ||
-                    errorCount > 0 ||
-                    Boolean(commitResult)
-                  }
-                  onClick={requestTablePreview}
-                  className={reviewButtonClass}
+                  disabled={previewLoading || commitLoading}
+                  onClick={() => fileInput.current?.click()}
+                  className="rounded-md border border-white/20 bg-white/10 px-4 py-2 font-semibold disabled:cursor-not-allowed disabled:opacity-40"
                 >
-                  {reviewButtonLabel}
+                  {scrimmage ? "Open JSON" : "Upload JSON"}
                 </button>
-              ) : null}
-            </div>
-          </header>
-        )}
+                <button
+                  type="button"
+                  disabled={previewLoading || commitLoading}
+                  onClick={() => {
+                    setPastePanelOpen((current) => !current);
+                    setLoadError(null);
+                  }}
+                  aria-expanded={pastePanelOpen}
+                  aria-controls="paste-json-panel"
+                  className="rounded-md border border-white/20 bg-white/10 px-4 py-2 font-semibold disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Paste JSON
+                </button>
+                <button
+                  type="button"
+                  disabled={previewLoading || commitLoading}
+                  onClick={clearEditor}
+                  title={
+                    previewLoading || commitLoading
+                      ? "Wait for the current preview or upload to finish before clearing."
+                      : undefined
+                  }
+                  className="rounded-md border border-red-400/40 bg-red-950/30 px-4 py-2 font-semibold text-red-100 hover:bg-red-950/50 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Clear
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => download(compiled)}
+              className="rounded-md bg-blue-500 px-4 py-2 font-bold hover:bg-blue-400"
+            >
+              Download JSON
+            </button>
+            {!(editMatchId && commitResult) ? (
+              <button
+                type={fixture ? "submit" : "button"}
+                form={fixture ? "event-preview" : undefined}
+                disabled={
+                  scrimmage ||
+                  previewLoading ||
+                  (Boolean(editMatchId) && !sourceFingerprint) ||
+                  identityChecksPending ||
+                  membershipStatus === "loading" ||
+                  (isEvent && (!tracksLoaded || !!selectionMessage)) ||
+                  errorCount > 0 ||
+                  Boolean(commitResult)
+                }
+                onClick={fixture ? undefined : requestTablePreview}
+                className={reviewButtonClass}
+              >
+                {reviewButtonLabel}
+              </button>
+            ) : null}
+          </div>
+        </header>
         {pastePanelOpen ? (
           <section
             id="paste-json-panel"
@@ -2451,9 +2540,11 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
               Raw match JSON
             </label>
             <p className="mt-1 text-xs text-gray-400">
-              {scrimmage
-                ? "Paste one match object to load it into the editor."
-                : "The pasted value must be one match object. It will receive the same editor validation as an uploaded file before preview or upload."}
+              {fixture
+                ? `Paste one match for ${fixture.title}. Use the registered team tags. The editor matches them to the selected round.`
+                : scrimmage
+                  ? "Paste one match object to load it into the editor."
+                  : "The pasted value must be one match object. It will receive the same editor validation as an uploaded file before preview or upload."}
             </p>
             <textarea
               id="raw-match-json"
@@ -2462,7 +2553,25 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
               disabled={previewLoading || commitLoading}
               spellCheck={false}
               rows={12}
-              placeholder='{"season":"s3","division":"d1","teams":{},"tracks":[]}'
+              placeholder={
+                fixture
+                  ? JSON.stringify(
+                      {
+                        tournament: fixture.initial.tournament,
+                        format: "5v5",
+                        teams: Object.fromEntries(
+                          Object.keys(fixture.empty.teams ?? {}).map((tag) => [
+                            tag,
+                            { players: {} },
+                          ])
+                        ),
+                        tracks: [],
+                      },
+                      null,
+                      2
+                    )
+                  : '{"season":"s3","division":"d1","teams":{},"tracks":[]}'
+              }
               className={`${inputClass} resize-y font-mono text-xs`}
             />
             <div className="mt-3 flex flex-wrap gap-2">
@@ -2603,395 +2712,485 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
             </section>
           </div>
         ) : null}
-        {!fixture && (
-          <section className="mb-5 rounded-lg border border-white/10 bg-zinc-950/85 p-4 shadow-2xl">
-            <h2 className="mb-3 text-xl font-bold">Additional Metadata</h2>
-            <div className="grid gap-3 md:grid-cols-4">
-              <div className="text-sm font-semibold text-gray-200">
-                <span>League</span>
-                {scrimmage ? (
-                  <input aria-label="League" disabled value="" className={disabledMetadataClass} />
-                ) : (
-                  <>
-                    <ReadOnlyControl label="League" locked value={league} />
-                    <span
-                      className={`mt-1 block text-xs ${leagueValid ? "text-emerald-300" : isApprovedNewEntry("league", (entry) => normalized(entry.value) === league) ? "text-amber-300" : scopesLoaded ? "text-red-300" : "text-gray-400"}`}
-                    >
-                      {leagueValid
-                        ? "Confirmed in database"
-                        : isApprovedNewEntry(
-                              "league",
-                              (entry) => normalized(entry.value) === league
-                            )
-                          ? "Approved as a new league"
-                          : scopesLoaded
-                            ? `New ${league.toUpperCase()} league requires approval`
-                            : "Checking database..."}
-                    </span>
-                  </>
+        <section className="mb-5 rounded-lg border border-white/10 bg-zinc-950/85 p-4 shadow-2xl">
+          <h2 className="mb-3 text-xl font-bold">Additional Metadata</h2>
+          {selectionMessage && (
+            <p role="status" className="mb-3 text-sm text-gray-300">
+              {selectionMessage}
+            </p>
+          )}
+          <div className="grid gap-3 md:grid-cols-4">
+            {fixture ? (
+              <>
+                <div className="text-sm font-semibold text-gray-200">
+                  <span>Host</span>
+                  <ReadOnlyControl label="Host" locked value={fixture.host.toUpperCase()} />
+                </div>
+                <div className="text-sm font-semibold text-gray-200">
+                  <span>Tournament</span>
+                  <ReadOnlyControl label="Tournament" locked value={fixture.title} />
+                </div>
+                {fixture.controls ?? (
+                  <div className="text-sm font-semibold text-gray-200">
+                    <span>Round</span>
+                    <ReadOnlyControl label="Round" locked value={fixture.roundName} />
+                  </div>
                 )}
-              </div>
-              {(["season", "division"] as const).map((field) => {
-                const missing = !scrimmage && !String(match[field] ?? "").trim();
-                const valid = scrimmage ? null : field === "season" ? seasonValid : divisionValid;
-                const approved =
-                  field === "season"
-                    ? isApprovedNewEntry(
-                        "season",
-                        (entry) => normalized(entry.value) === normalized(match.season)
-                      )
-                    : field === "division"
-                      ? isApprovedNewEntry(
-                          "division",
-                          (entry) => normalized(entry.value) === normalized(match.division)
-                        )
-                      : false;
-                return (
-                  <label key={field} className="text-sm font-semibold capitalize text-gray-200">
-                    {field.replace("_", " ")}
-                    {missing && (
-                      <>
-                        <span
-                          aria-hidden="true"
-                          className="ml-1 text-red-400"
-                          data-required-marker="true"
-                        >
-                          *
-                        </span>
-                        <span className="sr-only"> required</span>
-                      </>
-                    )}
-                    <input
-                      list={`${field}-options`}
-                      value={String(match[field] ?? "")}
-                      onChange={(e) =>
-                        updateMatch({ [field]: metadataValue(field, e.target.value) })
-                      }
-                      disabled={scrimmage}
-                      required={!scrimmage}
-                      aria-required={scrimmage ? undefined : true}
-                      aria-invalid={missing || undefined}
-                      className={`${disabledMetadataClass} ${missing ? "border-red-400/70" : valid === true ? "border-emerald-400/70" : approved ? "border-amber-300/70" : valid === false && scopesLoaded ? "border-red-400/70" : ""}`}
+                <div className="text-sm font-semibold text-gray-200">
+                  <span>Match number</span>
+                  {openGames.length > 1 && fixture.choose ? (
+                    <select
+                      aria-label="Match number"
+                      className={inputClass}
+                      value={fixture.slot.key}
+                      onChange={(e) => fixture.choose?.(e.target.value)}
+                    >
+                      {openGames.map((game) => (
+                        <option key={game.key} value={game.key}>
+                          {game.number}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <ReadOnlyControl
+                      label="Match number"
+                      locked
+                      value={fixture.slot.number ?? "Pending"}
                     />
-                    {valid !== null && (
-                      <span
-                        className={`mt-1 block text-xs ${valid ? "text-emerald-300" : approved ? "text-amber-300" : scopesLoaded ? "text-red-300" : "text-gray-400"}`}
-                      >
-                        {valid
-                          ? "Confirmed in database"
-                          : approved
-                            ? "Approved as a new database entry"
-                            : scopesLoaded
-                              ? "No matching database record"
-                              : "Checking database..."}
-                      </span>
-                    )}
-                  </label>
-                );
-              })}
-              <div className="text-sm font-semibold text-gray-200">
-                <span>Match label</span>
-                <ReadOnlyControl
-                  label="Match label"
-                  locked
-                  value={compiled.match_label || "Waiting for match number and teams"}
-                />
-                <span className="mt-1 block text-xs text-gray-400">
-                  {match.match_label?.trim()
-                    ? "Uses the loaded label and the current match number"
-                    : "Generated automatically from the match number and team tags"}
-                </span>
-              </div>
-              <datalist id="season-options">
-                {Array.from(
-                  new Set(
-                    matchScopes
-                      .filter((scope) => normalized(scope.league) === normalized(match.league))
-                      .map((scope) => scope.season)
-                  )
-                ).map((value) => (
-                  <option key={value} value={value} />
-                ))}
-              </datalist>
-              <datalist id="division-options">
-                {Array.from(
-                  new Set(
-                    matchScopes
-                      .filter(
-                        (scope) =>
-                          normalized(scope.league) === normalized(match.league) &&
-                          normalized(scope.season) === normalized(match.season)
-                      )
-                      .map((scope) => scope.division)
-                  )
-                ).map((value) => (
-                  <option key={value} value={value} />
-                ))}
-              </datalist>
-              <label className="text-sm font-semibold text-gray-200">
-                Match type
-                <select
-                  value={scrimmage ? "" : (match.match_type ?? "regular")}
-                  disabled={scrimmage}
-                  onChange={(event) => {
-                    if (event.target.value === "playoff") {
-                      updateMatch({
-                        match_type: "playoff",
-                        result_type: "played",
-                        match_number: undefined,
-                        playoff_format: playoffContext?.format?.code,
-                        playoff_stage: match.playoff_stage ?? "semifinals",
-                        playoff_series_number: match.playoff_series_number ?? 1,
-                        series_match_number: match.series_match_number ?? 1,
-                        best_of: match.best_of ?? 3,
-                      });
-                    } else {
-                      updateMatch({
-                        match_type: "regular",
-                        playoff_format: undefined,
-                        playoff_stage: undefined,
-                        playoff_series_number: undefined,
-                        series_match_number: undefined,
-                        best_of: undefined,
-                      });
+                  )}
+                </div>
+                <div className="text-sm font-semibold text-gray-200">
+                  <span>Scheduled start</span>
+                  <ReadOnlyControl
+                    label="Scheduled start"
+                    locked
+                    value={
+                      fixture.slot.start
+                        ? new Date(fixture.slot.start).toLocaleString()
+                        : "Unscheduled"
                     }
-                  }}
-                  className={disabledMetadataClass}
-                >
+                  />
+                </div>
+                <div className="text-sm font-semibold text-gray-200">
+                  <span>Match type</span>
+                  <ReadOnlyControl
+                    label="Match type"
+                    locked
+                    value={fixture.slot.round === "round_robin" ? "Group match" : "Playoff"}
+                  />
+                </div>
+              </>
+            ) : (
+              <>
+                {" "}
+                <div className="text-sm font-semibold text-gray-200">
+                  <span>League</span>
                   {scrimmage ? (
-                    <option value="" />
+                    <input
+                      aria-label="League"
+                      disabled
+                      value=""
+                      className={disabledMetadataClass}
+                    />
                   ) : (
                     <>
-                      <option value="regular">Regular season</option>
-                      <option value="playoff">Playoff</option>
+                      <ReadOnlyControl label="League" locked value={league} />
+                      <span
+                        className={`mt-1 block text-xs ${leagueValid ? "text-emerald-300" : isApprovedNewEntry("league", (entry) => normalized(entry.value) === league) ? "text-amber-300" : scopesLoaded ? "text-red-300" : "text-gray-400"}`}
+                      >
+                        {leagueValid
+                          ? "Confirmed in database"
+                          : isApprovedNewEntry(
+                                "league",
+                                (entry) => normalized(entry.value) === league
+                              )
+                            ? "Approved as a new league"
+                            : scopesLoaded
+                              ? `New ${league.toUpperCase()} league requires approval`
+                              : "Checking database..."}
+                      </span>
                     </>
                   )}
-                </select>
-              </label>
-              {!scrimmage && (match.match_type ?? "regular") === "regular" ? (
-                <label className="text-sm font-semibold text-gray-200">
-                  Result entry
-                  <select
-                    value={match.result_type ?? "played"}
-                    onChange={(event) => {
-                      const resultType = event.target.value as "played" | "free_win" | "mutual_tie";
-                      const firstTeam = Object.keys(match.teams ?? {})[0];
-                      const nextMatch: MatchJson = {
-                        ...match,
-                        result_type: resultType,
-                        free_win_winner:
-                          match.free_win_winner ??
-                          (resultType === "free_win" ? firstTeam : undefined),
-                      };
-                      if (resultType === "played" && specialResult) {
-                        if (nextMatch.score_source !== "unaccounted") {
-                          const nextRaces = races.length
-                            ? races
-                            : racesFromMatch({ ...nextMatch, races_played: 12 });
-                          nextMatch.races_played = nextRaces.length;
-                          nextMatch.tracks = nextRaces.map((race) => race.trackName);
-                          setRaces(nextRaces);
-                          setActiveRace(0);
+                </div>
+                {(["season", "division"] as const).map((field) => {
+                  const missing = !scrimmage && !String(match[field] ?? "").trim();
+                  const valid = scrimmage ? null : field === "season" ? seasonValid : divisionValid;
+                  const approved =
+                    field === "season"
+                      ? isApprovedNewEntry(
+                          "season",
+                          (entry) => normalized(entry.value) === normalized(match.season)
+                        )
+                      : field === "division"
+                        ? isApprovedNewEntry(
+                            "division",
+                            (entry) => normalized(entry.value) === normalized(match.division)
+                          )
+                        : false;
+                  return (
+                    <label key={field} className="text-sm font-semibold capitalize text-gray-200">
+                      {field.replace("_", " ")}
+                      {missing && (
+                        <>
+                          <span
+                            aria-hidden="true"
+                            className="ml-1 text-red-400"
+                            data-required-marker="true"
+                          >
+                            *
+                          </span>
+                          <span className="sr-only"> required</span>
+                        </>
+                      )}
+                      <input
+                        list={`${field}-options`}
+                        value={String(match[field] ?? "")}
+                        onChange={(e) =>
+                          updateMatch({ [field]: metadataValue(field, e.target.value) })
                         }
-                      }
-                      setMatch(nextMatch);
-                    }}
-                    className={inputClass}
-                  >
-                    <option value="played">Played match</option>
-                    <option value="free_win">Free win (150–0)</option>
-                    <option value="mutual_tie">Mutual tie (0–0)</option>
-                  </select>
-                </label>
-              ) : null}
-              {match.result_type === "free_win" ? (
-                <label className="text-sm font-semibold text-gray-200">
-                  Free-win recipient
-                  <select
-                    value={match.free_win_winner ?? ""}
-                    onChange={(event) => updateMatch({ free_win_winner: event.target.value })}
-                    className={inputClass}
-                  >
-                    <option value="">Select a team</option>
-                    {Object.entries(match.teams ?? {}).map(([teamKey, team]) => (
-                      <option key={teamKey} value={teamKey}>
-                        {teamTag(teamKey, team)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ) : null}
-              {(match.match_type ?? "regular") === "regular" ? (
-                <div className="text-sm font-semibold text-gray-200">
-                  <label>
-                    Match number
-                    {scrimmage ? <span className="text-gray-400"> (optional)</span> : null}
-                    {!scrimmage && numberValue(match.match_number) === "" && (
-                      <>
+                        disabled={scrimmage}
+                        required={!scrimmage}
+                        aria-required={scrimmage ? undefined : true}
+                        aria-invalid={missing || undefined}
+                        className={`${disabledMetadataClass} ${missing ? "border-red-400/70" : valid === true ? "border-emerald-400/70" : approved ? "border-amber-300/70" : valid === false && scopesLoaded ? "border-red-400/70" : ""}`}
+                      />
+                      {valid !== null && (
                         <span
-                          aria-hidden="true"
-                          className="ml-1 text-red-400"
-                          data-required-marker="true"
+                          className={`mt-1 block text-xs ${valid ? "text-emerald-300" : approved ? "text-amber-300" : scopesLoaded ? "text-red-300" : "text-gray-400"}`}
                         >
-                          *
+                          {valid
+                            ? "Confirmed in database"
+                            : approved
+                              ? "Approved as a new database entry"
+                              : scopesLoaded
+                                ? "No matching database record"
+                                : "Checking database..."}
                         </span>
-                        <span className="sr-only"> required</span>
+                      )}
+                    </label>
+                  );
+                })}
+              </>
+            )}{" "}
+            <div className="text-sm font-semibold text-gray-200">
+              <span>Match label</span>
+              <ReadOnlyControl
+                label="Match label"
+                locked
+                value={
+                  fixture
+                    ? (fixture.empty.match_label ?? "Choose teams")
+                    : compiled.match_label || "Waiting for match number and teams"
+                }
+              />
+              <span className="mt-1 block text-xs text-gray-400">
+                {fixture
+                  ? "From the published schedule"
+                  : match.match_label?.trim()
+                    ? "Uses the loaded label and the current match number"
+                    : "Generated automatically from the match number and team tags"}
+              </span>
+            </div>
+            {!fixture && (
+              <>
+                {" "}
+                <datalist id="season-options">
+                  {Array.from(
+                    new Set(
+                      matchScopes
+                        .filter((scope) => normalized(scope.league) === normalized(match.league))
+                        .map((scope) => scope.season)
+                    )
+                  ).map((value) => (
+                    <option key={value} value={value} />
+                  ))}
+                </datalist>
+                <datalist id="division-options">
+                  {Array.from(
+                    new Set(
+                      matchScopes
+                        .filter(
+                          (scope) =>
+                            normalized(scope.league) === normalized(match.league) &&
+                            normalized(scope.season) === normalized(match.season)
+                        )
+                        .map((scope) => scope.division)
+                    )
+                  ).map((value) => (
+                    <option key={value} value={value} />
+                  ))}
+                </datalist>
+                <label className="text-sm font-semibold text-gray-200">
+                  Match type
+                  <select
+                    value={scrimmage ? "" : (match.match_type ?? "regular")}
+                    disabled={scrimmage}
+                    onChange={(event) => {
+                      if (event.target.value === "playoff") {
+                        updateMatch({
+                          match_type: "playoff",
+                          result_type: "played",
+                          match_number: undefined,
+                          playoff_format: playoffContext?.format?.code,
+                          playoff_stage: match.playoff_stage ?? "semifinals",
+                          playoff_series_number: match.playoff_series_number ?? 1,
+                          series_match_number: match.series_match_number ?? 1,
+                          best_of: match.best_of ?? 3,
+                        });
+                      } else {
+                        updateMatch({
+                          match_type: "regular",
+                          playoff_format: undefined,
+                          playoff_stage: undefined,
+                          playoff_series_number: undefined,
+                          series_match_number: undefined,
+                          best_of: undefined,
+                        });
+                      }
+                    }}
+                    className={disabledMetadataClass}
+                  >
+                    {scrimmage ? (
+                      <option value="" />
+                    ) : (
+                      <>
+                        <option value="regular">Regular season</option>
+                        <option value="playoff">Playoff</option>
                       </>
                     )}
-                    <input
-                      type="number"
-                      min={1}
-                      step={1}
-                      value={numberValue(match.match_number)}
-                      disabled={previewLoading || commitLoading}
-                      onChange={(e) =>
-                        updateMatch({
-                          match_number: e.target.value ? Number(e.target.value) : undefined,
-                        })
-                      }
-                      required={!scrimmage}
-                      aria-required={scrimmage ? undefined : true}
-                      aria-invalid={fieldHasError(issues, "match_number") || undefined}
-                      className={`${inputClass} ${fieldHasError(issues, "match_number") ? "border-red-400/70" : ""}`}
-                    />
-                  </label>
-                  <FieldIssues field="match_number" issues={issues} />
-                  {fixtureOptions.length ? (
-                    <div className="mt-1 flex flex-wrap items-center gap-1 text-xs font-normal text-gray-300">
-                      {fixtureOptions.map(({ number, context }) => (
-                        <button
-                          key={number}
-                          type="button"
-                          disabled={previewLoading || commitLoading}
-                          className={`rounded border border-white/20 px-1.5 py-0.5 ${match.match_number === number ? "league-accent-text" : "hover:bg-white/10"}`}
-                          aria-pressed={match.match_number === number}
-                          onClick={() => updateMatch({ match_number: number })}
-                        >
-                          M{number}
-                          {context}
-                        </button>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-              ) : (
-                <>
-                  <div className="text-sm font-semibold text-gray-200">
-                    <span>Playoff format</span>
-                    {playoffContext?.format ? (
-                      <ReadOnlyControl
-                        invalid={fieldHasError(issues, "playoff_format")}
-                        label="Playoff format"
-                        locked
-                        value={
-                          playoffContext.format.code === "three_team"
-                            ? "3 teams (one semifinal)"
-                            : "4 teams (two semifinals)"
-                        }
-                      />
-                    ) : playoffContextStatus === "loading" ? (
-                      <ReadOnlyControl label="Playoff format" locked value="Loading…" />
-                    ) : (
-                      <div className="mt-2 rounded border border-amber-400/40 bg-amber-950/25 px-3 py-2 text-sm font-normal text-amber-100">
-                        Configure this division’s playoff format in Database Management before
-                        adding playoff matches.
-                      </div>
-                    )}
-                    <FieldIssues field="playoff_format" issues={issues} />
-                  </div>
-                  <div className="text-sm font-semibold text-gray-200">
-                    <span>Playoff stage</span>
+                  </select>
+                </label>
+                {!scrimmage && (match.match_type ?? "regular") === "regular" ? (
+                  <label className="text-sm font-semibold text-gray-200">
+                    Result entry
                     <select
-                      aria-label="Playoff stage"
-                      value={match.playoff_stage ?? "semifinals"}
-                      onChange={(event) =>
-                        updateMatch({
-                          playoff_stage: event.target.value as "semifinals" | "finals",
-                          playoff_series_number:
-                            event.target.value === "finals"
-                              ? 1
-                              : (match.playoff_series_number ?? 1),
-                        })
-                      }
-                      aria-invalid={fieldHasError(issues, "playoff_stage") || undefined}
-                      className={`${inputClass} ${fieldHasError(issues, "playoff_stage") ? "border-red-400/70" : ""}`}
-                    >
-                      <option value="semifinals">Semifinals</option>
-                      <option value="finals">Finals</option>
-                    </select>
-                    <FieldIssues field="playoff_stage" issues={issues} />
-                  </div>
-                  <div className="text-sm font-semibold text-gray-200">
-                    <span>Series number</span>
-                    {playoffSeriesNumberLocked ? (
-                      <ReadOnlyControl label="Series number" locked value={1} />
-                    ) : (
-                      <input
-                        id="playoff-series-number"
-                        aria-label="Series number"
-                        type="number"
-                        min={1}
-                        max={match.playoff_format === "four_team" ? 2 : 1}
-                        step={1}
-                        value={numberValue(match.playoff_series_number ?? 1)}
-                        onChange={(event) =>
-                          updateMatch({ playoff_series_number: Number(event.target.value) })
+                      value={match.result_type ?? "played"}
+                      onChange={(event) => {
+                        const resultType = event.target.value as
+                          | "played"
+                          | "free_win"
+                          | "mutual_tie";
+                        const firstTeam = Object.keys(match.teams ?? {})[0];
+                        const nextMatch: MatchJson = {
+                          ...match,
+                          result_type: resultType,
+                          free_win_winner:
+                            match.free_win_winner ??
+                            (resultType === "free_win" ? firstTeam : undefined),
+                        };
+                        if (resultType === "played" && specialResult) {
+                          if (nextMatch.score_source !== "unaccounted") {
+                            const nextRaces = races.length
+                              ? races
+                              : racesFromMatch({ ...nextMatch, races_played: 12 });
+                            nextMatch.races_played = nextRaces.length;
+                            nextMatch.tracks = nextRaces.map((race) => race.trackName);
+                            setRaces(nextRaces);
+                            setActiveRace(0);
+                          }
                         }
-                        aria-invalid={fieldHasError(issues, "playoff_series_number") || undefined}
-                        className={`${inputClass} ${fieldHasError(issues, "playoff_series_number") ? "border-red-400/70" : ""}`}
-                      />
-                    )}
-                    <FieldIssues field="playoff_series_number" issues={issues} />
-                  </div>
+                        setMatch(nextMatch);
+                      }}
+                      className={inputClass}
+                    >
+                      <option value="played">Played match</option>
+                      <option value="free_win">Free win (150–0)</option>
+                      <option value="mutual_tie">Mutual tie (0–0)</option>
+                    </select>
+                  </label>
+                ) : null}
+                {match.result_type === "free_win" ? (
+                  <label className="text-sm font-semibold text-gray-200">
+                    Free-win recipient
+                    <select
+                      value={match.free_win_winner ?? ""}
+                      onChange={(event) => updateMatch({ free_win_winner: event.target.value })}
+                      className={inputClass}
+                    >
+                      <option value="">Select a team</option>
+                      {Object.entries(match.teams ?? {}).map(([teamKey, team]) => (
+                        <option key={teamKey} value={teamKey}>
+                          {teamTag(teamKey, team)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : null}
+                {(match.match_type ?? "regular") === "regular" ? (
                   <div className="text-sm font-semibold text-gray-200">
-                    <span>Match in series</span>
-                    {selectedPlayoffSeries ? (
-                      <ReadOnlyControl
-                        invalid={fieldHasError(issues, "series_match_number")}
-                        label="Match in series"
-                        locked
-                        value={deterministicSeriesMatchNumber}
-                      />
-                    ) : (
-                      <ReadOnlyControl
-                        invalid={fieldHasError(issues, "series_match_number")}
-                        label="Match in series"
-                        value={1}
-                      />
-                    )}
-                    <FieldIssues field="series_match_number" issues={issues} />
-                  </div>
-                  <div className="text-sm font-semibold text-gray-200">
-                    <span>Best of</span>
-                    {selectedPlayoffSeries ? (
-                      <ReadOnlyControl
-                        invalid={fieldHasError(issues, "best_of")}
-                        label="Best of"
-                        locked
-                        value={selectedPlayoffSeries.best_of}
-                      />
-                    ) : (
+                    <label>
+                      Match number
+                      {scrimmage ? <span className="text-gray-400"> (optional)</span> : null}
+                      {!scrimmage && numberValue(match.match_number) === "" && (
+                        <>
+                          <span
+                            aria-hidden="true"
+                            className="ml-1 text-red-400"
+                            data-required-marker="true"
+                          >
+                            *
+                          </span>
+                          <span className="sr-only"> required</span>
+                        </>
+                      )}
                       <input
-                        id="playoff-best-of"
-                        aria-label="Best of"
                         type="number"
                         min={1}
-                        step={2}
-                        value={numberValue(match.best_of ?? 3)}
-                        onChange={(event) => updateMatch({ best_of: Number(event.target.value) })}
-                        aria-invalid={fieldHasError(issues, "best_of") || undefined}
-                        className={`${inputClass} ${fieldHasError(issues, "best_of") ? "border-red-400/70" : ""}`}
+                        step={1}
+                        value={numberValue(match.match_number)}
+                        disabled={previewLoading || commitLoading}
+                        onChange={(e) =>
+                          updateMatch({
+                            match_number: e.target.value ? Number(e.target.value) : undefined,
+                          })
+                        }
+                        required={!scrimmage}
+                        aria-required={scrimmage ? undefined : true}
+                        aria-invalid={fieldHasError(issues, "match_number") || undefined}
+                        className={`${inputClass} ${fieldHasError(issues, "match_number") ? "border-red-400/70" : ""}`}
                       />
-                    )}
-                    <FieldIssues field="best_of" issues={issues} />
+                    </label>
+                    <FieldIssues field="match_number" issues={issues} />
+                    {fixtureOptions.length ? (
+                      <div className="mt-1 flex flex-wrap items-center gap-1 text-xs font-normal text-gray-300">
+                        {fixtureOptions.map(({ number, context }) => (
+                          <button
+                            key={number}
+                            type="button"
+                            disabled={previewLoading || commitLoading}
+                            className={`rounded border border-white/20 px-1.5 py-0.5 ${match.match_number === number ? "league-accent-text" : "hover:bg-white/10"}`}
+                            aria-pressed={match.match_number === number}
+                            onClick={() => updateMatch({ match_number: number })}
+                          >
+                            M{number}
+                            {context}
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
                   </div>
-                </>
-              )}
+                ) : (
+                  <>
+                    <div className="text-sm font-semibold text-gray-200">
+                      <span>Playoff format</span>
+                      {playoffContext?.format ? (
+                        <ReadOnlyControl
+                          invalid={fieldHasError(issues, "playoff_format")}
+                          label="Playoff format"
+                          locked
+                          value={
+                            playoffContext.format.code === "three_team"
+                              ? "3 teams (one semifinal)"
+                              : "4 teams (two semifinals)"
+                          }
+                        />
+                      ) : playoffContextStatus === "loading" ? (
+                        <ReadOnlyControl label="Playoff format" locked value="Loading…" />
+                      ) : (
+                        <div className="mt-2 rounded border border-amber-400/40 bg-amber-950/25 px-3 py-2 text-sm font-normal text-amber-100">
+                          Configure this division’s playoff format in Database Management before
+                          adding playoff matches.
+                        </div>
+                      )}
+                      <FieldIssues field="playoff_format" issues={issues} />
+                    </div>
+                    <div className="text-sm font-semibold text-gray-200">
+                      <span>Playoff stage</span>
+                      <select
+                        aria-label="Playoff stage"
+                        value={match.playoff_stage ?? "semifinals"}
+                        onChange={(event) =>
+                          updateMatch({
+                            playoff_stage: event.target.value as "semifinals" | "finals",
+                            playoff_series_number:
+                              event.target.value === "finals"
+                                ? 1
+                                : (match.playoff_series_number ?? 1),
+                          })
+                        }
+                        aria-invalid={fieldHasError(issues, "playoff_stage") || undefined}
+                        className={`${inputClass} ${fieldHasError(issues, "playoff_stage") ? "border-red-400/70" : ""}`}
+                      >
+                        <option value="semifinals">Semifinals</option>
+                        <option value="finals">Finals</option>
+                      </select>
+                      <FieldIssues field="playoff_stage" issues={issues} />
+                    </div>
+                    <div className="text-sm font-semibold text-gray-200">
+                      <span>Series number</span>
+                      {playoffSeriesNumberLocked ? (
+                        <ReadOnlyControl label="Series number" locked value={1} />
+                      ) : (
+                        <input
+                          id="playoff-series-number"
+                          aria-label="Series number"
+                          type="number"
+                          min={1}
+                          max={match.playoff_format === "four_team" ? 2 : 1}
+                          step={1}
+                          value={numberValue(match.playoff_series_number ?? 1)}
+                          onChange={(event) =>
+                            updateMatch({ playoff_series_number: Number(event.target.value) })
+                          }
+                          aria-invalid={fieldHasError(issues, "playoff_series_number") || undefined}
+                          className={`${inputClass} ${fieldHasError(issues, "playoff_series_number") ? "border-red-400/70" : ""}`}
+                        />
+                      )}
+                      <FieldIssues field="playoff_series_number" issues={issues} />
+                    </div>
+                    <div className="text-sm font-semibold text-gray-200">
+                      <span>Match in series</span>
+                      {selectedPlayoffSeries ? (
+                        <ReadOnlyControl
+                          invalid={fieldHasError(issues, "series_match_number")}
+                          label="Match in series"
+                          locked
+                          value={deterministicSeriesMatchNumber}
+                        />
+                      ) : (
+                        <ReadOnlyControl
+                          invalid={fieldHasError(issues, "series_match_number")}
+                          label="Match in series"
+                          value={1}
+                        />
+                      )}
+                      <FieldIssues field="series_match_number" issues={issues} />
+                    </div>
+                    <div className="text-sm font-semibold text-gray-200">
+                      <span>Best of</span>
+                      {selectedPlayoffSeries ? (
+                        <ReadOnlyControl
+                          invalid={fieldHasError(issues, "best_of")}
+                          label="Best of"
+                          locked
+                          value={selectedPlayoffSeries.best_of}
+                        />
+                      ) : (
+                        <input
+                          id="playoff-best-of"
+                          aria-label="Best of"
+                          type="number"
+                          min={1}
+                          step={2}
+                          value={numberValue(match.best_of ?? 3)}
+                          onChange={(event) => updateMatch({ best_of: Number(event.target.value) })}
+                          aria-invalid={fieldHasError(issues, "best_of") || undefined}
+                          className={`${inputClass} ${fieldHasError(issues, "best_of") ? "border-red-400/70" : ""}`}
+                        />
+                      )}
+                      <FieldIssues field="best_of" issues={issues} />
+                    </div>
+                  </>
+                )}
+              </>
+            )}{" "}
+            <div className="contents">
               {!specialResult ? (
                 <>
                   <label className="text-sm font-semibold text-gray-200">
                     Match data coverage
                     <select
+                      disabled={isEvent}
                       aria-label="Match data coverage"
                       value={match.score_source ?? "accounted"}
                       className={inputClass}
@@ -3049,6 +3248,7 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                 <label className="text-sm font-semibold text-gray-200">
                   Format
                   <select
+                    disabled={isEvent}
                     value={match.format ?? "5v5"}
                     onChange={(e) => updateMatch({ format: e.target.value })}
                     className={inputClass}
@@ -3084,1148 +3284,1175 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                 />
               </label>
             </div>
-            {!specialResult ? (
-              <div className="mt-4 border-t border-white/10 pt-4">
-                <div className="mb-2 flex items-center justify-between gap-3">
-                  <h3 className="text-sm font-bold">Room Codes</h3>
-                  <button
-                    type="button"
-                    onClick={addRoomCode}
-                    className="rounded-md border border-white/15 bg-white/10 px-3 py-1.5 text-sm font-semibold hover:bg-white/15"
-                  >
-                    Add room code
-                  </button>
-                </div>
-                <div className="grid gap-3 md:grid-cols-3">
-                  {(match.rxx?.length ? match.rxx : [""]).map((code, index) => (
-                    <div key={index} className="grid grid-cols-[1fr_auto] items-end gap-2">
-                      <label className={smallLabel}>
-                        Room code {index + 1}
-                        <input
-                          value={code}
-                          onChange={(e) => updateRoomCode(index, e.target.value)}
-                          className={inputClass}
-                        />
-                      </label>
-                      <button
-                        type="button"
-                        title="Remove room code"
-                        onClick={() => removeRoomCode(index)}
-                        className="mb-0.5 h-10 px-3 text-red-300 hover:bg-red-950/40"
-                      >
-                        Remove
-                      </button>
-                    </div>
-                  ))}
-                </div>
-                <p className="mt-2 text-xs text-gray-400">
-                  Add a code only when the room resets or changes host. Codes are kept in
-                  chronological order.
-                </p>
-              </div>
-            ) : (
-              <p className="mt-4 rounded-md border border-sky-300/25 bg-sky-950/30 px-4 py-3 text-sm text-sky-100">
-                Metadata-only result: standings will use the fixed score, and no players, room
-                codes, tracks, or race results will be stored.
-              </p>
-            )}
-          </section>
-        )}
-        <section className="mb-5 rounded-lg border border-white/10 bg-zinc-950/85 p-4 shadow-2xl">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-xl font-bold">Teams And Players</h2>
-            {!specialResult && Object.keys(match.teams ?? {}).length > 0 ? (
-              <button
-                type="button"
-                aria-expanded={pasteRosterOpen}
-                aria-controls="paste-roster-panel"
-                disabled={previewLoading || commitLoading || editReloading || Boolean(commitResult)}
-                onClick={() => setPasteRosterOpen((open) => !open)}
-                className="rounded-md border border-white/20 px-3 py-2 text-sm font-semibold hover:bg-white/10 disabled:opacity-40"
-              >
-                Extract roster
-              </button>
-            ) : null}
           </div>
-          {!specialResult && pasteRosterOpen && Object.keys(match.teams ?? {}).length > 0 ? (
-            <PasteRosterPanel
-              match={match}
-              scrimmage={scrimmage}
-              scopeValid={divisionValid}
-              seasonTeams={availableTeams}
-              disabled={previewLoading || commitLoading || editReloading || Boolean(commitResult)}
-              onApply={(assignments, newTags) => {
-                setMatch((current) => addPastedRoster(current, assignments, newTags));
-                setPasteRosterOpen(false);
-              }}
-              onClose={() => setPasteRosterOpen(false)}
-            />
-          ) : null}
-          <FieldIssues field="teams" issues={issues} />
-          <div className="grid gap-5 xl:grid-cols-2">
-            {Object.entries(match.teams ?? {}).map(([teamKey, team]) => {
-              const currentTag = teamTag(teamKey, team);
-              const resolvedTeam = findTeamScope(availableTeams, currentTag);
-              const proposedTeamEntry = newEntries.find(
-                (entry) =>
-                  entry.type === "team" && normalized(entry.value) === normalized(currentTag)
-              );
-              const approvedTeam =
-                proposedTeamEntry && approvalDecisions[proposedTeamEntry.key] === "approved";
-              return (
-                <article
-                  key={teamKey}
-                  data-team-key={teamKey}
-                  className="border border-white/10 bg-black/25 p-4"
+          {!specialResult ? (
+            <div className="mt-4 border-t border-white/10 pt-4">
+              <div className="mb-2 flex items-center justify-between gap-3">
+                <h3 className="text-sm font-bold">Room Codes</h3>
+                <button
+                  type="button"
+                  onClick={addRoomCode}
+                  className="rounded-md border border-white/15 bg-white/10 px-3 py-1.5 text-sm font-semibold hover:bg-white/15"
                 >
-                  <div className="grid gap-3 sm:grid-cols-[1fr_8rem_8rem_auto]">
+                  Add room code
+                </button>
+              </div>
+              <div className="grid gap-3 md:grid-cols-3">
+                {(match.rxx?.length ? match.rxx : [""]).map((code, index) => (
+                  <div key={index} className="grid grid-cols-[1fr_auto] items-end gap-2">
                     <label className={smallLabel}>
-                      Team name or tag
+                      Room code {index + 1}
                       <input
-                        list={scrimmage ? undefined : "team-scope-options"}
-                        aria-label="Team name or tag"
-                        value={currentTag}
-                        onChange={(e) => {
-                          const entered = e.target.value;
-                          const selected = findTeamScope(availableTeams, entered);
-                          updateTeam(teamKey, (current) => ({
-                            ...current,
-                            table_tag_str: `${selected?.clan_tag ?? entered} ${teamColor(current)}`,
-                          }));
-                        }}
-                        placeholder="Enter a team name or tag"
-                        className={`${inputClass} ${scrimmage ? "" : resolvedTeam ? "border-emerald-400/70" : approvedTeam ? "border-amber-300/70" : teamsLoaded ? "border-red-400/70" : ""}`}
-                      />
-                      {!scrimmage ? (
-                        <span
-                          className={`mt-1 block text-xs ${resolvedTeam ? "text-emerald-300" : approvedTeam ? "text-amber-300" : teamsLoaded ? "text-red-300" : "text-gray-400"}`}
-                        >
-                          {resolvedTeam ? (
-                            <>
-                              Confirmed:{" "}
-                              <span className="normal-case">
-                                {resolvedTeam.display_name || resolvedTeam.canonical_name}
-                              </span>
-                            </>
-                          ) : approvedTeam ? (
-                            proposedTeamEntry?.kind === "existing_team_new_scope" ? (
-                              `Existing team; approved for ${match.season} ${match.division}`
-                            ) : (
-                              "Approved as a completely new team"
-                            )
-                          ) : teamsLoaded ? (
-                            "Not found in selected league/season/division"
-                          ) : (
-                            "Checking database..."
-                          )}
-                        </span>
-                      ) : null}
-                    </label>
-                    <label className={smallLabel}>
-                      Color
-                      <input
-                        value={teamColor(team)}
-                        onChange={(e) =>
-                          updateTeam(teamKey, (current) => ({
-                            ...current,
-                            hex_color: e.target.value.toUpperCase(),
-                            table_tag_str: `${teamTag(teamKey, current)} ${e.target.value.toUpperCase()}`,
-                          }))
-                        }
-                        className={`${inputClass} text-center uppercase`}
+                        value={code}
+                        onChange={(e) => updateRoomCode(index, e.target.value)}
+                        className={inputClass}
                       />
                     </label>
-                    {!specialResult ? (
+                    <button
+                      type="button"
+                      title="Remove room code"
+                      onClick={() => removeRoomCode(index)}
+                      className="mb-0.5 h-10 px-3 text-red-300 hover:bg-red-950/40"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <p className="mt-2 text-xs text-gray-400">
+                Add a code only when the room resets or changes host. Codes are kept in
+                chronological order.
+              </p>
+            </div>
+          ) : (
+            <p className="mt-4 rounded-md border border-sky-300/25 bg-sky-950/30 px-4 py-3 text-sm text-sky-100">
+              Metadata-only result: standings will use the fixed score, and no players, room codes,
+              tracks, or race results will be stored.
+            </p>
+          )}
+        </section>
+        <div className="contents">
+          <section className="mb-5 rounded-lg border border-white/10 bg-zinc-950/85 p-4 shadow-2xl">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-xl font-bold">Teams And Players</h2>
+              {!specialResult && Object.keys(match.teams ?? {}).length > 0 ? (
+                <button
+                  type="button"
+                  aria-expanded={pasteRosterOpen}
+                  aria-controls="paste-roster-panel"
+                  disabled={
+                    previewLoading || commitLoading || editReloading || Boolean(commitResult)
+                  }
+                  onClick={() => setPasteRosterOpen((open) => !open)}
+                  className="rounded-md border border-white/20 px-3 py-2 text-sm font-semibold hover:bg-white/10 disabled:opacity-40"
+                >
+                  Extract roster
+                </button>
+              ) : null}
+            </div>
+            {!specialResult && pasteRosterOpen && Object.keys(match.teams ?? {}).length > 0 ? (
+              <PasteRosterPanel
+                match={match}
+                scrimmage={scrimmage}
+                scopeValid={isEvent || divisionValid}
+                eventRoster={fixture?.slot.roster}
+                seasonTeams={availableTeams}
+                disabled={previewLoading || commitLoading || editReloading || Boolean(commitResult)}
+                onApply={(assignments, newTags) => {
+                  setMatch((current) => addPastedRoster(current, assignments, newTags));
+                  setPasteRosterOpen(false);
+                }}
+                onClose={() => setPasteRosterOpen(false)}
+              />
+            ) : null}
+            <FieldIssues field="teams" issues={issues} />
+            <div className="grid gap-5 xl:grid-cols-2">
+              {Object.entries(match.teams ?? {}).map(([teamKey, team]) => {
+                const currentTag = teamTag(teamKey, team);
+                const resolvedTeam = findTeamScope(availableTeams, currentTag);
+                const proposedTeamEntry = newEntries.find(
+                  (entry) =>
+                    entry.type === "team" && normalized(entry.value) === normalized(currentTag)
+                );
+                const approvedTeam =
+                  proposedTeamEntry && approvalDecisions[proposedTeamEntry.key] === "approved";
+                return (
+                  <article
+                    key={teamKey}
+                    data-team-key={teamKey}
+                    className="border border-white/10 bg-black/25 p-4"
+                  >
+                    <div className="grid gap-3 sm:grid-cols-[1fr_8rem_8rem_auto]">
                       <label className={smallLabel}>
-                        Penalty
+                        Team name or tag
                         <input
-                          type="number"
-                          value={team.penalties ?? 0}
+                          readOnly={!!fixture && !fixture.choose}
+                          list={scrimmage ? undefined : "team-scope-options"}
+                          aria-label="Team name or tag"
+                          value={currentTag}
+                          onChange={(e) => {
+                            const entered = e.target.value;
+                            const selected = findTeamScope(availableTeams, entered);
+                            updateTeam(teamKey, (current) => ({
+                              ...current,
+                              table_tag_str: `${selected?.clan_tag ?? entered} ${teamColor(current)}`,
+                            }));
+                          }}
+                          placeholder="Enter a team name or tag"
+                          className={`${inputClass} ${scrimmage ? "" : resolvedTeam ? "border-emerald-400/70" : approvedTeam ? "border-amber-300/70" : teamsLoaded ? "border-red-400/70" : ""}`}
+                        />
+                        {!scrimmage ? (
+                          <span
+                            className={`mt-1 block text-xs ${resolvedTeam ? "text-emerald-300" : approvedTeam ? "text-amber-300" : teamsLoaded ? "text-red-300" : "text-gray-400"}`}
+                          >
+                            {resolvedTeam ? (
+                              <>
+                                Confirmed:{" "}
+                                <span className="normal-case">
+                                  {resolvedTeam.display_name || resolvedTeam.canonical_name}
+                                </span>
+                              </>
+                            ) : approvedTeam ? (
+                              proposedTeamEntry?.kind === "existing_team_new_scope" ? (
+                                `Existing team; approved for ${match.season} ${match.division}`
+                              ) : (
+                                "Approved as a completely new team"
+                              )
+                            ) : teamsLoaded ? (
+                              fixture ? (
+                                currentTag ? (
+                                  "Not registered in this tournament"
+                                ) : (
+                                  "Choose a tournament team"
+                                )
+                              ) : (
+                                "Not found in selected league/season/division"
+                              )
+                            ) : (
+                              "Checking database..."
+                            )}
+                          </span>
+                        ) : null}
+                      </label>
+                      <label className={smallLabel}>
+                        Color
+                        <input
+                          value={teamColor(team)}
                           onChange={(e) =>
                             updateTeam(teamKey, (current) => ({
                               ...current,
-                              penalties: Number(e.target.value) || 0,
+                              hex_color: e.target.value.toUpperCase(),
+                              table_tag_str: `${teamTag(teamKey, current)} ${e.target.value.toUpperCase()}`,
                             }))
                           }
-                          className={inputClass}
+                          className={`${inputClass} text-center uppercase`}
                         />
                       </label>
-                    ) : null}
-                    <button
-                      type="button"
-                      title={`Delete team ${currentTag || teamKey}`}
-                      onClick={() => removeTeam(teamKey)}
-                      className="mt-5 h-10 px-3 text-red-300 hover:bg-red-950/40"
-                    >
-                      Delete team
-                    </button>
-                  </div>
-                  {availableTeams.length > 0 ? (
-                    <TeamScopePool
-                      teams={availableTeams}
-                      selectedEntryId={resolvedTeam?.team_season_entry_id}
-                      assignedEntryIds={assignedEntryIds}
-                      onSelect={(selected) =>
-                        updateTeam(teamKey, (current) => ({
-                          ...current,
-                          table_tag_str: `${selected.clan_tag} ${teamColor(current)}`,
-                        }))
-                      }
-                    />
-                  ) : null}
-                  {!specialResult ? (
-                    <div className="mt-4 space-y-3">
-                      {Object.entries(team.players ?? {}).map(([code, player]) => {
-                        const key = `${teamKey}::${code}`;
-                        const state = identityStates[key];
-                        const proposedPlayerEntry = newEntries.find(
-                          (entry) => entry.type === "player" && entry.friend_code === code
-                        );
-                        const approvedPlayerEntry =
-                          proposedPlayerEntry &&
-                          approvalDecisions[proposedPlayerEntry.key] === "approved";
-                        const duplicatePlayerLabel = duplicatePlayerLabels.get(key);
-                        const cardDisplayName =
-                          state?.identity?.canonical_name ||
-                          (proposedPlayerEntry?.kind === "existing_player_new_friend_code"
-                            ? proposedPlayerEntry.proposed_player?.canonical_name
-                            : null) ||
-                          player.lounge_name ||
-                          player.table_name ||
-                          player.mii_name ||
-                          code;
-                        return (
-                          <div
-                            key={key}
-                            data-player-key={key}
-                            className="border-t border-white/10 pt-3"
-                          >
-                            <div className="mb-2">
-                              <span className="text-sm font-semibold text-gray-200">
-                                {cardDisplayName}
-                              </span>
-                            </div>
-                            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-[11rem_repeat(4,minmax(0,1fr))_auto]">
-                              <label className={smallLabel}>
-                                Friend code
-                                {scrimmage ? " (optional)" : null}
-                                <input
-                                  defaultValue={code.startsWith("NEW-") ? "" : code}
-                                  onBlur={(e) => renamePlayer(teamKey, code, e.target.value.trim())}
-                                  className={inputClass}
-                                  placeholder="0000-0000-0000"
-                                />
-                              </label>
-                              {(["lounge_name", "table_name", "mii_name", "flag"] as const).map(
-                                (field) => (
-                                  <label key={field} className={smallLabel}>
-                                    {field.replace("_", " ")}
-                                    <input
-                                      value={String(player[field] ?? "")}
-                                      onChange={(e) =>
-                                        updatePlayer(teamKey, code, (current) => ({
-                                          ...current,
-                                          [field]: e.target.value,
-                                        }))
-                                      }
-                                      className={inputClass}
-                                    />
-                                  </label>
-                                )
-                              )}
-                              <div className="mt-5 grid gap-1 lg:row-span-2">
-                                <button
-                                  type="button"
-                                  title="Remove player"
-                                  onClick={() => removePlayer(teamKey, code)}
-                                  className="h-10 px-3 text-red-300 hover:bg-red-950/40"
-                                >
-                                  Remove
-                                </button>
-                                <details className="relative">
-                                  <summary className="flex h-10 cursor-pointer list-none items-center justify-center px-3 text-blue-300 hover:bg-blue-950/40">
-                                    Change Team
-                                  </summary>
-                                  <div className="absolute right-0 z-20 mt-1 min-w-36 rounded border border-white/15 bg-zinc-950 p-1 shadow-xl">
-                                    {Object.entries(match.teams ?? {})
-                                      .filter(([targetTeamKey]) => targetTeamKey !== teamKey)
-                                      .map(([targetTeamKey, targetTeam]) => (
-                                        <button
-                                          key={targetTeamKey}
-                                          type="button"
-                                          onClick={() => movePlayer(key, targetTeamKey)}
-                                          className="block w-full rounded px-3 py-2 text-left text-sm text-gray-200 hover:bg-white/10"
-                                        >
-                                          {teamTag(targetTeamKey, targetTeam)}
-                                        </button>
-                                      ))}
-                                  </div>
-                                </details>
-                              </div>
-                              <div className="flex flex-wrap items-center gap-3 text-sm sm:col-span-2 lg:col-span-5">
-                                {state?.status === "checking" ? (
-                                  <span className="text-gray-400">Checking database…</span>
-                                ) : null}
-                                {duplicatePlayerLabel ? (
-                                  <span className="text-red-300">
-                                    Duplicate player: this resolves to the same database player as{" "}
-                                    {duplicatePlayerLabel}.
-                                  </span>
-                                ) : state?.status === "confirmed" ? (
-                                  <span className="text-emerald-300">
-                                    Confirmed:{" "}
-                                    {state.identity?.canonical_name ||
-                                      `Player ${state.identity?.player_id}`}
-                                  </span>
-                                ) : null}
-                                {state?.status === "new" && (
-                                  <span className="text-amber-300">
-                                    {approvedPlayerEntry
-                                      ? proposedPlayerEntry.kind ===
-                                        "existing_player_new_friend_code"
-                                        ? `Approved for player ID ${proposedPlayerEntry.proposed_player_id}`
-                                        : "Approved as a new player"
-                                      : state.message || "New friend code: approval required"}
-                                  </span>
-                                )}
-                                {state?.status === "conflict" && (
-                                  <span className="text-red-300">{state.message}</span>
-                                )}
-                                {!unaccounted && isFfa(match.format) && (
-                                  <label className="flex items-center gap-2">
-                                    Player penalty
-                                    <input
-                                      type="number"
-                                      value={player.penalties ?? 0}
-                                      onChange={(e) =>
-                                        updatePlayer(teamKey, code, (current) => ({
-                                          ...current,
-                                          penalties: Number(e.target.value) || 0,
-                                        }))
-                                      }
-                                      className="w-20 rounded border border-white/15 bg-black/40 p-1"
-                                    />
-                                  </label>
-                                )}
-                                {!isFfa(match.format) && (player.penalties ?? 0) !== 0 && (
-                                  <span className="text-amber-300">
-                                    Legacy player penalty: {player.penalties}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : null}
-                  {unaccounted ? (
-                    <UnaccountedScoreEntry
-                      match={match}
-                      team={team}
-                      updatePlayer={(fc, update) => updatePlayer(teamKey, fc, update)}
-                      updateTeam={(update) => updateTeam(teamKey, update)}
-                    />
-                  ) : null}
-                  {!specialResult && resolvedTeam && leagueValid && seasonValid && divisionValid ? (
-                    <TeamRosterPool
-                      key={`${match.league}:${match.season}:${match.division}:${resolvedTeam.team_season_entry_id}`}
-                      league={match.league ?? ""}
-                      season={match.season ?? ""}
-                      division={match.division ?? ""}
-                      teamId={resolvedTeam.team_id}
-                      teamSeasonEntryId={resolvedTeam.team_season_entry_id}
-                      currentFriendCodes={configuredFriendCodes}
-                      currentPlayerIds={configuredPlayerIds}
-                      onAdd={(player) => addRosterPlayer(teamKey, player)}
-                      onErrorChange={(message) =>
-                        setLookupIssue(
-                          `roster:${teamKey}`,
-                          message ? { level: "error", message } : null
-                        )
-                      }
-                    />
-                  ) : null}
-                  {!specialResult ? (
-                    <button
-                      type="button"
-                      onClick={() => addPlayer(teamKey)}
-                      className="mt-4 rounded-md border border-white/20 bg-white/10 px-4 py-2 font-semibold"
-                    >
-                      Add Player
-                    </button>
-                  ) : null}
-                </article>
-              );
-            })}
-          </div>
-          <datalist id="team-scope-options">
-            {availableTeams.flatMap((team) => [
-              <option key={`${team.team_id}-tag-${team.clan_tag}`} value={team.clan_tag}>
-                {team.display_name || team.canonical_name}
-              </option>,
-              <option key={`${team.team_id}-name-${team.display_name}`} value={team.display_name}>
-                {team.clan_tag}
-              </option>,
-            ])}
-          </datalist>
-        </section>
-        {!specialResult && !unaccounted ? (
-          <section className="mb-5 rounded-lg border border-white/10 bg-zinc-950/85 p-4 shadow-2xl">
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-xl font-bold">Race Entry</h2>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setRaceView("one")}
-                  className={`rounded px-3 py-2 ${raceView === "one" ? "bg-blue-500" : "bg-white/10"}`}
-                >
-                  One Race
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRaceView("all")}
-                  className={`rounded px-3 py-2 ${raceView === "all" ? "bg-blue-500" : "bg-white/10"}`}
-                >
-                  All Races
-                </button>
-              </div>
-            </div>
-            {raceView === "one" && (
-              <div className="mb-4 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] justify-items-center gap-2">
-                <button
-                  type="button"
-                  disabled={activeRace === 0}
-                  onClick={() => setActiveRace((r) => r - 1)}
-                  className="justify-self-start rounded bg-white/10 px-3 py-2 disabled:opacity-30"
-                >
-                  Previous
-                </button>
-                <select
-                  aria-label="Race selection"
-                  value={activeRace}
-                  onChange={(e) => setActiveRace(Number(e.target.value))}
-                  className="rounded border border-white/15 bg-zinc-900 px-4 py-2"
-                >
-                  {races.map((race, index) => (
-                    <option key={index} value={index}>
-                      Race {race.raceNumber}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  disabled={activeRace === races.length - 1}
-                  onClick={() => setActiveRace((r) => r + 1)}
-                  className="justify-self-end rounded bg-white/10 px-3 py-2 disabled:opacity-30"
-                >
-                  Next
-                </button>
-              </div>
-            )}
-            <TrackSuggestions id="track-options" catalog={trackFieldCatalog} />
-            <div className="space-y-5">
-              {raceIndexes.map((raceIndex) => {
-                const race = races[raceIndex];
-                const assigned = new Set([
-                  ...race.placements.flatMap((placement) =>
-                    placement ? [placement.playerKey] : []
-                  ),
-                  ...race.unplacedResults.map((result) => result.playerKey),
-                ]);
-                const uploaderPreference =
-                  resultsImport?.index === raceIndex && resultsImport.race === race
-                    ? resultsImport.open
-                    : undefined;
-                const uploaderOpen =
-                  !bulkOpen &&
-                  Boolean(players.length) &&
-                  (uploaderPreference ??
-                    (!explicitlyOpenedUploader &&
-                      raceIndex === activeRace &&
-                      !race.placements.some(Boolean)));
-                const uploaderId = `race-image-extraction-${raceIndex}`;
-                return (
-                  <article key={raceIndex} className="border border-white/10 bg-black/25 p-4">
-                    <div className="mb-4 grid gap-3 sm:grid-cols-[7rem_minmax(0,1fr)_10rem] lg:grid-cols-[7rem_minmax(12rem,1fr)_10rem_auto]">
-                      <label className={smallLabel}>
-                        Race number
-                        <input
-                          key={race.raceNumber}
-                          type="number"
-                          min={1}
-                          max={races.length}
-                          step={1}
-                          defaultValue={race.raceNumber}
-                          onBlur={(event) => {
-                            const input = event.currentTarget;
-                            const nextNumber = input.valueAsNumber;
-                            input.value = String(race.raceNumber);
-                            moveRace(raceIndex, nextNumber);
-                          }}
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter") event.currentTarget.blur();
-                          }}
-                          className={inputClass}
-                        />
-                      </label>
-                      <RaceTrackField
-                        raceNumber={race.raceNumber}
-                        value={race.trackName}
-                        catalog={trackFieldCatalog}
-                        listId="track-options"
-                        onChange={(value) => updateRaceTrack(raceIndex, value)}
-                      />
-                      <label className={smallLabel}>
-                        Room size
-                        <select
-                          value={race.roomSize}
-                          onChange={(e) => setRoomSize(raceIndex, Number(e.target.value))}
-                          className={inputClass}
-                        >
-                          {Object.keys(SCORE_TABLES).map((size) => (
-                            <option key={size}>{size}</option>
-                          ))}
-                        </select>
-                      </label>
-                      <div className="flex flex-wrap items-center justify-end gap-3 self-start sm:col-span-3 lg:col-span-1 lg:mt-5">
-                        <span className="text-sm text-gray-300">
-                          {race.placements.filter(Boolean).length} / {race.roomSize} placed
-                          {race.unplacedResults.length
-                            ? `; ${race.unplacedResults.length} DC award`
-                            : ""}
-                          {race.missingPlayerResults.length
-                            ? `; ${race.missingPlayerResults.length} team missing`
-                            : ""}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={!race.placements.some(Boolean)}
-                          onClick={() =>
-                            setRace(raceIndex, (current) => ({
-                              ...current,
-                              placements: Array(current.roomSize).fill(null),
-                            }))
-                          }
-                          className="rounded-md border border-red-400/30 bg-red-950/30 px-3 py-2 text-sm font-semibold leading-4 text-red-200 hover:bg-red-950/50 disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                          Clear all positions
-                        </button>
-                      </div>
-                    </div>
-                    <div className="mb-4 flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={() => insertRace(raceIndex, "before")}
-                        className="rounded-md border border-white/15 bg-white/10 px-3 py-2 text-sm font-semibold hover:bg-white/15"
-                      >
-                        Insert race before
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => insertRace(raceIndex, "after")}
-                        className="rounded-md border border-white/15 bg-white/10 px-3 py-2 text-sm font-semibold hover:bg-white/15"
-                      >
-                        Insert race after
-                      </button>
-                      <button
-                        type="button"
-                        disabled={races.length <= 1}
-                        onClick={() => deleteRace(raceIndex)}
-                        className="rounded-md border border-red-400/30 bg-red-950/30 px-3 py-2 text-sm font-semibold text-red-200 hover:bg-red-950/50 disabled:cursor-not-allowed disabled:opacity-40"
-                      >
-                        Delete race
-                      </button>
-                      <div className="ml-auto flex flex-wrap justify-end gap-2">
-                        <button
-                          type="button"
-                          disabled={previewLoading || commitLoading || !players.length}
-                          onClick={() => {
-                            setExtractionResult(undefined);
-                            setResultsImport(undefined);
-                            setBulkOpen(true);
-                          }}
-                          className="rounded-md border border-blue-300/40 bg-blue-900/40 px-3 py-2 text-sm font-semibold text-blue-100 hover:bg-blue-900/60 disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                          Bulk Extraction
-                        </button>
-                        <button
-                          type="button"
-                          aria-expanded={uploaderOpen}
-                          aria-controls={uploaderOpen ? uploaderId : undefined}
-                          disabled={
-                            !uploaderOpen && (previewLoading || commitLoading || !players.length)
-                          }
-                          title={
-                            !players.length
-                              ? "Add players before importing a race image."
-                              : undefined
-                          }
-                          onClick={() => {
-                            setExtractionResult(undefined);
-                            setResultsImport({ index: raceIndex, race, open: !uploaderOpen });
-                          }}
-                          className="rounded-md border border-blue-300/40 bg-blue-900/40 px-3 py-2 text-sm font-semibold text-blue-100 hover:bg-blue-900/60 disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                          {uploaderOpen ? "Hide image uploader" : "Extract from Image"}
-                        </button>
-                      </div>
-                    </div>
-                    {uploaderOpen && (
-                      <ImageExtractionUploader
-                        id={uploaderId}
-                        label={`Image extraction for Race ${race.raceNumber}`}
-                        {...resultsImageCopy}
-                        path={resultsImportPath}
-                        focusOnMount={uploaderPreference === true}
-                        blocked={previewLoading || commitLoading}
-                        scanImage={(file, signal) =>
-                          scanResultsImage(file, extractionRoster, race.roomSize, signal)
-                        }
-                        onExtracted={(rows) => {
-                          const result = applyRaceImage(raceIndex, race, rows);
-                          setExtractionResult(result);
-                          setResultsImport({ index: raceIndex, race: result.race, open: false });
-                        }}
-                      />
-                    )}
-                    {extractionResult?.race === race && (
-                      <p role="status" className="mb-3 text-sm text-gray-300">
-                        {extractionResult.added
-                          ? `Added ${extractionResult.added} ${extractionResult.added === 1 ? "placement" : "placements"} from the image.`
-                          : "No new placements were added."}
-                      </p>
-                    )}
-                    <div className="mb-4 border border-amber-400/30 bg-amber-950/25 p-3">
-                      <div className="mb-2 flex flex-wrap items-end justify-between gap-3">
-                        <div>
-                          <p className="text-xs font-semibold uppercase text-amber-200">
-                            Player Disconnect: Points Without Placement
-                          </p>
-                          <p className="mt-1 text-xs text-amber-100/80">
-                            Use this when a configured player misses the finish but receives
-                            disconnection points.
-                          </p>
-                        </div>
+                      {!specialResult ? (
                         <label className={smallLabel}>
-                          Add disconnected player
-                          <select
-                            value=""
-                            onChange={(event) =>
-                              addDisconnectedPlayerResult(raceIndex, event.target.value)
+                          Penalty
+                          <input
+                            type="number"
+                            value={team.penalties ?? 0}
+                            onChange={(e) =>
+                              updateTeam(teamKey, (current) => ({
+                                ...current,
+                                penalties: Number(e.target.value) || 0,
+                              }))
                             }
                             className={inputClass}
-                          >
-                            <option value="">Select player</option>
-                            {players
-                              .filter((player) => !assigned.has(player.playerKey))
-                              .map((player) => (
-                                <option key={player.playerKey} value={player.playerKey}>
-                                  {displayName(player.playerKey)}
-                                </option>
-                              ))}
-                          </select>
+                          />
                         </label>
-                      </div>
-                      {race.unplacedResults.length > 0 && (
-                        <div className="space-y-2">
-                          {race.unplacedResults.map((result) => (
-                            <div
-                              key={result.playerKey}
-                              className="grid gap-2 border border-amber-300/20 bg-black/20 px-3 py-2 text-sm sm:grid-cols-[minmax(12rem,1fr)_8rem_auto]"
-                            >
-                              <span className="self-center">
-                                <strong>{displayName(result.playerKey)}</strong> has no finishing
-                                position.
-                              </span>
-                              <label className={smallLabel}>
-                                DC points
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={15}
-                                  value={result.score}
-                                  onChange={(event) =>
-                                    updateDisconnectedPlayerResult(
-                                      raceIndex,
-                                      result.playerKey,
-                                      Number(event.target.value)
-                                    )
-                                  }
-                                  className={inputClass}
-                                />
-                              </label>
-                              <button
-                                type="button"
-                                onClick={() => releaseUnplacedResult(raceIndex, result.playerKey)}
-                                className="self-end rounded-md border border-amber-300/30 px-3 py-2 text-xs font-semibold text-amber-100 hover:bg-amber-900/30"
-                              >
-                                Release to player pool
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                      ) : null}
+                      <button
+                        type="button"
+                        title={`Delete team ${currentTag || teamKey}`}
+                        disabled={isEvent}
+                        onClick={() => removeTeam(teamKey)}
+                        className="mt-5 h-10 px-3 text-red-300 hover:bg-red-950/40"
+                      >
+                        Delete team
+                      </button>
                     </div>
-                    <div className="mb-4 border border-white/10 bg-black/20 p-3">
-                      <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
-                        <div>
-                          <p className="text-xs font-semibold uppercase text-gray-300">
-                            Team Missing Player
-                          </p>
-                          <p className="mt-1 text-xs text-gray-400">
-                            Use this when a team starts short or continues short after an unreplaced
-                            disconnect. This result does not occupy a finishing position.
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => addMissingPlayerResult(raceIndex)}
-                          className="rounded-md border border-white/15 bg-white/10 px-3 py-2 text-sm font-semibold hover:bg-white/15"
-                        >
-                          Add missing player points
-                        </button>
-                      </div>
-                      {race.missingPlayerResults.length > 0 && (
-                        <div className="space-y-2">
-                          {race.missingPlayerResults.map((result, resultIndex) => (
+                    {availableTeams.length > 0 && (!fixture || fixture.choose) ? (
+                      <TeamScopePool
+                        tournament={isEvent}
+                        teams={availableTeams}
+                        selectedEntryId={resolvedTeam?.team_season_entry_id}
+                        assignedEntryIds={assignedEntryIds}
+                        onSelect={(selected) =>
+                          updateTeam(teamKey, (current) => ({
+                            ...current,
+                            table_tag_str: `${selected.clan_tag} ${teamColor(current)}`,
+                          }))
+                        }
+                      />
+                    ) : null}
+                    {!specialResult ? (
+                      <div className="mt-4 space-y-3">
+                        {Object.entries(team.players ?? {}).map(([code, player]) => {
+                          const key = `${teamKey}::${code}`;
+                          const state = identityStates[key];
+                          const proposedPlayerEntry = newEntries.find(
+                            (entry) => entry.type === "player" && entry.friend_code === code
+                          );
+                          const approvedPlayerEntry =
+                            proposedPlayerEntry &&
+                            approvalDecisions[proposedPlayerEntry.key] === "approved";
+                          const duplicatePlayerLabel = duplicatePlayerLabels.get(key);
+                          const cardDisplayName =
+                            state?.identity?.canonical_name ||
+                            (proposedPlayerEntry?.kind === "existing_player_new_friend_code"
+                              ? proposedPlayerEntry.proposed_player?.canonical_name
+                              : null) ||
+                            player.lounge_name ||
+                            player.table_name ||
+                            player.mii_name ||
+                            code;
+                          return (
                             <div
-                              key={resultIndex}
-                              className="grid gap-2 border border-white/10 bg-zinc-900/60 p-2 sm:grid-cols-[minmax(10rem,1fr)_minmax(13rem,1fr)_8rem_auto]"
+                              key={key}
+                              data-player-key={key}
+                              className="border-t border-white/10 pt-3"
                             >
-                              <label className={smallLabel}>
-                                Team
-                                <select
-                                  value={result.teamKey}
-                                  onChange={(event) =>
-                                    updateMissingPlayerResult(raceIndex, resultIndex, {
-                                      teamKey: event.target.value,
-                                    })
-                                  }
-                                  className={inputClass}
-                                >
-                                  {Object.entries(match.teams ?? {}).map(([teamKey, team]) => (
-                                    <option key={teamKey} value={teamKey}>
-                                      {teamTag(teamKey, team)}
-                                    </option>
-                                  ))}
-                                </select>
-                              </label>
-                              <label className={smallLabel}>
-                                Reason
-                                <select
-                                  value={result.reason}
-                                  onChange={(event) =>
-                                    updateMissingPlayerResult(raceIndex, resultIndex, {
-                                      reason: event.target
-                                        .value as RaceDraft["missingPlayerResults"][number]["reason"],
-                                    })
-                                  }
-                                  className={inputClass}
-                                >
-                                  <option value="short_roster">Started with four players</option>
-                                  <option value="unreplaced_disconnect">
-                                    Disconnect/sub not replaced
-                                  </option>
-                                  <option value="unknown">Unknown / legacy source</option>
-                                </select>
-                              </label>
-                              <label className={smallLabel}>
-                                Points
-                                <input
-                                  type="number"
-                                  min={0}
-                                  value={result.score}
-                                  onChange={(event) =>
-                                    updateMissingPlayerResult(raceIndex, resultIndex, {
-                                      score: Number(event.target.value),
-                                    })
-                                  }
-                                  className={inputClass}
-                                />
-                              </label>
-                              <div className="flex flex-wrap items-end gap-1 sm:col-span-4">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    applyMissingPlayerResult(raceIndex, resultIndex, "all")
-                                  }
-                                  className="rounded border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold hover:bg-white/10"
-                                >
-                                  Apply to all races
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    applyMissingPlayerResult(raceIndex, resultIndex, "remaining")
-                                  }
-                                  className="rounded border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold hover:bg-white/10"
-                                >
-                                  Apply from this race onward
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => removeMissingPlayerResult(raceIndex, resultIndex)}
-                                  className="ml-auto px-3 py-2 text-sm text-red-300 hover:bg-red-950/40"
-                                >
-                                  Remove
-                                </button>
+                              <div className="mb-2">
+                                <span className="text-sm font-semibold text-gray-200">
+                                  {cardDisplayName}
+                                </span>
+                              </div>
+                              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-[11rem_repeat(4,minmax(0,1fr))_auto]">
+                                <label className={smallLabel}>
+                                  Friend code
+                                  {scrimmage ? " (optional)" : null}
+                                  <input
+                                    defaultValue={code.startsWith("NEW-") ? "" : code}
+                                    onBlur={(e) =>
+                                      renamePlayer(teamKey, code, e.target.value.trim())
+                                    }
+                                    className={inputClass}
+                                    placeholder="0000-0000-0000"
+                                  />
+                                </label>
+                                {(["lounge_name", "table_name", "mii_name", "flag"] as const).map(
+                                  (field) => (
+                                    <label key={field} className={smallLabel}>
+                                      {field.replace("_", " ")}
+                                      <input
+                                        value={String(player[field] ?? "")}
+                                        onChange={(e) =>
+                                          updatePlayer(teamKey, code, (current) => ({
+                                            ...current,
+                                            [field]: e.target.value,
+                                          }))
+                                        }
+                                        className={inputClass}
+                                      />
+                                    </label>
+                                  )
+                                )}
+                                <div className="mt-5 grid gap-1 lg:row-span-2">
+                                  <button
+                                    type="button"
+                                    title="Remove player"
+                                    onClick={() => removePlayer(teamKey, code)}
+                                    className="h-10 px-3 text-red-300 hover:bg-red-950/40"
+                                  >
+                                    Remove
+                                  </button>
+                                  <details className="relative">
+                                    <summary className="flex h-10 cursor-pointer list-none items-center justify-center px-3 text-blue-300 hover:bg-blue-950/40">
+                                      Change Team
+                                    </summary>
+                                    <div className="absolute right-0 z-20 mt-1 min-w-36 rounded border border-white/15 bg-zinc-950 p-1 shadow-xl">
+                                      {Object.entries(match.teams ?? {})
+                                        .filter(([targetTeamKey]) => targetTeamKey !== teamKey)
+                                        .map(([targetTeamKey, targetTeam]) => (
+                                          <button
+                                            key={targetTeamKey}
+                                            type="button"
+                                            onClick={() => movePlayer(key, targetTeamKey)}
+                                            className="block w-full rounded px-3 py-2 text-left text-sm text-gray-200 hover:bg-white/10"
+                                          >
+                                            {teamTag(targetTeamKey, targetTeam)}
+                                          </button>
+                                        ))}
+                                    </div>
+                                  </details>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-3 text-sm sm:col-span-2 lg:col-span-5">
+                                  {state?.status === "checking" ? (
+                                    <span className="text-gray-400">Checking database…</span>
+                                  ) : null}
+                                  {duplicatePlayerLabel ? (
+                                    <span className="text-red-300">
+                                      Duplicate player: this resolves to the same database player as{" "}
+                                      {duplicatePlayerLabel}.
+                                    </span>
+                                  ) : state?.status === "confirmed" ? (
+                                    <span className="text-emerald-300">
+                                      Confirmed:{" "}
+                                      {state.identity?.canonical_name ||
+                                        `Player ${state.identity?.player_id}`}
+                                    </span>
+                                  ) : null}
+                                  {state?.status === "new" && (
+                                    <span className="text-amber-300">
+                                      {approvedPlayerEntry
+                                        ? proposedPlayerEntry.kind ===
+                                          "existing_player_new_friend_code"
+                                          ? `Approved for player ID ${proposedPlayerEntry.proposed_player_id}`
+                                          : "Approved as a new player"
+                                        : state.message || "New friend code: approval required"}
+                                    </span>
+                                  )}
+                                  {state?.status === "conflict" && (
+                                    <span className="text-red-300">{state.message}</span>
+                                  )}
+                                  {!unaccounted && isFfa(match.format) && (
+                                    <label className="flex items-center gap-2">
+                                      Player penalty
+                                      <input
+                                        type="number"
+                                        value={player.penalties ?? 0}
+                                        onChange={(e) =>
+                                          updatePlayer(teamKey, code, (current) => ({
+                                            ...current,
+                                            penalties: Number(e.target.value) || 0,
+                                          }))
+                                        }
+                                        className="w-20 rounded border border-white/15 bg-black/40 p-1"
+                                      />
+                                    </label>
+                                  )}
+                                  {!isFfa(match.format) && (player.penalties ?? 0) !== 0 && (
+                                    <span className="text-amber-300">
+                                      Legacy player penalty: {player.penalties}
+                                    </span>
+                                  )}
+                                </div>
                               </div>
                             </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                    <div
-                      onDragOver={(event) => event.preventDefault()}
-                      onDrop={() => {
-                        if (draggedPlayer) removePlayerFromRace(raceIndex, draggedPlayer);
-                        setDraggedPlayer(null);
-                      }}
-                      className="mb-4 min-h-[6rem] border border-dashed border-white/20 bg-black/20 p-3"
-                    >
-                      <p className="mb-2 text-xs font-semibold uppercase text-gray-400">
-                        Player Pool
-                      </p>
-                      <div className="flex flex-wrap gap-2">
-                        {players
-                          .filter((player) => !assigned.has(player.playerKey))
-                          .map(({ playerKey, teamKey }) => (
-                            <button
-                              key={playerKey}
-                              type="button"
-                              draggable
-                              onDragStart={() => setDraggedPlayer(playerKey)}
-                              onDragEnd={() => setDraggedPlayer(null)}
-                              onClick={() => {
-                                const empty = race.placements.findIndex((slot) => !slot);
-                                if (empty >= 0) assignPlayer(raceIndex, empty, playerKey);
-                              }}
-                              style={{ borderColor: teamColor(match.teams?.[teamKey] ?? {}) }}
-                              className="min-w-[8rem] cursor-grab rounded border-2 bg-zinc-900 px-3 py-2 text-center text-sm active:cursor-grabbing"
-                            >
-                              {displayName(playerKey)}
-                            </button>
-                          ))}
+                          );
+                        })}
                       </div>
-                    </div>
-                    <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
-                      {race.placements.map((placement, positionIndex) => (
-                        <div
-                          key={positionIndex}
-                          draggable={Boolean(placement)}
-                          onDragStart={() => {
-                            if (placement) setDraggedPlayer(placement.playerKey);
-                          }}
-                          onDragEnd={() => setDraggedPlayer(null)}
-                          onDragOver={(e) => e.preventDefault()}
-                          onDrop={() => {
-                            if (draggedPlayer)
-                              assignPlayer(raceIndex, positionIndex, draggedPlayer);
-                            setDraggedPlayer(null);
-                          }}
-                          className={`grid min-h-[7.5rem] grid-cols-[3rem_1fr] border border-white/10 bg-zinc-900/70 ${placement ? "cursor-grab active:cursor-grabbing" : ""}`}
-                        >
-                          <div className="flex flex-col items-center justify-center border-r border-white/10">
-                            <strong>{positionIndex + 1}</strong>
-                            <span className="text-sm text-blue-300">
-                              {scoreForPosition(positionIndex + 1, race.roomSize)} pts
-                            </span>
-                          </div>
-                          <div
-                            className={`flex flex-col gap-2 p-2 ${placement ? "justify-evenly" : ""}`}
+                    ) : null}
+                    {unaccounted ? (
+                      <UnaccountedScoreEntry
+                        match={match}
+                        team={team}
+                        updatePlayer={(fc, update) => updatePlayer(teamKey, fc, update)}
+                        updateTeam={(update) => updateTeam(teamKey, update)}
+                      />
+                    ) : null}
+                    {!specialResult &&
+                    resolvedTeam &&
+                    ((fixture && !selectionMessage) ||
+                      (leagueValid && seasonValid && divisionValid)) ? (
+                      <TeamRosterPool
+                        eligiblePlayers={
+                          fixture &&
+                          (fixture.slot.roster ?? [])
+                            .filter((p) => p.entry === resolvedTeam.team_season_entry_id)
+                            .map((p) => ({
+                              player_id: p.player_id,
+                              player_season_entry_id: p.registration_id,
+                              canonical_name: p.name,
+                              friend_code: p.code,
+                              friend_codes: [p.code],
+                              lounge_name: null,
+                              mii_name: null,
+                              flag: null,
+                            }))
+                        }
+                        key={`${match.league}:${match.season}:${match.division}:${resolvedTeam.team_season_entry_id}`}
+                        league={match.league ?? ""}
+                        season={match.season ?? ""}
+                        division={match.division ?? ""}
+                        teamId={resolvedTeam.team_id}
+                        teamSeasonEntryId={resolvedTeam.team_season_entry_id}
+                        currentFriendCodes={configuredFriendCodes}
+                        currentPlayerIds={configuredPlayerIds}
+                        onAdd={(player) => addRosterPlayer(teamKey, player)}
+                        onErrorChange={(message) =>
+                          setLookupIssue(
+                            `roster:${teamKey}`,
+                            message ? { level: "error", message } : null
+                          )
+                        }
+                      />
+                    ) : null}
+                    {!specialResult ? (
+                      <button
+                        type="button"
+                        onClick={() => addPlayer(teamKey)}
+                        className="mt-4 rounded-md border border-white/20 bg-white/10 px-4 py-2 font-semibold"
+                      >
+                        Add Player
+                      </button>
+                    ) : null}
+                  </article>
+                );
+              })}
+            </div>
+            <datalist id="team-scope-options">
+              {availableTeams.flatMap((team) => [
+                <option key={`${team.team_id}-tag-${team.clan_tag}`} value={team.clan_tag}>
+                  {team.display_name || team.canonical_name}
+                </option>,
+                <option key={`${team.team_id}-name-${team.display_name}`} value={team.display_name}>
+                  {team.clan_tag}
+                </option>,
+              ])}
+            </datalist>
+          </section>
+          {!specialResult && !unaccounted ? (
+            <section className="mb-5 rounded-lg border border-white/10 bg-zinc-950/85 p-4 shadow-2xl">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-xl font-bold">Race Entry</h2>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setRaceView("one")}
+                    className={`rounded px-3 py-2 ${raceView === "one" ? "bg-blue-500" : "bg-white/10"}`}
+                  >
+                    One Race
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRaceView("all")}
+                    className={`rounded px-3 py-2 ${raceView === "all" ? "bg-blue-500" : "bg-white/10"}`}
+                  >
+                    All Races
+                  </button>
+                </div>
+              </div>
+              {raceView === "one" && (
+                <div className="mb-4 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] justify-items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={activeRace === 0}
+                    onClick={() => setActiveRace((r) => r - 1)}
+                    className="justify-self-start rounded bg-white/10 px-3 py-2 disabled:opacity-30"
+                  >
+                    Previous
+                  </button>
+                  <select
+                    aria-label="Race selection"
+                    value={activeRace}
+                    onChange={(e) => setActiveRace(Number(e.target.value))}
+                    className="rounded border border-white/15 bg-zinc-900 px-4 py-2"
+                  >
+                    {races.map((race, index) => (
+                      <option key={index} value={index}>
+                        Race {race.raceNumber}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={activeRace === races.length - 1}
+                    onClick={() => setActiveRace((r) => r + 1)}
+                    className="justify-self-end rounded bg-white/10 px-3 py-2 disabled:opacity-30"
+                  >
+                    Next
+                  </button>
+                </div>
+              )}
+              <TrackSuggestions id="track-options" catalog={trackFieldCatalog} />
+              <div className="space-y-5">
+                {raceIndexes.map((raceIndex) => {
+                  const race = races[raceIndex];
+                  const assigned = new Set([
+                    ...race.placements.flatMap((placement) =>
+                      placement ? [placement.playerKey] : []
+                    ),
+                    ...race.unplacedResults.map((result) => result.playerKey),
+                  ]);
+                  const uploaderPreference =
+                    resultsImport?.index === raceIndex && resultsImport.race === race
+                      ? resultsImport.open
+                      : undefined;
+                  const uploaderOpen =
+                    !bulkOpen &&
+                    Boolean(players.length) &&
+                    (uploaderPreference ??
+                      (!explicitlyOpenedUploader &&
+                        raceIndex === activeRace &&
+                        !race.placements.some(Boolean)));
+                  const uploaderId = `race-image-extraction-${raceIndex}`;
+                  return (
+                    <article key={raceIndex} className="border border-white/10 bg-black/25 p-4">
+                      <div className="mb-4 grid gap-3 sm:grid-cols-[7rem_minmax(0,1fr)_10rem] lg:grid-cols-[7rem_minmax(12rem,1fr)_10rem_auto]">
+                        <label className={smallLabel}>
+                          Race number
+                          <input
+                            key={race.raceNumber}
+                            type="number"
+                            min={1}
+                            max={races.length}
+                            step={1}
+                            defaultValue={race.raceNumber}
+                            onBlur={(event) => {
+                              const input = event.currentTarget;
+                              const nextNumber = input.valueAsNumber;
+                              input.value = String(race.raceNumber);
+                              moveRace(raceIndex, nextNumber);
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") event.currentTarget.blur();
+                            }}
+                            className={inputClass}
+                          />
+                        </label>
+                        <RaceTrackField
+                          raceNumber={race.raceNumber}
+                          value={race.trackName}
+                          catalog={trackFieldCatalog}
+                          listId="track-options"
+                          onChange={(value) => updateRaceTrack(raceIndex, value)}
+                        />
+                        <label className={smallLabel}>
+                          Room size
+                          <select
+                            value={race.roomSize}
+                            onChange={(e) => setRoomSize(raceIndex, Number(e.target.value))}
+                            className={inputClass}
                           >
+                            {Object.keys(SCORE_TABLES).map((size) => (
+                              <option key={size}>{size}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <div className="flex flex-wrap items-center justify-end gap-3 self-start sm:col-span-3 lg:col-span-1 lg:mt-5">
+                          <span className="text-sm text-gray-300">
+                            {race.placements.filter(Boolean).length} / {race.roomSize} placed
+                            {race.unplacedResults.length
+                              ? `; ${race.unplacedResults.length} DC award`
+                              : ""}
+                            {race.missingPlayerResults.length
+                              ? `; ${race.missingPlayerResults.length} team missing`
+                              : ""}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={!race.placements.some(Boolean)}
+                            onClick={() =>
+                              setRace(raceIndex, (current) => ({
+                                ...current,
+                                placements: Array(current.roomSize).fill(null),
+                              }))
+                            }
+                            className="rounded-md border border-red-400/30 bg-red-950/30 px-3 py-2 text-sm font-semibold leading-4 text-red-200 hover:bg-red-950/50 disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            Clear all positions
+                          </button>
+                        </div>
+                      </div>
+                      <div className="mb-4 flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => insertRace(raceIndex, "before")}
+                          className="rounded-md border border-white/15 bg-white/10 px-3 py-2 text-sm font-semibold hover:bg-white/15"
+                        >
+                          Insert race before
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => insertRace(raceIndex, "after")}
+                          className="rounded-md border border-white/15 bg-white/10 px-3 py-2 text-sm font-semibold hover:bg-white/15"
+                        >
+                          Insert race after
+                        </button>
+                        <button
+                          type="button"
+                          disabled={races.length <= 1}
+                          onClick={() => deleteRace(raceIndex)}
+                          className="rounded-md border border-red-400/30 bg-red-950/30 px-3 py-2 text-sm font-semibold text-red-200 hover:bg-red-950/50 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          Delete race
+                        </button>
+                        <div className="ml-auto flex flex-wrap justify-end gap-2">
+                          <button
+                            type="button"
+                            disabled={previewLoading || commitLoading || !players.length}
+                            onClick={() => {
+                              setExtractionResult(undefined);
+                              setResultsImport(undefined);
+                              setBulkOpen(true);
+                            }}
+                            className="rounded-md border border-blue-300/40 bg-blue-900/40 px-3 py-2 text-sm font-semibold text-blue-100 hover:bg-blue-900/60 disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            Bulk Extraction
+                          </button>
+                          <button
+                            type="button"
+                            aria-expanded={uploaderOpen}
+                            aria-controls={uploaderOpen ? uploaderId : undefined}
+                            disabled={
+                              !uploaderOpen && (previewLoading || commitLoading || !players.length)
+                            }
+                            title={
+                              !players.length
+                                ? "Add players before importing a race image."
+                                : undefined
+                            }
+                            onClick={() => {
+                              setExtractionResult(undefined);
+                              setResultsImport({ index: raceIndex, race, open: !uploaderOpen });
+                            }}
+                            className="rounded-md border border-blue-300/40 bg-blue-900/40 px-3 py-2 text-sm font-semibold text-blue-100 hover:bg-blue-900/60 disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            {uploaderOpen ? "Hide image uploader" : "Extract from Image"}
+                          </button>
+                        </div>
+                      </div>
+                      {uploaderOpen && (
+                        <ImageExtractionUploader
+                          id={uploaderId}
+                          label={`Image extraction for Race ${race.raceNumber}`}
+                          {...resultsImageCopy}
+                          path={resultsImportPath}
+                          focusOnMount={uploaderPreference === true}
+                          blocked={previewLoading || commitLoading}
+                          scanImage={(file, signal) =>
+                            scanResultsImage(file, extractionRoster, race.roomSize, signal)
+                          }
+                          onExtracted={(rows) => {
+                            const result = applyRaceImage(raceIndex, race, rows);
+                            setExtractionResult(result);
+                            setResultsImport({ index: raceIndex, race: result.race, open: false });
+                          }}
+                        />
+                      )}
+                      {extractionResult?.race === race && (
+                        <p role="status" className="mb-3 text-sm text-gray-300">
+                          {extractionResult.added
+                            ? `Added ${extractionResult.added} ${extractionResult.added === 1 ? "placement" : "placements"} from the image.`
+                            : "No new placements were added."}
+                        </p>
+                      )}
+                      <div className="mb-4 border border-amber-400/30 bg-amber-950/25 p-3">
+                        <div className="mb-2 flex flex-wrap items-end justify-between gap-3">
+                          <div>
+                            <p className="text-xs font-semibold uppercase text-amber-200">
+                              Player Disconnect: Points Without Placement
+                            </p>
+                            <p className="mt-1 text-xs text-amber-100/80">
+                              Use this when a configured player misses the finish but receives
+                              disconnection points.
+                            </p>
+                          </div>
+                          <label className={smallLabel}>
+                            Add disconnected player
                             <select
-                              aria-label={`Player in position ${positionIndex + 1}`}
-                              value={placement?.playerKey ?? ""}
-                              onChange={(e) =>
-                                e.target.value
-                                  ? assignPlayer(raceIndex, positionIndex, e.target.value)
-                                  : setRace(raceIndex, (current) => ({
-                                      ...current,
-                                      placements: current.placements.map((slot, index) =>
-                                        index === positionIndex ? null : slot
-                                      ),
-                                    }))
+                              value=""
+                              onChange={(event) =>
+                                addDisconnectedPlayerResult(raceIndex, event.target.value)
                               }
-                              className="w-full rounded border border-white/15 bg-black/40 p-2 text-sm"
+                              className={inputClass}
                             >
                               <option value="">Select player</option>
                               {players
-                                .filter(
-                                  (player) =>
-                                    !assigned.has(player.playerKey) ||
-                                    player.playerKey === placement?.playerKey
-                                )
+                                .filter((player) => !assigned.has(player.playerKey))
                                 .map((player) => (
                                   <option key={player.playerKey} value={player.playerKey}>
                                     {displayName(player.playerKey)}
                                   </option>
                                 ))}
                             </select>
-                            {placement && (
-                              <div className="grid grid-cols-[1fr_1fr_auto] items-center gap-1">
+                          </label>
+                        </div>
+                        {race.unplacedResults.length > 0 && (
+                          <div className="space-y-2">
+                            {race.unplacedResults.map((result) => (
+                              <div
+                                key={result.playerKey}
+                                className="grid gap-2 border border-amber-300/20 bg-black/20 px-3 py-2 text-sm sm:grid-cols-[minmax(12rem,1fr)_8rem_auto]"
+                              >
+                                <span className="self-center">
+                                  <strong>{displayName(result.playerKey)}</strong> has no finishing
+                                  position.
+                                </span>
+                                <label className={smallLabel}>
+                                  DC points
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={15}
+                                    value={result.score}
+                                    onChange={(event) =>
+                                      updateDisconnectedPlayerResult(
+                                        raceIndex,
+                                        result.playerKey,
+                                        Number(event.target.value)
+                                      )
+                                    }
+                                    className={inputClass}
+                                  />
+                                </label>
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    setRace(raceIndex, (current) => ({
-                                      ...current,
-                                      placements: current.placements.map((slot, index) =>
-                                        index === positionIndex && slot
-                                          ? { ...slot, role: "runner" }
-                                          : slot
-                                      ),
-                                    }))
-                                  }
-                                  className={`rounded px-2 py-1 text-xs ${placement.role === "runner" ? "bg-blue-500" : "bg-white/10"}`}
+                                  onClick={() => releaseUnplacedResult(raceIndex, result.playerKey)}
+                                  className="self-end rounded-md border border-amber-300/30 px-3 py-2 text-xs font-semibold text-amber-100 hover:bg-amber-900/30"
                                 >
-                                  Runner
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setRace(raceIndex, (current) => ({
-                                      ...current,
-                                      placements: current.placements.map((slot, index) =>
-                                        index === positionIndex && slot
-                                          ? { ...slot, role: "bagger" }
-                                          : slot
-                                      ),
-                                    }))
-                                  }
-                                  className={`rounded px-2 py-1 text-xs ${placement.role === "bagger" ? "bg-amber-500 text-black" : "bg-white/10"}`}
-                                >
-                                  Bagger
-                                </button>
-                                <button
-                                  type="button"
-                                  title="Clear position"
-                                  onClick={() =>
-                                    setRace(raceIndex, (current) => ({
-                                      ...current,
-                                      placements: current.placements.map((slot, index) =>
-                                        index === positionIndex ? null : slot
-                                      ),
-                                    }))
-                                  }
-                                  className="px-2 text-red-300"
-                                >
-                                  Clear
+                                  Release to player pool
                                 </button>
                               </div>
-                            )}
+                            ))}
                           </div>
-                        </div>
-                      ))}
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          </section>
-        ) : null}
-        {!specialResult && (!unaccounted || scrimmage) && <LiveMatchTable compiled={compiled} />}
-        {!fixture && (
-          <>
-            {" "}
-            <section className="grid gap-5 lg:grid-cols-2">
-              <section
-                aria-label="Validation"
-                className="rounded-lg border border-white/10 bg-zinc-950/85 p-4"
-              >
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-xl font-bold">Validation</h2>
-                    <p className="mt-1 text-sm text-gray-300">
-                      {displayedErrorCount} errors / {displayedIssues.length - displayedErrorCount}{" "}
-                      warnings
-                    </p>
-                  </div>
-                  {!(editMatchId && commitResult) ? (
-                    <button
-                      type="button"
-                      disabled={
-                        scrimmage ||
-                        previewLoading ||
-                        (Boolean(editMatchId) && !sourceFingerprint) ||
-                        identityChecksPending ||
-                        membershipStatus === "loading" ||
-                        playoffContextStatus === "loading" ||
-                        errorCount > 0 ||
-                        Boolean(commitResult)
-                      }
-                      onClick={requestTablePreview}
-                      className={reviewButtonClass}
-                    >
-                      {reviewButtonLabel}
-                    </button>
-                  ) : null}
-                </div>
-                {scrimmage ? (
-                  <p className="mb-3 text-sm text-gray-300">
-                    Scrimmage tables are available in the Live Match Table. Review and upload are
-                    disabled.
-                  </p>
-                ) : errorCount > 0 ? (
-                  <p className="mb-3 text-sm font-semibold text-red-300">
-                    Resolve all errors before reviewing this match for upload.
-                  </p>
-                ) : null}
-                <div className="max-h-96 space-y-2 overflow-auto">
-                  {displayedIssues.length === 0 ? (
-                    <p className="text-emerald-300">
-                      {scrimmage ? "No validation issues." : "Ready to review and upload."}
-                    </p>
-                  ) : (
-                    displayedIssues.map((issue, index) => (
-                      <p
-                        key={index}
-                        className={`border p-2 text-sm ${issue.level === "error" ? "border-red-500/30 bg-red-950/30 text-red-200" : "border-amber-500/30 bg-amber-950/30 text-amber-200"}`}
-                      >
-                        <strong className="uppercase">{issue.level}</strong> {issue.message}
-                      </p>
-                    ))
-                  )}
-                </div>
-              </section>
-              <details className="rounded-lg border border-white/10 bg-zinc-950/85 p-4">
-                <summary className="cursor-pointer text-xl font-bold">
-                  Generated JSON Preview
-                </summary>
-                <pre className="mt-3 max-h-96 overflow-auto whitespace-pre-wrap text-xs text-gray-300">
-                  {JSON.stringify(compiled, null, 2)}
-                </pre>
-              </details>
-            </section>
-            {!scrimmage && (tablePreview || previewError) && (
-              <section
-                ref={previewSection}
-                className="mt-5 scroll-mt-4 rounded-lg border border-white/10 bg-zinc-950/85 p-4 shadow-2xl"
-              >
-                <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-xl font-bold">Match Table Preview</h2>
-                    {tablePreview?.review_notes && (
-                      <p className="mt-1 text-sm text-amber-300">{tablePreview.review_notes}</p>
-                    )}
-                    {previewMetadata && (
-                      <p className="mt-1 break-all text-sm text-gray-300">
-                        Archive destination:{" "}
-                        <strong className="text-white">{previewMetadata.archive_path}</strong>
-                      </p>
-                    )}
-                  </div>
-                  {tablePreview && (
-                    <div className="flex flex-wrap gap-2">
-                      {tablePreview.score_source !== "unaccounted" && (
-                        <MatchTableControls
-                          settings={tableSettings}
-                          setSettings={setTableSettings}
-                        />
-                      )}
-                      <LorenziTableButton
-                        source={{
-                          match: tablePreview,
-                          title: tablePreview.label,
-                          resultType: tablePreview.result_type,
-                        }}
-                      />
-                    </div>
-                  )}
-                </div>
-                {previewError && (
-                  <p className="border border-red-500/30 bg-red-950/30 p-3 text-red-200">
-                    {previewError}
-                  </p>
-                )}
-                {commitError && (
-                  <p className="mb-4 border border-red-500/30 bg-red-950/30 p-3 text-red-200">
-                    {commitError}
-                  </p>
-                )}
-                {commitResult && (
-                  <div className="mb-4 border border-emerald-400/35 bg-emerald-950/25 p-3 text-emerald-100">
-                    <p className="font-bold">{commitResult.message}</p>
-                    <p className="mt-1 text-sm">
-                      Match ID {commitResult.match_id} · {commitResult.archive_path}
-                    </p>
-                    {editMatchId ? (
-                      <div className="mt-3 flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          disabled={editReloading}
-                          onClick={() => void reloadEditedMatch()}
-                          className="rounded bg-emerald-500 px-4 py-2 font-bold text-black hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                          {editReloading ? "Reloading…" : "Edit this match again"}
-                        </button>
-                        <Link
-                          to={`/admin/database?league=${encodeURIComponent(league)}`}
-                          className="rounded border border-white/20 px-4 py-2 font-semibold text-white hover:bg-white/10"
-                        >
-                          Return to Database Management
-                        </Link>
+                        )}
                       </div>
-                    ) : null}
-                  </div>
-                )}
-                {submissionReceipt && (
-                  <div className="mb-4 border border-blue-400/35 bg-blue-950/35 p-3 text-blue-100">
-                    <p className="font-bold">Submitted for administrator review.</p>
-                    <p className="mt-1 text-sm">
-                      Save receipt <strong>{submissionReceipt.receipt}</strong> to check its status.
+                      <div className="mb-4 border border-white/10 bg-black/20 p-3">
+                        <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
+                          <div>
+                            <p className="text-xs font-semibold uppercase text-gray-300">
+                              Team Missing Player
+                            </p>
+                            <p className="mt-1 text-xs text-gray-400">
+                              Use this when a team starts short or continues short after an
+                              unreplaced disconnect. This result does not occupy a finishing
+                              position.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => addMissingPlayerResult(raceIndex)}
+                            className="rounded-md border border-white/15 bg-white/10 px-3 py-2 text-sm font-semibold hover:bg-white/15"
+                          >
+                            Add missing player points
+                          </button>
+                        </div>
+                        {race.missingPlayerResults.length > 0 && (
+                          <div className="space-y-2">
+                            {race.missingPlayerResults.map((result, resultIndex) => (
+                              <div
+                                key={resultIndex}
+                                className="grid gap-2 border border-white/10 bg-zinc-900/60 p-2 sm:grid-cols-[minmax(10rem,1fr)_minmax(13rem,1fr)_8rem_auto]"
+                              >
+                                <label className={smallLabel}>
+                                  Team
+                                  <select
+                                    value={result.teamKey}
+                                    onChange={(event) =>
+                                      updateMissingPlayerResult(raceIndex, resultIndex, {
+                                        teamKey: event.target.value,
+                                      })
+                                    }
+                                    className={inputClass}
+                                  >
+                                    {Object.entries(match.teams ?? {}).map(([teamKey, team]) => (
+                                      <option key={teamKey} value={teamKey}>
+                                        {teamTag(teamKey, team)}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+                                <label className={smallLabel}>
+                                  Reason
+                                  <select
+                                    value={result.reason}
+                                    onChange={(event) =>
+                                      updateMissingPlayerResult(raceIndex, resultIndex, {
+                                        reason: event.target
+                                          .value as RaceDraft["missingPlayerResults"][number]["reason"],
+                                      })
+                                    }
+                                    className={inputClass}
+                                  >
+                                    <option value="short_roster">Started with four players</option>
+                                    <option value="unreplaced_disconnect">
+                                      Disconnect/sub not replaced
+                                    </option>
+                                    <option value="unknown">Unknown / legacy source</option>
+                                  </select>
+                                </label>
+                                <label className={smallLabel}>
+                                  Points
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    value={result.score}
+                                    onChange={(event) =>
+                                      updateMissingPlayerResult(raceIndex, resultIndex, {
+                                        score: Number(event.target.value),
+                                      })
+                                    }
+                                    className={inputClass}
+                                  />
+                                </label>
+                                <div className="flex flex-wrap items-end gap-1 sm:col-span-4">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      applyMissingPlayerResult(raceIndex, resultIndex, "all")
+                                    }
+                                    className="rounded border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold hover:bg-white/10"
+                                  >
+                                    Apply to all races
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      applyMissingPlayerResult(raceIndex, resultIndex, "remaining")
+                                    }
+                                    className="rounded border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold hover:bg-white/10"
+                                  >
+                                    Apply from this race onward
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      removeMissingPlayerResult(raceIndex, resultIndex)
+                                    }
+                                    className="ml-auto px-3 py-2 text-sm text-red-300 hover:bg-red-950/40"
+                                  >
+                                    Remove
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      <div
+                        onDragOver={(event) => event.preventDefault()}
+                        onDrop={() => {
+                          if (draggedPlayer) removePlayerFromRace(raceIndex, draggedPlayer);
+                          setDraggedPlayer(null);
+                        }}
+                        className="mb-4 min-h-[6rem] border border-dashed border-white/20 bg-black/20 p-3"
+                      >
+                        <p className="mb-2 text-xs font-semibold uppercase text-gray-400">
+                          Player Pool
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          {players
+                            .filter((player) => !assigned.has(player.playerKey))
+                            .map(({ playerKey, teamKey }) => (
+                              <button
+                                key={playerKey}
+                                type="button"
+                                draggable
+                                onDragStart={() => setDraggedPlayer(playerKey)}
+                                onDragEnd={() => setDraggedPlayer(null)}
+                                onClick={() => {
+                                  const empty = race.placements.findIndex((slot) => !slot);
+                                  if (empty >= 0) assignPlayer(raceIndex, empty, playerKey);
+                                }}
+                                style={{ borderColor: teamColor(match.teams?.[teamKey] ?? {}) }}
+                                className="min-w-[8rem] cursor-grab rounded border-2 bg-zinc-900 px-3 py-2 text-center text-sm active:cursor-grabbing"
+                              >
+                                {displayName(playerKey)}
+                              </button>
+                            ))}
+                        </div>
+                      </div>
+                      <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
+                        {race.placements.map((placement, positionIndex) => (
+                          <div
+                            key={positionIndex}
+                            draggable={Boolean(placement)}
+                            onDragStart={() => {
+                              if (placement) setDraggedPlayer(placement.playerKey);
+                            }}
+                            onDragEnd={() => setDraggedPlayer(null)}
+                            onDragOver={(e) => e.preventDefault()}
+                            onDrop={() => {
+                              if (draggedPlayer)
+                                assignPlayer(raceIndex, positionIndex, draggedPlayer);
+                              setDraggedPlayer(null);
+                            }}
+                            className={`grid min-h-[7.5rem] grid-cols-[3rem_1fr] border border-white/10 bg-zinc-900/70 ${placement ? "cursor-grab active:cursor-grabbing" : ""}`}
+                          >
+                            <div className="flex flex-col items-center justify-center border-r border-white/10">
+                              <strong>{positionIndex + 1}</strong>
+                              <span className="text-sm text-blue-300">
+                                {scoreForPosition(positionIndex + 1, race.roomSize)} pts
+                              </span>
+                            </div>
+                            <div
+                              className={`flex flex-col gap-2 p-2 ${placement ? "justify-evenly" : ""}`}
+                            >
+                              <select
+                                aria-label={`Player in position ${positionIndex + 1}`}
+                                value={placement?.playerKey ?? ""}
+                                onChange={(e) =>
+                                  e.target.value
+                                    ? assignPlayer(raceIndex, positionIndex, e.target.value)
+                                    : setRace(raceIndex, (current) => ({
+                                        ...current,
+                                        placements: current.placements.map((slot, index) =>
+                                          index === positionIndex ? null : slot
+                                        ),
+                                      }))
+                                }
+                                className="w-full rounded border border-white/15 bg-black/40 p-2 text-sm"
+                              >
+                                <option value="">Select player</option>
+                                {players
+                                  .filter(
+                                    (player) =>
+                                      !assigned.has(player.playerKey) ||
+                                      player.playerKey === placement?.playerKey
+                                  )
+                                  .map((player) => (
+                                    <option key={player.playerKey} value={player.playerKey}>
+                                      {displayName(player.playerKey)}
+                                    </option>
+                                  ))}
+                              </select>
+                              {placement && (
+                                <div className="grid grid-cols-[1fr_1fr_auto] items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setRace(raceIndex, (current) => ({
+                                        ...current,
+                                        placements: current.placements.map((slot, index) =>
+                                          index === positionIndex && slot
+                                            ? { ...slot, role: "runner" }
+                                            : slot
+                                        ),
+                                      }))
+                                    }
+                                    className={`rounded px-2 py-1 text-xs ${placement.role === "runner" ? "bg-blue-500" : "bg-white/10"}`}
+                                  >
+                                    Runner
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setRace(raceIndex, (current) => ({
+                                        ...current,
+                                        placements: current.placements.map((slot, index) =>
+                                          index === positionIndex && slot
+                                            ? { ...slot, role: "bagger" }
+                                            : slot
+                                        ),
+                                      }))
+                                    }
+                                    className={`rounded px-2 py-1 text-xs ${placement.role === "bagger" ? "bg-amber-500 text-black" : "bg-white/10"}`}
+                                  >
+                                    Bagger
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title="Clear position"
+                                    onClick={() =>
+                                      setRace(raceIndex, (current) => ({
+                                        ...current,
+                                        placements: current.placements.map((slot, index) =>
+                                          index === positionIndex ? null : slot
+                                        ),
+                                      }))
+                                    }
+                                    className="px-2 text-red-300"
+                                  >
+                                    Clear
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
+          ) : null}
+          {!specialResult && (!unaccounted || scrimmage) && <LiveMatchTable compiled={compiled} />}
+          <section className="grid gap-5 lg:grid-cols-2">
+            <section
+              aria-label="Validation"
+              className="rounded-lg border border-white/10 bg-zinc-950/85 p-4"
+            >
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-xl font-bold">Validation</h2>
+                  <p className="mt-1 text-sm text-gray-300">
+                    {displayedErrorCount} errors / {displayedIssues.length - displayedErrorCount}{" "}
+                    warnings
+                  </p>
+                </div>
+                {!(editMatchId && commitResult) ? (
+                  <button
+                    type={fixture ? "submit" : "button"}
+                    form={fixture ? "event-preview" : undefined}
+                    disabled={
+                      scrimmage ||
+                      previewLoading ||
+                      (Boolean(editMatchId) && !sourceFingerprint) ||
+                      (isEvent && (!tracksLoaded || !!selectionMessage)) ||
+                      identityChecksPending ||
+                      membershipStatus === "loading" ||
+                      playoffContextStatus === "loading" ||
+                      errorCount > 0 ||
+                      Boolean(commitResult)
+                    }
+                    onClick={fixture ? undefined : requestTablePreview}
+                    className={reviewButtonClass}
+                  >
+                    {reviewButtonLabel}
+                  </button>
+                ) : null}
+              </div>
+              {scrimmage ? (
+                <p className="mb-3 text-sm text-gray-300">
+                  Scrimmage tables are available in the Live Match Table. Review and upload are
+                  disabled.
+                </p>
+              ) : errorCount > 0 ? (
+                <p className="mb-3 text-sm font-semibold text-red-300">
+                  Resolve all errors before reviewing this match for upload.
+                </p>
+              ) : null}
+              <div className="max-h-96 space-y-2 overflow-auto">
+                {displayedIssues.length === 0 ? (
+                  <p className="text-emerald-300">
+                    {scrimmage ? "No validation issues." : "Ready to review and upload."}
+                  </p>
+                ) : (
+                  displayedIssues.map((issue, index) => (
+                    <p
+                      key={index}
+                      className={`border p-2 text-sm ${issue.level === "error" ? "border-red-500/30 bg-red-950/30 text-red-200" : "border-amber-500/30 bg-amber-950/30 text-amber-200"}`}
+                    >
+                      <strong className="uppercase">{issue.level}</strong> {issue.message}
                     </p>
+                  ))
+                )}
+              </div>
+            </section>
+            <details className="rounded-lg border border-white/10 bg-zinc-950/85 p-4">
+              <summary className="cursor-pointer text-xl font-bold">Generated JSON Preview</summary>
+              <pre className="mt-3 max-h-96 overflow-auto whitespace-pre-wrap text-xs text-gray-300">
+                {JSON.stringify(compiled, null, 2)}
+              </pre>
+            </details>
+          </section>
+          {fixture && !selectionMessage && (
+            <TournamentActions
+              fixture={fixture}
+              match={compiled}
+              admin={!!auth.session?.authenticated}
+              blocked={errorCount > 0 || identityChecksPending || !tracksLoaded}
+            />
+          )}
+          {!fixture && !scrimmage && (tablePreview || previewError) && (
+            <section
+              ref={previewSection}
+              className="mt-5 scroll-mt-4 rounded-lg border border-white/10 bg-zinc-950/85 p-4 shadow-2xl"
+            >
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-xl font-bold">Match Table Preview</h2>
+                  {tablePreview?.review_notes && (
+                    <p className="mt-1 text-sm text-amber-300">{tablePreview.review_notes}</p>
+                  )}
+                  {previewMetadata && (
+                    <p className="mt-1 break-all text-sm text-gray-300">
+                      Archive destination:{" "}
+                      <strong className="text-white">{previewMetadata.archive_path}</strong>
+                    </p>
+                  )}
+                </div>
+                {tablePreview && (
+                  <div className="flex flex-wrap gap-2">
+                    {tablePreview.score_source !== "unaccounted" && (
+                      <MatchTableControls settings={tableSettings} setSettings={setTableSettings} />
+                    )}
+                    <LorenziTableButton
+                      source={{
+                        match: tablePreview,
+                        title: tablePreview.label,
+                        resultType: tablePreview.result_type,
+                      }}
+                    />
                   </div>
                 )}
-                {tablePreview && previewMetadata && !commitResult && !submissionReceipt && (
-                  <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-y border-white/10 py-3">
-                    <div>
-                      <p className="font-semibold">
-                        Preview complete; its database transaction has been rolled back.
-                      </p>
-                      <p className="text-sm text-gray-400">
-                        {auth.session?.authenticated
-                          ? editMatchId
-                            ? "Saving reruns validation, replaces only match-owned records in one transaction, and archives the previous source."
-                            : reviewSubmissionId
-                              ? "Confirming reruns validation and commits the database before promoting the accepted archive object."
-                              : "Upload this match now, or submit it to the review queue without changing analytics."
-                          : "You can submit this cleaned JSON to the administrator review queue; it will not change analytics yet."}
-                      </p>
-                    </div>
-                    {issues.length > errorCount ? (
-                      <label className="w-full rounded border border-amber-300/25 bg-amber-950/25 p-3 text-sm text-amber-100">
-                        <input
-                          type="checkbox"
-                          checked={warningsAcknowledged}
-                          onChange={(event) => setWarningsAcknowledged(event.target.checked)}
-                          className="mr-2"
-                        />
-                        I reviewed and acknowledge the validation warnings above.
-                      </label>
-                    ) : null}
-                    <div className="flex flex-wrap gap-2">
+              </div>
+              {previewError && (
+                <p className="border border-red-500/30 bg-red-950/30 p-3 text-red-200">
+                  {previewError}
+                </p>
+              )}
+              {commitError && (
+                <p className="mb-4 border border-red-500/30 bg-red-950/30 p-3 text-red-200">
+                  {commitError}
+                </p>
+              )}
+              {commitResult && (
+                <div className="mb-4 border border-emerald-400/35 bg-emerald-950/25 p-3 text-emerald-100">
+                  <p className="font-bold">{commitResult.message}</p>
+                  <p className="mt-1 text-sm">
+                    Match ID {commitResult.match_id} · {commitResult.archive_path}
+                  </p>
+                  {editMatchId ? (
+                    <div className="mt-3 flex flex-wrap gap-2">
                       <button
                         type="button"
-                        onClick={discardPreview}
-                        className="rounded border border-white/15 px-4 py-2 font-semibold hover:bg-white/10"
+                        disabled={editReloading}
+                        onClick={() => void reloadEditedMatch()}
+                        className="rounded bg-emerald-500 px-4 py-2 font-bold text-black hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
                       >
-                        Discard preview
+                        {editReloading ? "Reloading…" : "Edit this match again"}
                       </button>
-                      {auth.session?.authenticated && !reviewSubmissionId && !editMatchId ? (
-                        <button
-                          type="button"
-                          disabled={
-                            commitLoading ||
-                            errorCount > 0 ||
-                            (issues.length > errorCount && !warningsAcknowledged)
-                          }
-                          onClick={submitForReview}
-                          className="rounded border border-blue-300/40 bg-blue-950/60 px-4 py-2 font-bold text-blue-100 hover:bg-blue-900/70 disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                          {commitAction === "review" ? "Submitting..." : "Submit to review queue"}
-                        </button>
-                      ) : null}
+                      <Link
+                        to={leaguePath("/admin/database")}
+                        className="rounded border border-white/20 px-4 py-2 font-semibold text-white hover:bg-white/10"
+                      >
+                        Return to Database Management
+                      </Link>
+                    </div>
+                  ) : null}
+                </div>
+              )}
+              {submissionReceipt && (
+                <div className="mb-4 border border-blue-400/35 bg-blue-950/35 p-3 text-blue-100">
+                  <p className="font-bold">Submitted for administrator review.</p>
+                  <p className="mt-1 text-sm">
+                    Save receipt <strong>{submissionReceipt.receipt}</strong> to check its status.
+                  </p>
+                </div>
+              )}
+              {tablePreview && previewMetadata && !commitResult && !submissionReceipt && (
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-y border-white/10 py-3">
+                  <div>
+                    <p className="font-semibold">
+                      Preview complete; its database transaction has been rolled back.
+                    </p>
+                    <p className="text-sm text-gray-400">
+                      {auth.session?.authenticated
+                        ? editMatchId
+                          ? "Saving reruns validation, replaces only match-owned records in one transaction, and archives the previous source."
+                          : reviewSubmissionId
+                            ? "Confirming reruns validation and commits the database before promoting the accepted archive object."
+                            : "Upload this match now, or submit it to the review queue without changing analytics."
+                        : "You can submit this cleaned JSON to the administrator review queue; it will not change analytics yet."}
+                    </p>
+                  </div>
+                  {issues.length > errorCount ? (
+                    <label className="w-full rounded border border-amber-300/25 bg-amber-950/25 p-3 text-sm text-amber-100">
+                      <input
+                        type="checkbox"
+                        checked={warningsAcknowledged}
+                        onChange={(event) => setWarningsAcknowledged(event.target.checked)}
+                        className="mr-2"
+                      />
+                      I reviewed and acknowledge the validation warnings above.
+                    </label>
+                  ) : null}
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={discardPreview}
+                      className="rounded border border-white/15 px-4 py-2 font-semibold hover:bg-white/10"
+                    >
+                      Discard preview
+                    </button>
+                    {auth.session?.authenticated && !reviewSubmissionId && !editMatchId ? (
                       <button
                         type="button"
                         disabled={
@@ -4233,102 +4460,112 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                           errorCount > 0 ||
                           (issues.length > errorCount && !warningsAcknowledged)
                         }
-                        onClick={
-                          auth.session?.authenticated === true ? confirmUpload : submitForReview
-                        }
-                        className="rounded bg-emerald-500 px-4 py-2 font-bold text-black hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
+                        onClick={submitForReview}
+                        className="rounded border border-blue-300/40 bg-blue-950/60 px-4 py-2 font-bold text-blue-100 hover:bg-blue-900/70 disabled:cursor-not-allowed disabled:opacity-40"
                       >
-                        {commitAction === "upload" ||
-                        (commitAction === "review" && !auth.session?.authenticated)
-                          ? commitAction === "review"
-                            ? "Submitting..."
-                            : "Uploading..."
-                          : auth.session?.authenticated
-                            ? editMatchId
-                              ? "Save match changes"
-                              : reviewSubmissionId
-                                ? "Accept reviewed match"
-                                : "Confirm upload"
-                            : "Submit for admin review"}
+                        {commitAction === "review" ? "Submitting..." : "Submit to review queue"}
                       </button>
-                    </div>
-                    {errorCount > 0 && (
-                      <p className="w-full text-sm text-red-300">
-                        Resolve all validation errors before uploading.
-                      </p>
-                    )}
+                    ) : null}
+                    <button
+                      type="button"
+                      disabled={
+                        commitLoading ||
+                        errorCount > 0 ||
+                        (issues.length > errorCount && !warningsAcknowledged)
+                      }
+                      onClick={
+                        auth.session?.authenticated === true ? confirmUpload : submitForReview
+                      }
+                      className="rounded bg-emerald-500 px-4 py-2 font-bold text-black hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      {commitAction === "upload" ||
+                      (commitAction === "review" && !auth.session?.authenticated)
+                        ? commitAction === "review"
+                          ? "Submitting..."
+                          : "Uploading..."
+                        : auth.session?.authenticated
+                          ? editMatchId
+                            ? "Save match changes"
+                            : reviewSubmissionId
+                              ? "Accept reviewed match"
+                              : "Confirm upload"
+                          : "Submit for admin review"}
+                    </button>
                   </div>
-                )}
-                {tablePreview && <EditorMatchTable match={tablePreview} settings={tableSettings} />}
-              </section>
-            )}
-            {canViewDatabaseLog ? (
-              <section className="mt-5 border border-white/10 bg-zinc-950/85 p-4 shadow-2xl">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-xl font-bold">Database Addition Log</h2>
-                    <p className="mt-1 text-sm text-gray-400">
-                      Committed additions and match edits only; previews and failed changes never
-                      appear.
+                  {errorCount > 0 && (
+                    <p className="w-full text-sm text-red-300">
+                      Resolve all validation errors before uploading.
                     </p>
-                  </div>
-                  <span
-                    className={`text-sm font-semibold ${additionStreamStatus === "live" ? "text-emerald-300" : "text-amber-300"}`}
-                  >
-                    {additionStreamStatus === "live"
-                      ? "Live"
-                      : additionStreamStatus === "connecting"
-                        ? "Connecting"
-                        : "Reconnecting"}
-                  </span>
-                </div>
-                <div className="mt-4 max-h-80 overflow-auto border-t border-white/10">
-                  {additionLogs.length === 0 ? (
-                    <p className="py-4 text-sm text-gray-400">
-                      No committed additions recorded yet.
-                    </p>
-                  ) : (
-                    additionLogs.map((entry) => (
-                      <div
-                        key={entry.id}
-                        className="grid gap-1 border-b border-white/10 py-2 text-sm sm:grid-cols-[6rem_10rem_1fr_15rem_auto] sm:items-center"
-                      >
-                        <span
-                          className={`w-fit rounded px-2 py-0.5 text-xs font-bold uppercase ${entry.operation_type === "edit" ? "bg-amber-500/15 text-amber-300" : "bg-emerald-500/15 text-emerald-300"}`}
-                        >
-                          {entry.operation_type}
-                        </span>
-                        <span className="font-semibold text-blue-300">
-                          {entry.entity_type.replaceAll("_", " ")}
-                        </span>
-                        <span>{entry.summary}</span>
-                        <span
-                          className="truncate text-xs text-gray-400"
-                          title={entry.admin_email ?? ""}
-                        >
-                          {entry.admin_email ?? "Legacy import (email unavailable)"}
-                        </span>
-                        <span className="text-xs text-gray-500">
-                          {entry.created_at
-                            ? new Date(entry.created_at).toLocaleString()
-                            : `#${entry.id}`}
-                        </span>
-                      </div>
-                    ))
                   )}
                 </div>
-              </section>
-            ) : !scrimmage ? (
-              <section className="mt-5 border border-white/10 bg-zinc-950/85 p-4 text-sm text-gray-300">
-                Public submissions enter the review queue only. Administrator sign-in is required to
-                import matches or view database addition details.{" "}
-                <Link to="/admin/access" className="text-blue-300">
-                  Administrator sign-in
-                </Link>
-              </section>
-            ) : null}
-          </>
-        )}{" "}
+              )}
+              {tablePreview && <EditorMatchTable match={tablePreview} settings={tableSettings} />}
+            </section>
+          )}
+          {canViewDatabaseLog ? (
+            <section className="mt-5 border border-white/10 bg-zinc-950/85 p-4 shadow-2xl">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-xl font-bold">Database Addition Log</h2>
+                  <p className="mt-1 text-sm text-gray-400">
+                    Committed additions and match edits only; previews and failed changes never
+                    appear.
+                  </p>
+                </div>
+                <span
+                  className={`text-sm font-semibold ${additionStreamStatus === "live" ? "text-emerald-300" : "text-amber-300"}`}
+                >
+                  {additionStreamStatus === "live"
+                    ? "Live"
+                    : additionStreamStatus === "connecting"
+                      ? "Connecting"
+                      : "Reconnecting"}
+                </span>
+              </div>
+              <div className="mt-4 max-h-80 overflow-auto border-t border-white/10">
+                {additionLogs.length === 0 ? (
+                  <p className="py-4 text-sm text-gray-400">No committed additions recorded yet.</p>
+                ) : (
+                  additionLogs.map((entry) => (
+                    <div
+                      key={entry.id}
+                      className="grid gap-1 border-b border-white/10 py-2 text-sm sm:grid-cols-[6rem_10rem_1fr_15rem_auto] sm:items-center"
+                    >
+                      <span
+                        className={`w-fit rounded px-2 py-0.5 text-xs font-bold uppercase ${entry.operation_type === "edit" ? "bg-amber-500/15 text-amber-300" : "bg-emerald-500/15 text-emerald-300"}`}
+                      >
+                        {entry.operation_type}
+                      </span>
+                      <span className="font-semibold text-blue-300">
+                        {entry.entity_type.replaceAll("_", " ")}
+                      </span>
+                      <span>{entry.summary}</span>
+                      <span
+                        className="truncate text-xs text-gray-400"
+                        title={entry.admin_email ?? ""}
+                      >
+                        {entry.admin_email ?? "Legacy import (email unavailable)"}
+                      </span>
+                      <span className="text-xs text-gray-500">
+                        {entry.created_at
+                          ? new Date(entry.created_at).toLocaleString()
+                          : `#${entry.id}`}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </section>
+          ) : !fixture && !scrimmage ? (
+            <section className="mt-5 border border-white/10 bg-zinc-950/85 p-4 text-sm text-gray-300">
+              Public submissions enter the review queue only. Administrator sign-in is required to
+              import matches or view database addition details.{" "}
+              <Link to={leaguePath("/admin/access")} className="text-blue-300">
+                Administrator sign-in
+              </Link>
+            </section>
+          ) : null}
+        </div>
         {bulkOpen && !specialResult && !unaccounted && (
           <BulkResultsImageDialog
             races={races}

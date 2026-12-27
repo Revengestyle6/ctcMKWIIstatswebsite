@@ -1,11 +1,25 @@
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import type { TeamScope } from "../../api";
 import { fetchJson, patchJson, postJson } from "../../api";
+import { useLeague } from "../../context/LeagueContext";
 import { blankMatch, type MatchJson } from "./matchJsonEditorModel";
 
-type Correction = { fingerprint: string; id: string; match: MatchJson; revision: number };
-type Slot = {
-  roster?: { name: string; code: string; entry: number }[];
+type Correction = {
+  slot: Slot;
+  fingerprint: string;
+  id: string;
+  match: MatchJson;
+  revision: number;
+};
+export type Slot = {
+  roster?: {
+    name: string;
+    code: string;
+    entry: number;
+    player_id: number;
+    registration_id: number;
+  }[];
   key: string;
   round: string;
   number: number | null;
@@ -15,14 +29,30 @@ type Slot = {
   start: string | null;
 };
 type Catalog = {
+  logo?: string | null;
+  accent?: string;
+  name?: string;
+  rounds?: Record<string, string>;
   id: number;
   host: string;
   event: string;
   revision: number;
-  teams: { id: number; tag: string; name: string }[];
+  teams: { id: number; team_id: number; tag: string; name: string }[];
   slots: Slot[];
 };
 export type Fixture = {
+  brand: { accent?: string; name: string; logo: string | null; home: string; exit: string };
+  title: string;
+  roundName: string;
+  games?: Slot[];
+  choose?: (key: string, content?: MatchJson) => void;
+  eventId: number;
+  slug: string;
+  revision: number;
+  controls?: React.ReactNode;
+  slot: Slot;
+  teams: TeamScope[];
+  empty: MatchJson;
   correction?: Correction;
   initial: MatchJson;
   path: string;
@@ -41,6 +71,7 @@ export function TournamentEntry({
   render: (fixture: Fixture) => React.ReactNode;
 }) {
   const [params, setParams] = useSearchParams();
+  const { leaguePath } = useLeague();
   const [catalog, setCatalog] = useState<Catalog>();
   const [error, setError] = useState("");
   const path = `/tournaments/${encodeURIComponent(host)}/${encodeURIComponent(event)}`;
@@ -79,14 +110,54 @@ export function TournamentEntry({
   if (error)
     return (
       <div className="relative z-10 p-5 text-white">
-        {error} <Link to={`/json-editor?league=${host}`}>Back to editor</Link>
+        {error} <Link to={leaguePath("/")}>Back to tournament</Link>
       </div>
     );
   if (!catalog) return <p className="p-8 text-white">{error || "Loading published draw…"}</p>;
+  const teamsFor = (game?: Slot): TeamScope[] =>
+    catalog.teams
+      .filter((t) => !game || game.teams.includes(t.id))
+      .map((t) => ({
+        league: host,
+        season: "",
+        division: "",
+        team_id: t.team_id,
+        team_season_entry_id: t.id,
+        display_name: t.name,
+        canonical_name: t.name,
+        clan_tag: t.tag,
+        canonical_tag: t.tag,
+        competition_status: "active",
+        competition_status_note: null,
+      }));
+  const context = { eventId: catalog.id, slug: event, revision: catalog.revision };
+  const title = catalog.name || event;
+  const brand = {
+    name: title,
+    logo: catalog.logo ?? null,
+    accent: catalog.accent,
+    home: leaguePath("/"),
+    exit: `/json-editor?league=${host}`,
+  };
+  const roundLabel = (round: string) =>
+    round === "round_robin"
+      ? "Group stage"
+      : (catalog.rounds?.[round] ?? round.replaceAll("_", " "));
+  const matchup = (game: Slot) =>
+    game.teams.map((id) => catalog.teams.find((t) => t.id === id)?.tag ?? "TBD").join(" vs ");
+  const label = (game: Slot) =>
+    `${roundLabel(game.round)} · ${matchup(game)} · Match ${game.number}`;
   if (correctionId) {
     if (!correction || correction.id !== correctionId)
       return <p>{error || "Loading archived document…"}</p>;
-    const slot = correction.match.tournament as { host: string; event: string; id: number };
+    const slot = correction.match.tournament as {
+      host: string;
+      event: string;
+      id: number;
+      key: string;
+      number: number;
+      round: string;
+    };
     if (
       review ||
       slot.host !== host ||
@@ -103,37 +174,110 @@ export function TournamentEntry({
       correction.fingerprint,
       catalog.revision,
     ]);
-    const initial = { ...correction.match, tournament: { ...slot, revision: catalog.revision } };
+    const game = correction.slot;
+    if (game.key !== slot.key || game.number !== slot.number)
+      return <p>Reload the original pairing.</p>;
+    const initial = {
+      ...correction.match,
+      match_label: label(game),
+      tournament: { ...slot, revision: catalog.revision },
+    };
     const saved = sessionStorage.getItem(draft);
     return render({
+      ...context,
+      brand,
       path,
       draft,
       initial: saved ? JSON.parse(saved) : initial,
       host,
+      slot: game,
+      teams: teamsFor(game),
+      empty: initial,
       correction,
+      title,
+      roundName: roundLabel(game.round),
+
       review: null,
     });
   }
   if (catalog.host !== host || catalog.event !== event) return <p>Reopen the matching event.</p>;
+  const requested = catalog.slots.find((g) => g.key === params.get("pairing"));
   const round =
-    params.get("round") || (catalog.slots.find((s) => !s.blocked) ?? catalog.slots[0])?.round;
+    params.get("round") ||
+    requested?.round ||
+    (catalog.slots.find((s) => !s.blocked) ?? catalog.slots[0])?.round;
+  if (!round) return <p className="p-8 text-white">No matches have been published yet.</p>;
   const games = catalog.slots.filter((slot) => slot.round === round);
   const slot = games.find((game) => game.key === params.get("pairing"));
   const team = (id: number) => catalog.teams.find((t) => t.id === id);
-  const select = (changes: Record<string, string>) =>
-    setParams({ league: host, event, ...changes });
+  const select = (changes: Record<string, string>) => {
+    const next = new URLSearchParams(params);
+    next.delete("tournament");
+    next.set("event", event);
+    next.delete("pairing");
+    for (const [key, value] of Object.entries(changes)) next.set(key, value);
+    setParams(next);
+  };
+  const controls = (
+    <>
+      <label className="text-sm font-semibold text-gray-200">
+        Round
+        <select
+          className="mt-1 w-full rounded-md border border-white/20 bg-zinc-950 p-2 text-white"
+          value={round}
+          onChange={(e) => select({ round: e.target.value })}
+        >
+          {Array.from(new Set(catalog.slots.map((g) => g.round))).map((r) => (
+            <option key={r} value={r}>
+              {roundLabel(r)}
+            </option>
+          ))}
+        </select>
+      </label>
+    </>
+  );
+  if (review && (!slot || slot.blocked))
+    return <p>Submission unavailable. Reopen the review queue.</p>;
+  const identityFor = (game: Slot) => ({
+    host,
+    event,
+    id: catalog.id,
+    revision: catalog.revision,
+    key: game.key,
+    round: game.round,
+    pairing_id: game.pairing_id,
+    number: game.number,
+  });
+  const selection = {
+    games,
+    choose: (key: string, content?: MatchJson) => {
+      if (!key) {
+        select({ round });
+        return;
+      }
+      const game = games.find((g) => g.key === key && !g.blocked);
+      if (!game) return;
+      if (content) {
+        const draft = JSON.stringify(["event", identityFor(game), review, game.teams]);
+        if (!sessionStorage.getItem(draft))
+          sessionStorage.setItem(
+            draft,
+            JSON.stringify({
+              ...content,
+              tournament: identityFor(game),
+              scheduled_start: game.start ?? undefined,
+              match_label: label(game),
+            })
+          );
+      }
+      select({ round, pairing: key });
+    },
+    teams: teamsFor(),
+    controls,
+  };
   function editor(game: Slot) {
     if (!catalog) return null;
-    const identity = {
-      host,
-      event,
-      id: catalog.id,
-      revision: catalog.revision,
-      key: game.key,
-      round: game.round,
-      pairing_id: game.pairing_id,
-      number: game.number,
-    };
+    const identity = identityFor(game);
     const draft = JSON.stringify(["event", identity, review, game.teams]);
     const saved = sessionStorage.getItem(draft);
     const queued = review ? sessionStorage.getItem(`event-review:${review}`) : null;
@@ -143,109 +287,112 @@ export function TournamentEntry({
         return <p>Submission is stale. Reopen the matching queue document.</p>;
     }
     const stored = saved ?? queued;
-    const initial: MatchJson = stored
-      ? JSON.parse(stored)
-      : {
-          ...blankMatch,
-          league: undefined,
-          season: undefined,
-          division: undefined,
-          tournament: identity,
-          scheduled_start: game.start ?? undefined,
-          match_label: `${event} · ${game.round} · ${game.key} M${game.number}`,
-          teams: Object.fromEntries(
-            game.teams.map((id, i) => {
-              const side = team(id);
-              if (!side) throw new Error("Reload the published teams.");
-              return [
-                side.tag,
-                {
-                  hex_color: i ? "#F45D8C" : "#4F8CFF",
-                  players: Object.fromEntries(
-                    (game.roster ?? [])
-                      .filter((p) => p.entry === id)
-                      .filter(
-                        (p, i, all) =>
-                          all.findIndex((row) => row.name === p.name && row.code === p.code) === i
-                      )
-                      .map((p) => [p.code, { table_name: p.name, tag: side.tag }])
-                  ),
-                },
-              ];
-            })
-          ),
-        };
-    return render({ initial, path, draft, review, host });
+    const empty: MatchJson = {
+      ...blankMatch,
+      format: "5v5",
+      league: undefined,
+      season: undefined,
+      division: undefined,
+      tournament: identity,
+      scheduled_start: game.start ?? undefined,
+      match_label: label(game),
+      teams: Object.fromEntries(
+        game.teams.map((id, i) => {
+          const side = team(id);
+          if (!side) throw new Error("Reload the published teams.");
+          return [
+            side.tag,
+            {
+              hex_color: i ? "#F45D8C" : "#4F8CFF",
+              players: {},
+            },
+          ];
+        })
+      ),
+    };
+    return render({
+      ...context,
+      brand,
+      initial: stored ? { ...JSON.parse(stored), match_label: empty.match_label } : empty,
+      title,
+      roundName: roundLabel(game.round),
+
+      empty,
+      slot: game,
+      ...(review ? { teams: teamsFor(game) } : selection),
+      path,
+      draft,
+      review,
+      host,
+    });
   }
-  return (
-    <main className="relative z-10 p-5 text-white">
-      <nav className="relative z-10 mx-auto flex max-w-6xl flex-wrap items-center gap-4 rounded-xl bg-zinc-900 p-5">
-        <strong>
-          {host.toUpperCase()} / {event}
-        </strong>
-        <select
-          className="bg-zinc-800 p-2"
-          aria-label="Round"
-          value={round}
-          onChange={(e) => select({ round: e.target.value })}
-        >
-          {Array.from(new Set(catalog.slots.map((g) => g.round))).map((r) => (
-            <option key={r}>{r}</option>
-          ))}
-        </select>
-        <select
-          className="bg-zinc-800 p-2"
-          aria-label="Pairing"
-          value={slot?.key ?? ""}
-          onChange={(e) => select({ round, pairing: e.target.value })}
-        >
-          <option value="">Choose pairing</option>
-          {games.map((g) => (
-            <option key={g.key} value={g.key} disabled={!!g.blocked}>
-              {g.key} · {g.teams.map((id) => team(id)?.name ?? "TBD").join(" vs ")}{" "}
-              {g.blocked ?? ""}
-            </option>
-          ))}
-        </select>
-        {slot &&
-          (slot.blocked || (
-            <>
-              <b>M{slot.number}</b>
-              {slot.start && new Date(slot.start).toLocaleString()}
-            </>
-          ))}
-        <Link to={`/admin/review-queue?league=${host}&event=${event}`}>Review queue</Link>
-        <Link to={`/json-editor?league=${host}`}>Exit tournament</Link>
-      </nav>
-      {slot && !slot.blocked && editor(slot)}
-    </main>
-  );
+  if (slot && !slot.blocked) return editor(slot);
+  const empty = {
+    ...blankMatch,
+    format: "5v5",
+    league: undefined,
+    season: undefined,
+    division: undefined,
+    teams: Object.fromEntries(
+      Object.entries(blankMatch.teams ?? {}).map(([key, side]) => [
+        key,
+        { ...side, table_tag_str: `#${side.hex_color?.replace("#", "")}` },
+      ])
+    ),
+  };
+  return render({
+    ...context,
+    brand,
+    initial: empty,
+    empty,
+    title,
+    roundName: roundLabel(round),
+    ...selection,
+    host,
+    path,
+    review: null,
+    draft: JSON.stringify(["select", host, event, round]),
+    slot: {
+      key: "",
+      round,
+      number: null,
+      teams: [],
+      blocked: slot?.blocked || "Choose both teams before submitting for review.",
+      pairing_id: 0,
+      start: null,
+    },
+  });
 }
 
 export function TournamentActions({
   fixture,
   match,
   admin,
+  blocked,
 }: {
   fixture: Fixture;
   match: MatchJson;
   admin: boolean;
+  blocked: boolean;
 }) {
+  const { leaguePath } = useLeague();
   const [fingerprint, setFingerprint] = useState("");
-  const [validated, setValidated] = useState("");
+
   const [message, setMessage] = useState("");
+  const current = JSON.stringify(match);
+  const [submitted, setSubmitted] = useState(current);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   useEffect(() => {
-    if (!done) {
+    if (!done && !fixture.slot.blocked) {
       try {
-        sessionStorage.setItem(fixture.draft, JSON.stringify(match));
+        sessionStorage.setItem(fixture.draft, current);
       } catch {
         setMessage("Browser storage is full. Download JSON to keep your edits.");
       }
     }
-  }, [match, fixture.draft, done]);
+  }, [current, fixture.draft, fixture.slot.blocked, done]);
   async function withdraw() {
     if (
       !fixture.correction ||
@@ -272,6 +419,9 @@ export function TournamentActions({
   }
   async function send(action: "preview" | "review" | "accept") {
     setBusy(true);
+    setMessage("");
+    setSubmitted(current);
+    setFingerprint("");
     try {
       const prefix = `/api${fixture.path}`;
       const queue = `/api/admin${fixture.path}`;
@@ -298,7 +448,6 @@ export function TournamentActions({
         warnings_acknowledged: true,
       });
       if (reply.preview) {
-        setValidated(JSON.stringify(match));
         setFingerprint(reply.preview.fingerprint);
         setMessage(["Preview validated.", ...reply.preview.warnings].join(" "));
       } else {
@@ -319,47 +468,56 @@ export function TournamentActions({
     }
   }
   return (
-    <fieldset
-      disabled={busy || done}
-      className="sticky top-0 z-30 flex flex-wrap gap-4 bg-zinc-900 p-4"
+    <form
+      id="event-preview"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!busy && !done && !blocked) void send("preview");
+      }}
     >
-      {fixture.correction && (
-        <>
-          <Link
-            to={`/json-editor?event=${encodeURIComponent(fixture.path.split("/").pop() ?? "")}&league=${fixture.host}`}
-          >
-            Return to draw
-          </Link>
-          <input
-            className="bg-zinc-800 p-2"
-            aria-label="Correction reason"
-            placeholder="Correction reason"
-            value={reason}
-            onChange={(e) => {
-              setReason(e.target.value);
-              setFingerprint("");
-            }}
-          />
+      <fieldset
+        hidden={!fixture.correction && !done && !busy && (!message || submitted !== current)}
+        disabled={busy || done}
+        className="mt-5 flex flex-wrap items-center gap-4 rounded-lg border border-white/10 bg-zinc-950/85 p-4 [&[hidden]]:hidden"
+      >
+        {fixture.correction && (
+          <>
+            <Link to={leaguePath("/json-editor")}>Return to draw</Link>
+            <input
+              className="bg-zinc-800 p-2"
+              aria-label="Correction reason"
+              placeholder="Correction reason"
+              value={reason}
+              onChange={(e) => {
+                setReason(e.target.value);
+                setFingerprint("");
+              }}
+            />
+            <button
+              type="button"
+              disabled={!reason.trim()}
+              className="text-red-300"
+              onClick={() => void withdraw()}
+            >
+              Withdraw this result
+            </button>
+          </>
+        )}
+        {fingerprint && submitted === current && (
           <button
+            className="rounded-md bg-emerald-500 px-4 py-2 font-bold text-black"
             type="button"
-            disabled={!reason.trim()}
-            className="text-red-300"
-            onClick={() => void withdraw()}
+            disabled={blocked}
+            onClick={() => void send(admin ? "accept" : "review")}
           >
-            Withdraw this result
+            {admin ? "Accept result" : "Acknowledge warnings and submit"}
           </button>
-        </>
-      )}
-      <button type="button" onClick={() => void send("preview")}>
-        Validate preview
-      </button>
-      {fingerprint && validated === JSON.stringify(match) && (
-        <button type="button" onClick={() => void send(admin ? "accept" : "review")}>
-          {admin ? "Accept result" : "Acknowledge warnings and submit"}
-        </button>
-      )}
-      <span role="status">{message}</span>
-      {done && <a href={location.href}>Reload slots</a>}
-    </fieldset>
+        )}
+        <span role="status">
+          {busy ? "Checking match…" : done || submitted === current ? message : ""}
+        </span>
+        {done && <a href={location.href}>Reload slots</a>}
+      </fieldset>
+    </form>
   );
 }

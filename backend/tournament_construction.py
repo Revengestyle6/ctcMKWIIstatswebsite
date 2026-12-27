@@ -395,7 +395,12 @@ def build(session, host, slug, data=None, *, before_slot=None):
         occupied=list(played),
         time_zone=event.time_zone,
         teams=[
-            {"id": e.team_season_entry_id, "name": e.display_name, "tag": e.clan_tag}
+            {
+                "id": e.team_season_entry_id,
+                "team_id": e.team_id,
+                "name": e.display_name,
+                "tag": e.clan_tag,
+            }
             for e in entries
         ],
     )

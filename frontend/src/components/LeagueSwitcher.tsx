@@ -3,17 +3,34 @@ import { LEAGUE_CODES, LEAGUES } from "../config/leagues";
 import { useLeague } from "../context/LeagueContext";
 import { LeagueLogoImage } from "./LeagueBrand";
 
-export default function LeagueSwitcher({ className = "" }: { className?: string }) {
-  const { league, setLeague, tournament, exitPath } = useLeague();
-  if (tournament)
+export default function LeagueSwitcher({
+  className = "",
+  exitTo,
+  accent,
+}: {
+  className?: string;
+  exitTo?: string;
+  accent?: string;
+}) {
+  const { league, setLeague, activeSlug, exitPath } = useLeague();
+  if (activeSlug || exitTo) {
+    const color = accent ?? "var(--league-accent)";
     return (
       <Link
-        className={`rounded-md border border-white/20 bg-white/5 px-2 py-2 text-sm font-semibold league-accent-text transition hover:bg-white/10 focus:outline-none league-focus-ring ${className}`}
-        to={exitPath}
+        className={`rounded-md border bg-[var(--exit-tint)] hover:bg-[var(--exit-hover)] px-2 py-2 text-sm font-semibold text-white focus:outline-none league-focus-ring ${className}`}
+        style={
+          {
+            borderColor: color,
+            "--exit-tint": `color-mix(in srgb, ${color} 10%, rgb(0 0 0 / 20%))`,
+            "--exit-hover": `color-mix(in srgb, ${color} 15%, rgb(0 0 0 / 40%))`,
+          } as React.CSSProperties
+        }
+        to={exitTo ?? exitPath}
       >
         Exit tournament mode
       </Link>
     );
+  }
 
   return (
     <fieldset

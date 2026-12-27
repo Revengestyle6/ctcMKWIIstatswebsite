@@ -5,14 +5,17 @@ import { LEAGUES, type LeagueCode } from "../config/leagues";
 import { useLeague } from "../context/LeagueContext";
 
 export function LeagueLogoImage({
+  eventBrand,
   league,
   className = "h-11 w-11",
 }: {
+  eventBrand?: { name: string; logo: string | null };
   league: LeagueCode;
   className?: string;
 }) {
   const [failedUrl, setFailedUrl] = useState("");
-  const { tournament } = useLeague();
+  const { tournament: active } = useLeague();
+  const tournament = eventBrand ?? active;
   if (tournament)
     return tournament.logo && failedUrl !== tournament.logo ? (
       <img
