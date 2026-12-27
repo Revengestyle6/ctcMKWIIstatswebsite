@@ -226,25 +226,6 @@ export default function StandingsAuditPage() {
                 update({ division, player: null, entry: null, round: null });
               }}
             />
-            <label className="text-xs font-semibold text-gray-300">
-              Round
-              <select
-                className="ml-2 rounded border border-white/20 bg-zinc-950 p-2 text-sm text-white"
-                value={round}
-                onChange={(ev) => {
-                  setSearch("");
-                  setAudit(null);
-                  setAuditError("");
-                  update({ round: ev.target.value, player: null, entry: null });
-                }}
-              >
-                {Object.entries(options).map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </label>
             <Link
               className="rounded border border-white/20 px-3 py-2 text-xs text-gray-300 hover:bg-white/10"
               to={leaguePath(
@@ -282,11 +263,37 @@ export default function StandingsAuditPage() {
               className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-white/10 bg-zinc-950/95"
             >
               <div ref={layout.controlsRef} className="shrink-0 p-4">
-                <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 id="audit-leaderboard-heading" className="text-lg font-bold">
                     Player GP Average
                   </h2>
-                  <span className="text-xs text-gray-500">{filtered.length} players</span>
+                  <div className="relative min-w-36 max-w-36 flex-1">
+                    <select
+                      aria-label="Round"
+                      className="block h-7 w-full appearance-none truncate rounded-md border border-white/20 bg-black/40 pl-2 pr-5 text-xs font-semibold text-gray-200 transition-colors hover:bg-white/10 focus:outline-none league-focus-ring [color-scheme:dark]"
+                      value={round}
+                      onChange={(ev) => {
+                        setSearch("");
+                        setAudit(null);
+                        setAuditError("");
+                        update({ round: ev.target.value, player: null, entry: null });
+                      }}
+                    >
+                      {Object.entries(options).map(([value, label]) => (
+                        <option key={value} value={value}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute right-2.5 top-1/2 h-1.5 w-1.5 -translate-y-2/3 rotate-45 border-b-2 border-r-2 league-accent-border"
+                    />
+                  </div>
+                  <span className="whitespace-nowrap text-xs tabular-nums text-gray-500">
+                    <span className="inline-block min-w-[2ch] text-right">{filtered.length}</span>{" "}
+                    players
+                  </span>
                 </div>
                 <p className="mt-1 text-xs text-gray-400">
                   Select a row to inspect its calculation.
