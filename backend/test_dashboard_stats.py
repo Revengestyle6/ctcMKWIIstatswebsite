@@ -441,6 +441,116 @@ class DashboardRoleContractTests(unittest.TestCase):
         ]
         self.assertEqual(detail["differential"][0], first_race_totals[0] - first_race_totals[1])
 
+    def test_league_baselines_with_shared_identities_and_identical_division_codes(self):
+        # Put the second season in GSC with the same S1/D1 codes as CTC.
+        # Keep its CTC track deliberately to exercise ownership independently of catalog.
+        other = self.session.query(Season).filter_by(season_code="s2").one()
+        self.session.add(
+            PlayerAlias(
+                player_id=self.player_id,
+                alias_type="lounge_name",
+                alias_value="GSC Only",
+                last_seen_match_id=3,
+            )
+        )
+        other.league_code = "gsc"
+        other.season_code = "s1"
+        other.season_number = 1
+        self.session.commit()
+        for league, count in (("ctc", 1), ("gsc", 2)):
+            with self.subTest(league=league):
+                params = {"league": league, "session": self.session}
+                explicit = dict(params, season="s1", division="d1")
+                team = get_team_overview(self.alpha_id, **params)
+                player = get_player_overview(self.player_id, **params)
+                self.assertEqual(team["metrics"]["matches"], count)
+                self.assertEqual(player["metrics"]["matches"], count)
+                self.assertEqual(len(player["identity"]["appearances"]), 1)
+                self.assertEqual(
+                    "GSC Only" in player["identity"]["aliases"].get("lounge_name", []),
+                    league == "gsc",
+                )
+                self.assertEqual(
+                    team["metrics"], get_team_overview(self.alpha_id, **explicit)["metrics"]
+                )
+                self.assertEqual(
+                    player["metrics"], get_player_overview(self.player_id, **explicit)["metrics"]
+                )
+                with patch.object(stats_queries, "SessionLocal", self.database.SessionLocal):
+                    matches = stats_queries.list_matches(league_code=league)
+                    self.assertEqual(len(matches), count)
+                    for other_scope in ({"season": "s4"}, {"division": "d2"}):
+                        with self.assertRaisesRegex(stats_queries.AnalyticsError, "Invalid match"):
+                            stats_queries.get_match_detail(
+                                matches[0]["match_id"], league_code=league, **other_scope
+                            )
+                    self.assertEqual(
+                        matches,
+                        stats_queries.list_matches(season="s1", division="d1", league_code=league),
+                    )
+                    match_id = matches[0]["match_id"]
+                    self.assertEqual(
+                        stats_queries.get_match_detail(match_id, league_code=league)["league"],
+                        league,
+                    )
+                    with self.assertRaisesRegex(stats_queries.AnalyticsError, "Invalid match"):
+                        stats_queries.get_match_detail(
+                            match_id, league_code="gsc" if league == "ctc" else "ctc"
+                        )
+
+        track = get_track_dashboard(self.session, self.track.track_id, league="ctc", min_plays=1)
+        self.assertEqual(len(track["recent_races"]), 4)
+        self.assertEqual({r["match_number"] for r in track["recent_races"]}, {1})
+
+    def test_dashboard_ids_require_an_entry_in_the_selected_league(self):
+        for dashboard, entity_id in (
+            (get_player_overview, self.player_id),
+            (get_player_performance, self.player_id),
+            (get_player_tracks, self.player_id),
+            (get_team_overview, self.alpha_id),
+            (get_team_roster, self.alpha_id),
+            (get_team_tracks, self.alpha_id),
+        ):
+            with (
+                self.subTest(view=dashboard.__name__),
+                self.assertRaises(dashboard_module.DashboardNotFound),
+            ):
+                dashboard(entity_id, league="gsc", session=self.session)
+
+    def test_registration_without_match_history_does_not_create_appearances(self):
+        unused = Player(canonical_name="Waiting for debut")
+        entry = self.session.query(TeamSeasonEntry).filter_by(team_id=self.alpha_id).first()
+        self.session.add(unused)
+        self.session.flush()
+        self.session.add(
+            PlayerSeasonEntry(
+                player_id=unused.player_id,
+                team_season_entry_id=entry.team_season_entry_id,
+                season_id=entry.season_id,
+                division_id=entry.division_id,
+            )
+        )
+        self.session.flush()
+        overview = get_player_overview(unused.player_id, session=self.session)
+        self.assertEqual(overview["metrics"]["matches"], 0)
+        self.assertEqual(overview["identity"]["appearances"], [])
+        self.assertIsNone(overview["identity"]["current_team"])
+        with patch.object(stats_queries, "SessionLocal", return_value=nullcontext(self.session)):
+            for all_scopes in (True, False):
+                directory = stats_queries.list_player_directory(
+                    season="s1", division="d1", all_scopes=all_scopes
+                )
+                self.assertNotIn(unused.player_id, [row["player_id"] for row in directory])
+
+    def test_career_logo_fallback_respects_league(self):
+        self.session.query(TeamLogo).filter_by(season_id=None).delete()
+        self.session.query(Season).filter_by(season_code="s2").one().league_code = "gsc"
+        self.session.flush()
+        ctc = get_team_overview(self.alpha_id, session=self.session)
+        gsc = get_team_overview(self.alpha_id, league="gsc", session=self.session)
+        self.assertEqual(ctc["identity"]["logo_url"], "/media/shared/team-logo-placeholder.svg")
+        self.assertIn("season-2.webp", gsc["identity"]["logo_url"])
+
     def test_track_dashboard_recent_races_include_their_match_scope(self):
         dashboard = get_track_dashboard(
             self.session,

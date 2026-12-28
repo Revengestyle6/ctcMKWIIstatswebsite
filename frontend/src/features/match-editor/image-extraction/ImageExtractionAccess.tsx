@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ApiError, fetchJson } from "../../../api";
+import { useLeague } from "../../../context/LeagueContext";
 
 type Access = "checking" | "ready" | "sign-in" | "unavailable" | "failed";
 
@@ -35,6 +36,7 @@ export function useImageExtractionAccess(path: string): Access {
 }
 
 export function ImageExtractionAccessMessage({ access }: { access: Access }) {
+  const { leaguePath } = useLeague();
   return (
     <>
       {access === "checking" && (
@@ -45,7 +47,7 @@ export function ImageExtractionAccessMessage({ access }: { access: Access }) {
       {access === "sign-in" && (
         <p className="mt-3 text-sm text-amber-200" role="alert">
           Image extraction requires administrator access.{" "}
-          <Link to="/admin/access" className="text-blue-300 underline">
+          <Link to={leaguePath("/admin/access")} className="text-blue-300 underline">
             Administrator sign-in
           </Link>
         </p>

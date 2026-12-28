@@ -120,7 +120,7 @@ def _candidates(session, storage, entry_id, *, lock=False):
                     tag: {"total_score": score, "penalties": 0, "players": {}}
                     for tag, score in zip(tags, scores)
                 },
-                "review_notes": f"Schedule fixture {fixture['id']}: award after team season entry #{entry_id} dropped.",
+                "review_notes": f"Scheduled match {fixture['id']}: award after team season entry #{entry_id} dropped.",
             }
         )
         document = prepare_upload_document(match)

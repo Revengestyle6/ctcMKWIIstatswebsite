@@ -8,6 +8,7 @@ import {
   type ScheduleTeam,
   type ScheduleTeamLabels,
   type ScheduleWeek,
+  scheduleRoundLabel,
   scheduleTeamLabel,
 } from "./scheduleTypes";
 
@@ -48,97 +49,150 @@ export default function ScheduleWeekTable({
   teamLabels?: ScheduleTeamLabels;
 }) {
   const { leaguePath } = useLeague();
+  const publicCard = !fixtureAction;
   return (
     <>
       {week.fixtures.length ? (
-        <table className="w-full table-fixed border-collapse text-left text-xs sm:text-sm">
-          <thead className="text-gray-400">
-            <tr>
-              <th scope="col" className="w-11 px-2 py-1 font-medium sm:w-14">
-                Match
-              </th>
-              <th scope="col" className="px-2 py-1 font-medium">
-                Home
-              </th>
-              <th scope="col" className="px-2 py-1 font-medium">
-                Away
-              </th>
-              <th scope="col" className="w-28 px-2 py-1 text-right font-medium sm:w-32">
-                Result
-              </th>
-              {fixtureAction ? (
-                <th scope="col" className="w-24 px-2 py-1">
-                  Edit
+        <div className="overflow-x-auto">
+          <table
+            className={`w-full table-fixed border-collapse text-left text-xs sm:text-sm ${publicCard ? "min-w-[40rem]" : "min-w-[30rem]"}`}
+          >
+            <thead className="text-gray-400">
+              <tr>
+                <th
+                  scope="col"
+                  className={`px-2 py-1 font-medium ${publicCard ? "w-[32%]" : "w-36 sm:w-40"}`}
+                >
+                  Match
                 </th>
-              ) : null}
-            </tr>
-          </thead>
-          <tbody>
-            {week.fixtures.map((fixture) => {
-              const [first, second] = fixture.teams;
-              const result = results[fixture.id];
-              return (
-                <tr key={fixture.id} className="border-t border-white/10 align-top">
-                  <th scope="row" className="px-2 py-1.5 font-semibold tabular-nums">
-                    M{fixture.number}
+                <th
+                  scope="col"
+                  className={`px-2 py-1 font-medium ${publicCard ? "text-center pr-5" : ""}`}
+                >
+                  Home
+                </th>
+                <th
+                  scope="col"
+                  className={`px-2 py-1 font-medium ${publicCard ? "text-center pl-5" : ""}`}
+                >
+                  Away
+                </th>
+                <th
+                  scope="col"
+                  className={`px-2 py-1 text-right font-medium ${publicCard ? "w-[32%]" : "w-28 sm:w-32"}`}
+                >
+                  Result
+                </th>
+                {fixtureAction ? (
+                  <th scope="col" className="w-24 px-2 py-1">
+                    Edit
                   </th>
-                  {fixture.sides_known ? (
-                    <>
-                      <td className="break-words px-2 py-1.5">
-                        <TeamName team={teams.get(first)} id={first} labels={teamLabels} />
-                      </td>
-                      <td className="break-words px-2 py-1.5">
-                        <TeamName team={teams.get(second)} id={second} labels={teamLabels} />
-                      </td>
-                    </>
-                  ) : (
-                    <td colSpan={2} className="break-words px-2 py-1.5">
-                      <TeamName team={teams.get(first)} id={first} labels={teamLabels} />
-                      <span className="mx-1.5 text-gray-400">vs</span>
-                      <TeamName team={teams.get(second)} id={second} labels={teamLabels} />
-                      <span className="ml-2 inline-block text-[0.7rem] text-gray-400">
-                        {result ? "Host unrecorded" : "Host TBD"}
-                      </span>
-                    </td>
-                  )}
-                  <td className="px-2 py-1.5 text-right tabular-nums">
-                    {result ? (
-                      <span className="inline-flex items-baseline gap-1 whitespace-nowrap">
-                        {result.adjusted || result.type !== "played" ? (
-                          <span className="text-[0.7rem] leading-none text-gray-400">
-                            {result.adjusted
-                              ? "Adjusted"
-                              : result.type === "free_win"
-                                ? "Free win"
-                                : "Mutual tie"}
-                          </span>
-                        ) : null}
-                        <Link
-                          to={leaguePath(
-                            matchHistoryPath({ season, division, matchId: result.id })
-                          )}
-                          className="font-semibold league-accent-text hover:underline"
+                ) : null}
+              </tr>
+            </thead>
+            <tbody>
+              {week.fixtures.map((fixture) => {
+                const [first, second] = fixture.teams;
+                const result = results[fixture.id];
+                return (
+                  <tr key={fixture.id} className="border-t border-white/10 align-top">
+                    <th
+                      scope="row"
+                      className={`px-2 py-1.5 font-semibold tabular-nums whitespace-nowrap ${publicCard ? "" : "pr-5"}`}
+                    >
+                      {fixture.series && (
+                        <span className="mr-2">{scheduleRoundLabel(fixture.series)}</span>
+                      )}
+                      {`M${fixture.number}`}
+                      {fixture.ifNecessary && <span title="If necessary">*</span>}
+                      {fixture.time && (
+                        <span className="ml-2 text-xs text-gray-400">{fixture.time}</span>
+                      )}
+                    </th>
+                    {fixture.sides_known ? (
+                      <>
+                        <td
+                          className={`[overflow-wrap:anywhere] px-2 py-1.5 ${publicCard ? "text-center pr-5" : ""}`}
                         >
-                          {result.scores[first]}–{result.scores[second]}
-                        </Link>
-                      </span>
+                          <TeamName team={teams.get(first)} id={first} labels={teamLabels} />
+                        </td>
+                        <td
+                          className={`[overflow-wrap:anywhere] px-2 py-1.5 ${publicCard ? "text-center pl-5" : ""}`}
+                        >
+                          <TeamName team={teams.get(second)} id={second} labels={teamLabels} />
+                        </td>
+                      </>
                     ) : (
-                      <span className="text-gray-400">—</span>
+                      <td
+                        colSpan={2}
+                        className={`[overflow-wrap:anywhere] px-2 py-1.5 ${publicCard ? "text-center" : ""}`}
+                      >
+                        <TeamName team={teams.get(first)} id={first} labels={teamLabels} />
+                        <span className="mx-1.5 text-gray-400">vs</span>
+                        <TeamName team={teams.get(second)} id={second} labels={teamLabels} />
+                        <span className="ml-2 inline-block text-[0.7rem] text-gray-400">
+                          {result ? "Host unrecorded" : "Host TBD"}
+                        </span>
+                      </td>
                     )}
-                  </td>
-                  {fixtureAction ? (
-                    <td className="px-2 py-1.5 text-right">{fixtureAction(fixture)}</td>
-                  ) : null}
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+                    <td className="[overflow-wrap:anywhere] px-2 py-1.5 text-right tabular-nums">
+                      {fixture.links?.length ? (
+                        fixture.links.map((game) => (
+                          <Link
+                            key={game.id}
+                            to={leaguePath(
+                              matchHistoryPath({
+                                season,
+                                division,
+                                matchId: game.id,
+                                matchSet: "playoffs",
+                              })
+                            )}
+                          >
+                            {game.label}
+                          </Link>
+                        ))
+                      ) : result ? (
+                        <span className="inline-flex max-w-full flex-wrap items-baseline justify-end gap-1">
+                          {result.adjusted || result.type !== "played" ? (
+                            <span className="text-[0.7rem] leading-none text-gray-400">
+                              {result.adjusted
+                                ? "Adjusted"
+                                : result.type === "free_win"
+                                  ? "Free win"
+                                  : "Mutual tie"}
+                            </span>
+                          ) : null}
+                          <Link
+                            to={leaguePath(
+                              matchHistoryPath({ season, division, matchId: result.id })
+                            )}
+                            className="font-semibold league-accent-text hover:underline"
+                          >
+                            {result.scores[first]}–{result.scores[second]}
+                          </Link>
+                        </span>
+                      ) : (
+                        <span className="text-gray-400">—</span>
+                      )}
+                    </td>
+                    {fixtureAction ? (
+                      <td className="px-2 py-1.5 text-right">{fixtureAction(fixture)}</td>
+                    ) : null}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       ) : week.byes.length === 0 ? (
-        <p className="px-2 py-2 text-sm text-gray-400">Fixture placements are unknown.</p>
+        <p className="px-2 py-2 text-sm text-gray-400">No matches are listed for this round.</p>
       ) : null}
       {week.byes.map((bye) => (
-        <p key={bye.entry} className="border-t border-white/10 px-2 py-1.5 text-xs text-gray-300">
+        <p
+          key={bye.entry}
+          className="border-t border-white/10 px-2 py-1.5 text-xs text-gray-300 [overflow-wrap:anywhere]"
+        >
           Bye · <TeamName team={teams.get(bye.entry)} id={bye.entry} labels={teamLabels} />
         </p>
       ))}

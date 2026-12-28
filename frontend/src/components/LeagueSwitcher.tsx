@@ -1,9 +1,36 @@
+import { Link } from "react-router-dom";
 import { LEAGUE_CODES, LEAGUES } from "../config/leagues";
 import { useLeague } from "../context/LeagueContext";
 import { LeagueLogoImage } from "./LeagueBrand";
 
-export default function LeagueSwitcher({ className = "" }: { className?: string }) {
-  const { league, setLeague } = useLeague();
+export default function LeagueSwitcher({
+  className = "",
+  exitTo,
+  accent,
+}: {
+  className?: string;
+  exitTo?: string;
+  accent?: string;
+}) {
+  const { league, setLeague, activeSlug, exitPath } = useLeague();
+  if (activeSlug || exitTo) {
+    const color = accent ?? "var(--league-accent)";
+    return (
+      <Link
+        className={`rounded-md border bg-[var(--exit-tint)] hover:bg-[var(--exit-hover)] px-2 py-2 text-sm font-semibold text-white focus:outline-none league-focus-ring ${className}`}
+        style={
+          {
+            borderColor: color,
+            "--exit-tint": `color-mix(in srgb, ${color} 10%, rgb(0 0 0 / 20%))`,
+            "--exit-hover": `color-mix(in srgb, ${color} 15%, rgb(0 0 0 / 40%))`,
+          } as React.CSSProperties
+        }
+        to={exitTo ?? exitPath}
+      >
+        Exit tournament mode
+      </Link>
+    );
+  }
 
   return (
     <fieldset
@@ -31,8 +58,20 @@ export default function LeagueSwitcher({ className = "" }: { className?: string 
   );
 }
 
+const homeLogoSize = "h-24 w-24 sm:h-28 sm:w-28";
+
 export function HomeLeagueSelector() {
-  const { league, setLeague } = useLeague();
+  const { league, setLeague, tournament } = useLeague();
+  if (tournament)
+    return (
+      <div className="flex items-center gap-2">
+        <LeagueLogoImage
+          league={league}
+          className="h-[7.5rem] w-[7.5rem] sm:h-[8.75rem] sm:w-[8.75rem]"
+        />
+        <LeagueSwitcher className="absolute right-4 top-3 sm:right-8 sm:top-5" />
+      </div>
+    );
 
   return (
     <fieldset className="flex items-center justify-center" aria-label="Select league">
@@ -57,7 +96,7 @@ export function HomeLeagueSelector() {
                   : "opacity-35 grayscale hover:bg-white/5 hover:opacity-70"
               }`}
             >
-              <LeagueLogoImage league={code} className="h-24 w-24 sm:h-28 sm:w-28" />
+              <LeagueLogoImage league={code} className={homeLogoSize} />
             </button>
           </div>
         );

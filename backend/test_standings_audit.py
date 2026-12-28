@@ -76,6 +76,79 @@ class StandingsAuditTests(unittest.TestCase):
             team_season_entry_id=entry_id,
         )
 
+    def test_round_selection_uses_only_the_selected_matches(self):
+        from models import Match, PlayoffSeries
+        from standings_service import get_division_standings
+
+        regular = self.import_document(race_document(1, races=12))
+        semi = self.import_document(race_document(2, races=16))
+        last = self.import_document(race_document(3, races=20))
+        with self.database.SessionLocal.begin() as session:
+            for mid, stage in [(semi, "semifinals"), (last, "finals")]:
+                game = session.get(Match, mid)
+                bracket = PlayoffSeries(
+                    season_id=game.season_id,
+                    division_id=game.division_id,
+                    stage=stage,
+                    series_number=1,
+                    best_of=3,
+                )
+                session.add(bracket)
+                session.flush()
+                game.match_type = "playoff"
+                game.playoff_series_id = bracket.playoff_series_id
+                game.series_match_number = 1
+                game.match_number = None
+        with self.database.SessionLocal() as session:
+            pid, entry = self.selected(session)
+            scope = dict(league="ctc", season="s99", division="d1")
+            for stage, ids, races in [
+                ("regular", [regular], 12),
+                ("semifinals", [semi], 16),
+                ("finals", [last], 20),
+                ("playoffs", [semi, last], 36),
+                ("total", [regular, semi, last], 48),
+            ]:
+                with self.subTest(stage=stage):
+                    view = get_division_standings(session, **scope, leaderboard_round=stage)
+                    audit = get_standings_audit(
+                        session,
+                        **scope,
+                        leaderboard_round=stage,
+                        player_id=pid,
+                        team_season_entry_id=entry,
+                    )
+                    self.assertTrue(audit["reconciled"])
+                    self.assertEqual(
+                        audit["player"],
+                        next(p for p in view["leaderboard"] if p["player_id"] == pid),
+                    )
+                    self.assertEqual(audit["team_races"], races)
+                    self.assertCountEqual([m["match_id"] for m in audit["matches"]], ids)
+                    self.assertEqual(len(view["matches"]), 1)
+            with self.assertRaises(ValueError):
+                get_standings_audit(
+                    session,
+                    **scope,
+                    leaderboard_round="R1",
+                    player_id=pid,
+                    team_season_entry_id=entry,
+                )
+
+    def test_total_retains_unaccounted_rows_from_regular_season(self):
+        self.import_document(aggregate_document("gp", 1))
+        with self.database.SessionLocal() as session:
+            pid, entry = self.selected(session, "1111-2222-3330")
+            args = dict(
+                league="ctc", season="s99", division="d1", player_id=pid, team_season_entry_id=entry
+            )
+            original = get_standings_audit(session, **args)
+            combined = get_standings_audit(session, **args, leaderboard_round="total")
+            self.assertEqual(original["matches"], combined["matches"])
+            self.assertTrue(combined["reconciled"])
+            with self.assertRaises(ValueError):
+                get_standings_audit(session, **args, leaderboard_round="playoffs")
+
     def test_partial_team_races_and_role_races_reconcile(self):
         self.import_document(race_document())
         with self.database.SessionLocal() as session:

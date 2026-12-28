@@ -7,6 +7,7 @@ import AdminMatchManager from "../components/admin/AdminMatchManager";
 import CompetitionSetupManager from "../components/admin/CompetitionSetupManager";
 import TeamIdentityManager from "../components/admin/TeamIdentityManager";
 import TeamLogoManager from "../components/admin/TeamLogoManager";
+import TournamentManager from "../components/admin/TournamentManager";
 import { BackToHomeLink } from "../components/BackToHomeLink";
 import { LeagueHeaderControls } from "../components/LeagueHeaderControls";
 import { useLeague } from "../context/LeagueContext";
@@ -14,10 +15,11 @@ import ScheduleManager from "../features/schedule/ScheduleManager";
 import { useAdminSession } from "../hooks/useAdminSession";
 
 type EntityType = "players" | "teams" | "tracks";
-type ManagerTab = "competition" | "schedule" | "matches" | "aliases";
+type ManagerTab = "competition" | "tournaments" | "schedule" | "matches" | "aliases";
 
 const managerTabs: Array<{ id: ManagerTab; label: string }> = [
   { id: "competition", label: "Competition Setup" },
+  { id: "tournaments", label: "Tournament Setup" },
   { id: "schedule", label: "Schedule" },
   { id: "matches", label: "Match Data Management" },
   { id: "aliases", label: "Alias Management" },
@@ -393,10 +395,11 @@ function TeamComparisonCard({
 
 export default function AdminAliasManagementPage(): React.JSX.Element {
   const auth = useAdminSession();
-  const { league } = useLeague();
+  const { league, leaguePath } = useLeague();
   const [managerTab, setManagerTab] = useState<ManagerTab>("competition");
   const [visitedManagerTabs, setVisitedManagerTabs] = useState<Record<ManagerTab, boolean>>({
     competition: true,
+    tournaments: false,
     schedule: false,
     matches: false,
     aliases: false,
@@ -1104,7 +1107,7 @@ export default function AdminAliasManagementPage(): React.JSX.Element {
           </div>
           <div className="flex flex-wrap items-center justify-end gap-4">
             <nav className="flex flex-wrap gap-3">
-              <Link to="/admin/access" className="text-blue-300 hover:text-blue-200">
+              <Link to={leaguePath("/admin/access")} className="text-blue-300 hover:text-blue-200">
                 Admin access
               </Link>
             </nav>
@@ -1119,7 +1122,7 @@ export default function AdminAliasManagementPage(): React.JSX.Element {
         {auth.session?.authenticated ? (
           <>
             <div
-              className="grid grid-cols-2 overflow-hidden rounded-lg border border-white/15 bg-zinc-950/90 p-1 lg:grid-cols-4"
+              className="grid grid-cols-2 overflow-hidden rounded-lg border border-white/15 bg-zinc-950/90 p-1 lg:grid-cols-5"
               role="tablist"
               aria-label="Database management sections"
             >
@@ -1164,7 +1167,21 @@ export default function AdminAliasManagementPage(): React.JSX.Element {
                   ready before match JSON is submitted.
                 </p>
               </div>
-              {visitedManagerTabs.competition ? <CompetitionSetupManager league={league} /> : null}
+              {visitedManagerTabs.competition ? (
+                <CompetitionSetupManager key={league} league={league} />
+              ) : null}
+            </section>
+
+            <section
+              id="database-manager-panel-tournaments"
+              role="tabpanel"
+              aria-labelledby="database-manager-tab-tournaments"
+              hidden={managerTab !== "tournaments"}
+              className="border border-white/15 bg-zinc-950/90 p-4"
+            >
+              {visitedManagerTabs.tournaments ? (
+                <TournamentManager key={league} host={league} />
+              ) : null}
             </section>
 
             <section

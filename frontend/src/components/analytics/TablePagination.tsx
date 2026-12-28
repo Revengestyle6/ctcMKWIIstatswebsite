@@ -69,6 +69,7 @@ export function TablePaginationControls({
   onPageChange,
   onExport,
   beforeActions,
+  compact = false,
 }: {
   label: string;
   total: number;
@@ -78,15 +79,23 @@ export function TablePaginationControls({
   onPageChange: (page: number) => void;
   onExport?: () => void;
   beforeActions?: ReactNode;
+  compact?: boolean;
 }) {
   const firstShown = total ? firstIndex + 1 : 0;
   const lastShown = Math.min(firstIndex + PAGE_SIZE, total);
   const buttonClass =
-    "min-h-10 rounded-md border border-white/20 bg-white/5 px-3 text-sm font-semibold text-white transition hover:border-blue-300/60 hover:bg-blue-500/15 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-white/20 disabled:hover:bg-white/5";
+    (compact ? "min-h-7 px-2 text-xs " : "min-h-10 px-3 text-sm ") +
+    "rounded-md border border-white/20 bg-white/5 font-semibold text-white transition hover:border-blue-300/60 hover:bg-blue-500/15 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-white/20 disabled:hover:bg-white/5";
 
   return (
-    <div className="flex flex-col gap-3 rounded-md border border-white/10 bg-white/[.03] p-3 sm:flex-row sm:items-center sm:justify-between">
-      <p className="text-sm text-gray-300" aria-live="polite">
+    <div
+      className={
+        compact
+          ? "flex flex-wrap items-center justify-between gap-1 border-t border-white/10 bg-white/[.03] px-2 py-1 text-xs"
+          : "flex flex-col gap-3 rounded-md border border-white/10 bg-white/[.03] p-3 sm:flex-row sm:items-center sm:justify-between"
+      }
+    >
+      <p className={compact ? "text-xs text-gray-300" : "text-sm text-gray-300"} aria-live="polite">
         Showing{" "}
         <strong className="text-white">
           {firstShown}–{lastShown}
@@ -109,7 +118,9 @@ export function TablePaginationControls({
         >
           ← Previous
         </button>
-        <span className="min-w-24 text-center text-sm font-semibold text-gray-200">
+        <span
+          className={`text-center font-semibold text-gray-200 ${compact ? "text-xs" : "min-w-24 text-sm"}`}
+        >
           Page {page} of {pageCount}
         </span>
         <button

@@ -7,12 +7,23 @@ import SeasonDivisionSelector from "../components/SeasonDivisionSelector";
 import TeamCompetitionStatusManager from "../components/TeamCompetitionStatusManager";
 import { useLeague } from "../context/LeagueContext";
 import { matchHistoryPath } from "../features/match-history/matchHistoryLinks";
-import { schedulePath } from "../features/schedule/scheduleTypes";
+import {
+  type PublicSchedule,
+  type ScheduleDetails,
+  schedulePath,
+} from "../features/schedule/scheduleTypes";
 import {
   formatQualification,
   type LeaderboardPlayer,
   rankLeaderboard,
 } from "../features/standings/leaderboard";
+import { leagueDraw } from "../features/standings/playoffProjection";
+import {
+  type EventView,
+  initialRound,
+  leaderboardRounds,
+  nameOf,
+} from "../features/tournament/model";
 import { useAdminSession } from "../hooks/useAdminSession";
 import { useSeasonDivision } from "../hooks/useSeasonDivision";
 
@@ -60,7 +71,7 @@ type MatchResult = {
   }>;
 };
 
-type PlayoffSeries = {
+export type PlayoffSeries = {
   playoff_series_id: number;
   stage: "semifinals" | "finals";
   label: string;
@@ -77,11 +88,12 @@ type PlayoffSeries = {
   }>;
   matches: Array<{
     match_id: number;
+    series_match_number?: number;
     label: string;
-    teams: Array<{ team_id: number; tag: string; score: number }>;
+    teams: Array<{ team_id: number; team_season_entry_id?: number; tag: string; score: number }>;
   }>;
 };
-type StandingsResponse = {
+export type StandingsResponse = {
   league: string;
   season: string;
   division: string;
@@ -95,6 +107,7 @@ type StandingsResponse = {
   conference_config: { enabled: boolean; valid: boolean };
   playoff_qualification: {
     team_count: number | null;
+    semifinals?: number[][];
     seeds: Array<{
       seed: number;
       team_season_entry_id: number;
@@ -450,17 +463,22 @@ function MatchupMatrix({
 }
 
 function PlayerLeaderboard({
+  round,
   players,
   season,
   division,
 }: {
+  round: string;
   players: LeaderboardPlayer[];
   season: string;
   division: string;
 }) {
   const { leaguePath } = useLeague();
-  const [eligibleOnly, setEligibleOnly] = useState(true);
-  const [role, setRole] = useState<"runner" | "bagger">("runner");
+  const [query] = useSearchParams();
+  const [eligibleOnly, setEligibleOnly] = useState(query.get("eligible") !== "all");
+  const [role, setRole] = useState<"runner" | "bagger">(
+    query.get("role") === "bagger" ? "bagger" : "runner"
+  );
   const [showPoints, setShowPoints] = useState(false);
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
@@ -544,7 +562,17 @@ function PlayerLeaderboard({
           </div>
         </fieldset>
         <fieldset className="min-w-0">
-          <legend className="mb-1.5 text-xs font-semibold text-gray-300">Point type</legend>
+          <legend className="relative mb-1.5 w-full text-xs font-semibold text-gray-300">
+            Point type
+            <Link
+              to={leaguePath(
+                `/standings/audit?season=${season}&division=${division}&round=${round}&role=${role}&eligible=${eligibleOnly ? "eligible" : "all"}`
+              )}
+              className="absolute right-0 top-[5px] origin-right -translate-y-1/2 scale-75 rounded border border-white/20 px-2 py-1 text-xs font-semibold text-gray-200 hover:bg-white/10 focus:outline-none league-focus-ring"
+            >
+              Audit
+            </Link>
+          </legend>
           <div className="grid grid-cols-2 overflow-hidden rounded-md border border-white/20 bg-black/40">
             {POINT_TYPE_OPTIONS.map((option) => (
               <button
@@ -724,28 +752,25 @@ function PlayoffBracket({
   division: string;
 }) {
   const { leaguePath } = useLeague();
-  if (!series.length)
-    return (
-      <p className="text-sm text-gray-400">
-        No playoff series have been recorded for this division.
-      </p>
-    );
+  if (!series.length) return <p className="text-sm text-gray-400">Playoff matchups are pending.</p>;
   return (
     <div className="grid gap-4 lg:grid-cols-3">
       {series.map((item) => (
         <article
           key={item.playoff_series_id}
-          className={`rounded-lg border bg-black/45 p-4 ${item.stage === "finals" ? "league-accent-border" : "border-white/10"}`}
+          className={`rounded-lg border bg-black/45 p-4 ${item.stage === "finals" && item.status === "in_progress" && item.participants.length === 2 && item.participants.every((t) => t.team_id > 0) ? "league-accent-border" : "border-white/10"}`}
         >
           <div className="flex items-start justify-between gap-2">
             <div>
               <p className="text-xs font-bold uppercase tracking-wider league-accent-text">
                 {item.label}
               </p>
-              <h3 className="mt-1 font-bold">Best of {item.best_of}</h3>
+              <h3 className="mt-1 font-bold">{item.best_of ? `Best of ${item.best_of}` : "TBD"}</h3>
             </div>
             <span className="rounded-full bg-white/10 px-2 py-1 text-[0.65rem] uppercase">
-              {item.status.replace("_", " ")}
+              {item.participants.some((t) => t.team_id < 0)
+                ? "Pending"
+                : item.status.replace("_", " ")}
             </span>
           </div>
           <div className="mt-4 space-y-2">
@@ -754,9 +779,16 @@ function PlayoffBracket({
                 key={team.team_season_entry_id}
                 className={`flex items-center justify-between rounded border px-3 py-2 ${item.winner_team_season_entry_id === team.team_season_entry_id ? "border-emerald-300/50 bg-emerald-950/35" : "border-white/10"}`}
               >
-                <span className="font-semibold">
-                  {team.name} <span className="text-xs text-gray-400">{team.tag}</span>
-                </span>
+                {team.team_id > 0 ? (
+                  <Link
+                    className="font-semibold hover:underline"
+                    to={leaguePath(`/teams/${team.team_id}`)}
+                  >
+                    {team.name} <span className="text-xs text-gray-400">{team.tag}</span>
+                  </Link>
+                ) : (
+                  <span className="font-semibold">TBD</span>
+                )}
                 <span className="text-lg font-black">{team.wins}</span>
               </div>
             ))}
@@ -785,14 +817,31 @@ function PlayoffBracket({
   );
 }
 
+function scoringCaption({ win, draw, bonus, threshold }: EventView["points"]) {
+  const base = `${win} for a win · ${draw} for a tie`;
+  if (!bonus || !threshold) return `${base} · 0 for a loss`;
+  const margin = threshold === 1 ? "1 point" : `${threshold} or fewer`;
+  return `${base} · ${bonus} for a loss by ${margin}`;
+}
+
 export default function StandingsPage(): React.JSX.Element {
-  const { league, config, leaguePath } = useLeague();
+  const { league, config, leaguePath, tournament } = useLeague();
+  const caption = scoringCaption(
+    tournament?.points ?? { win: 3, draw: 2, bonus: 1, threshold: 20 }
+  );
   const auth = useAdminSession();
   const [searchParams, setSearchParams] = useSearchParams();
   const scope = useSeasonDivision({
     initialSeason: searchParams.get("season") ?? "",
     initialDivision: searchParams.get("division") ?? "",
   });
+  const round = searchParams.get("round") ?? initialRound(tournament);
+  function setRound(value: string) {
+    const next = new URLSearchParams(searchParams);
+    next.set("round", value);
+    setSearchParams(next);
+  }
+  const [calendar, setCalendar] = useState<ScheduleDetails>();
   const [data, setData] = useState<StandingsResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -803,12 +852,16 @@ export default function StandingsPage(): React.JSX.Element {
     let cancelled = false;
     setLoading(true);
     setError("");
-    fetchJson<StandingsResponse>("/api/standings", {
-      league,
-      season: scope.season,
-      division: scope.division,
-      _refresh: refreshVersion || undefined,
-    })
+    const request = tournament
+      ? eventStandings(tournament, round)
+      : fetchJson<StandingsResponse>("/api/standings", {
+          round,
+          league,
+          season: scope.season,
+          division: scope.division,
+          _refresh: refreshVersion || undefined,
+        });
+    request
       .then((response) => {
         if (!cancelled) setData(response);
       })
@@ -824,8 +877,27 @@ export default function StandingsPage(): React.JSX.Element {
     return () => {
       cancelled = true;
     };
-  }, [league, refreshVersion, scope.division, scope.season]);
+  }, [league, refreshVersion, scope.division, scope.season, round, tournament]);
 
+  useEffect(() => {
+    if (tournament || !scope.season || !scope.division) return;
+    let active = true;
+    setCalendar(undefined);
+    fetchJson<PublicSchedule>("/api/schedule", {
+      league,
+      season: scope.season,
+      division: scope.division,
+    })
+      .then((response) => {
+        if (active && response.schedule) setCalendar(response);
+      })
+      .catch(() => {
+        if (active) setCalendar(undefined);
+      });
+    return () => {
+      active = false;
+    };
+  }, [league, scope.season, scope.division, tournament]);
   const statusTeams = useMemo<TeamScope[]>(() => {
     if (!data) return [];
     return data.standings.map((team) => ({
@@ -845,6 +917,7 @@ export default function StandingsPage(): React.JSX.Element {
 
   function updateScope(nextSeason: string, nextDivision: string): void {
     const params = new URLSearchParams(searchParams);
+    params.delete("round");
     params.set("league", league);
     if (nextSeason) params.set("season", nextSeason);
     else params.delete("season");
@@ -873,10 +946,12 @@ export default function StandingsPage(): React.JSX.Element {
               <p className="mt-3 text-xs font-bold uppercase tracking-[0.25em] league-accent-text">
                 {config.shortName} competition
               </p>
-              <h1 className="mt-1 text-3xl font-black sm:text-4xl">Divisional Standings</h1>
+              <h1 className="mt-1 text-3xl font-black sm:text-4xl">
+                {tournament ? "Group Standings" : "Divisional Standings"}
+              </h1>
               <p className="mt-2 max-w-2xl text-sm text-gray-300">
-                League table, head-to-head score grid, eligible GP averages, and playoff progress in
-                one view.
+                {tournament ? "Group table" : "League table"}, head-to-head score grid, eligible GP
+                averages, and playoff progress in one view.
               </p>
             </div>
             <LeagueHeaderControls logoClassName="h-16 w-16" />
@@ -912,7 +987,7 @@ export default function StandingsPage(): React.JSX.Element {
         ) : null}
         {data ? (
           <div className={`space-y-5 transition-opacity ${loading ? "opacity-60" : "opacity-100"}`}>
-            {auth.session?.authenticated && statusTeams.length > 0 ? (
+            {!tournament && auth.session?.authenticated && statusTeams.length > 0 ? (
               <TeamCompetitionStatusManager
                 key={`${data.league}:${data.season}:${data.division}`}
                 teams={statusTeams}
@@ -936,12 +1011,10 @@ export default function StandingsPage(): React.JSX.Element {
                       >
                         <div className="border-b border-white/10 px-5 py-4">
                           <p className="text-xs font-bold uppercase tracking-widest league-accent-text">
-                            League Table
+                            {tournament ? "Group Table" : "League Table"}
                           </p>
                           <h2 className="mt-1 text-xl font-bold">{conference.name}</h2>
-                          <p className="mt-1 text-xs text-gray-400">
-                            3 for a win · 2 for a tie · 1 for a loss by 20 or fewer
-                          </p>
+                          <p className="mt-1 text-xs text-gray-400">{caption}</p>
                         </div>
                         <StandingsTable standings={conference.standings} />
                       </section>
@@ -950,10 +1023,10 @@ export default function StandingsPage(): React.JSX.Element {
                 ) : (
                   <section className="overflow-hidden rounded-xl border border-white/10 bg-zinc-950/90 shadow-2xl">
                     <div className="border-b border-white/10 px-5 py-4">
-                      <h2 className="text-xl font-bold">League Table</h2>
-                      <p className="mt-1 text-xs text-gray-400">
-                        3 for a win · 2 for a tie · 1 for a loss by 20 or fewer
-                      </p>
+                      <h2 className="text-xl font-bold">
+                        {tournament ? "Group Table" : "League Table"}
+                      </h2>
+                      <p className="mt-1 text-xs text-gray-400">{caption}</p>
                     </div>
                     <StandingsTable standings={data.standings} />
                   </section>
@@ -976,20 +1049,36 @@ export default function StandingsPage(): React.JSX.Element {
                 </section>
               </div>
               <section className="flex min-w-0 flex-col rounded-xl border border-white/10 bg-zinc-950/90 p-5 shadow-2xl">
-                <div className="mb-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <h2 className="text-xl font-bold">Player GP Average</h2>
-                    <Link
-                      to={leaguePath(
-                        `/standings/audit?season=${scope.season}&division=${scope.division}`
-                      )}
-                      className="rounded border border-white/20 px-2 py-1 text-xs font-semibold text-gray-200 hover:bg-white/10 focus:outline-none league-focus-ring"
+                <div className="mb-3 flex items-center gap-2 [container-type:inline-size]">
+                  <h2 className="mr-auto whitespace-nowrap text-[clamp(0.875rem,5.5cqw,1.25rem)] font-bold">
+                    Player GP Average
+                  </h2>
+                  <div className="relative min-w-0 max-w-36 flex-1">
+                    <select
+                      aria-label="Round"
+                      className="block h-7 w-full appearance-none truncate rounded-md border border-white/20 bg-black/40 pl-2 pr-5 text-xs font-semibold text-gray-200 transition-colors hover:bg-white/10 focus:outline-none league-focus-ring [color-scheme:dark]"
+                      value={round}
+                      onChange={(ev) => setRound(ev.target.value)}
                     >
-                      Audit
-                    </Link>
+                      {Object.entries(
+                        leaderboardRounds(
+                          tournament,
+                          data.playoffs.series.map((s) => s.stage)
+                        )
+                      ).map(([key, name]) => (
+                        <option key={key} value={key}>
+                          {name}
+                        </option>
+                      ))}
+                    </select>
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute right-2.5 top-1/2 h-1.5 w-1.5 -translate-y-2/3 rotate-45 border-b-2 border-r-2 league-accent-border"
+                    />
                   </div>
                 </div>
                 <PlayerLeaderboard
+                  round={round}
                   players={data.leaderboard}
                   season={data.season}
                   division={data.division}
@@ -999,7 +1088,7 @@ export default function StandingsPage(): React.JSX.Element {
             <section className="rounded-xl border border-white/10 bg-zinc-950/90 p-5 shadow-2xl">
               <div className="mb-4">
                 <p className="text-xs font-bold uppercase tracking-widest league-accent-text">
-                  Postseason
+                  Playoffs
                 </p>
                 <h2 className="text-xl font-bold">Playoff Bracket</h2>
               </div>
@@ -1011,7 +1100,8 @@ export default function StandingsPage(): React.JSX.Element {
                       className="rounded border border-white/10 bg-black/30 p-3"
                     >
                       <p className="text-xs uppercase tracking-wide text-gray-400">
-                        Seed {team.seed} · {team.qualification.replace("_", " ")}
+                        Seed {team.seed} ·{" "}
+                        {tournament ? "Group Table" : team.qualification.replace("_", " ")}
                       </p>
                       <p className="mt-1 font-bold">
                         {team.tag} — {team.name}
@@ -1021,7 +1111,7 @@ export default function StandingsPage(): React.JSX.Element {
                 </div>
               ) : null}
               <PlayoffBracket
-                series={data.playoffs.series}
+                series={tournament ? data.playoffs.series : leagueDraw(data, calendar)}
                 season={data.season}
                 division={data.division}
               />
@@ -1031,4 +1121,98 @@ export default function StandingsPage(): React.JSX.Element {
       </div>
     </main>
   );
+}
+
+async function eventStandings(e: EventView, round: string): Promise<StandingsResponse> {
+  const { leaderboard } = await fetchJson<{ leaderboard: LeaderboardPlayer[] }>(
+    `/api/tournaments/${e.host}/${e.slug}/stats`,
+    { round, summary: 1 }
+  );
+  const teams = new Map(e.teams.map((t) => [t.id, t]));
+  const info = (id: number) => ({
+    team_id: teams.get(id)?.team_id ?? id,
+    team_season_entry_id: id,
+    name: teams.get(id)?.name ?? "TBD",
+    tag: teams.get(id)?.tag ?? "",
+  });
+  const standings = e.table.map((row) => ({
+    ...row,
+    ...info(row.team_season_entry_id),
+    logo_url: teams.get(row.team_season_entry_id)?.logo ?? "",
+    status: "active" as const,
+    status_note: null,
+    head_to_head_differential: 0,
+    conference: null,
+    hex_color: null,
+  }));
+  const matches = e.fixtures.flatMap((f) => {
+    const result = e.matches.find((m) => m.key === f.key);
+    if (!result) return [];
+    return [
+      {
+        match_id: result.id,
+        match_number: f.meeting,
+        label: `M${f.meeting}`,
+        result_type: "played" as const,
+        standings_adjusted: false,
+        teams: [f.home, f.away].map((id, i) => {
+          const other = i ? f.home : f.away;
+          const score = result.scores[id],
+            against = result.scores[other];
+          return {
+            ...info(id),
+            adjusted_score: score,
+            adjusted_opponent_score: against,
+            original_score: score,
+            original_opponent_score: against,
+            standings_points: result.standings[id],
+            outcome:
+              score === against
+                ? ("tie" as const)
+                : score > against
+                  ? ("win" as const)
+                  : ("loss" as const),
+          };
+        }),
+      },
+    ];
+  });
+  const seeds = (
+    e.seeds.length ? e.seeds : standings.slice(0, e.qualifiers).map((t) => t.team_season_entry_id)
+  ).map((id, i) => ({ ...info(id), seed: i + 1, qualification: "league_table" as const }));
+  const series = e.series.map((s, index) => ({
+    playoff_series_id: index + 1,
+    stage:
+      s.round ===
+      Object.keys(e.rounds)
+        .filter((k) => k !== "P")
+        .at(-1)
+        ? ("finals" as const)
+        : ("semifinals" as const),
+    label: nameOf(e, s.key),
+    best_of: e.rounds[s.round].best_of,
+    status: s.winner ? ("complete" as const) : ("in_progress" as const),
+    winner_team_id: s.winner ? info(s.winner).team_id : null,
+    winner_team_season_entry_id: s.winner,
+    participants: s.teams.map((id, i) => ({ ...info(id ?? -i - 1), wins: s.wins[i] })),
+    matches: e.matches
+      .filter((g) => g.key === s.key)
+      .map((g) => ({
+        match_id: g.id,
+        label: `M${g.number}`,
+        teams: s.teams.map((id) => ({ ...info(id ?? 0), score: g.scores[id ?? 0] })),
+      })),
+  }));
+  return {
+    league: e.host,
+    season: "event",
+    division: "event",
+    standings,
+    conferences: [],
+    conference_config: { enabled: false, valid: true },
+    playoff_qualification: { team_count: e.qualifiers, seeds },
+    matches,
+    leaderboard,
+    playoffs: { format: e.rounds, series },
+  };
 }

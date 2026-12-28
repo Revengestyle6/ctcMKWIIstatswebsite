@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { fetchTeamScopes, searchTracks, type TeamScope, type TrackOption } from "../api";
+import { AnalyticsRound } from "../components/AnalyticsRound";
 import {
   type CsvColumn,
   csvFilename,
@@ -15,6 +16,7 @@ import {
 } from "../components/dashboard/DashboardPrimitives";
 import { useLeague } from "../context/LeagueContext";
 import { matchHistoryPath } from "../features/match-history/matchHistoryLinks";
+import { useAnalyticsLabel, useAnalyticsScope } from "../hooks/useAnalyticsScope";
 import { useSeasonDivision } from "../hooks/useSeasonDivision";
 import {
   fetchTrackDashboard,
@@ -128,6 +130,9 @@ function MarginHistogram({ rows, split }: { rows: TrackMarginBucket[]; split: bo
 }
 
 export default function TrackDashboard() {
+  const analytics = useAnalyticsScope();
+  const eventLabel = useAnalyticsLabel();
+  const { tournament } = useLeague();
   const { trackId = "" } = useParams();
   const numericTrackId = Number(trackId);
   const { league, leaguePath, config } = useLeague();
@@ -153,11 +158,11 @@ export default function TrackDashboard() {
   );
 
   useEffect(() => {
-    fetchTeamScopes()
+    fetchTeamScopes(analytics)
       .then(setTeamScopes)
       .catch(() => setTeamScopes([]))
       .finally(() => setTeamScopesLoaded(true));
-  }, []);
+  }, [analytics]);
   useEffect(() => {
     let cancelled = false;
     setTrackChoicesLoading(true);
@@ -182,12 +187,13 @@ export default function TrackDashboard() {
           teamScopes
             .filter(
               (team) =>
-                team.league === league && team.season === season && team.division === division
+                team.league === league &&
+                (tournament || (team.season === season && team.division === division))
             )
             .map((team) => [team.team_id, team])
         ).values()
       ),
-    [teamScopes, league, season, division]
+    [teamScopes, league, season, division, tournament]
   );
   useEffect(() => {
     if (teamScopesLoaded && teamId && !teams.some((team) => String(team.team_id) === teamId))
@@ -195,19 +201,19 @@ export default function TrackDashboard() {
   }, [teamScopesLoaded, teams, teamId]);
   useEffect(() => {
     if (loadingScope || !Number.isInteger(numericTrackId)) return;
-    const next = new URLSearchParams({
-      league,
-      season: season || "all",
-      division: season ? division || "all" : "all",
-    });
+    const next = new URLSearchParams(
+      tournament
+        ? { league, tournament: tournament.slug, round: analytics.round ?? "total" }
+        : { league, season: season || "all", division: season ? division || "all" : "all" }
+    );
     if (teamId) next.set("team_id", teamId);
     next.set("min_races", String(minPlays));
-    setParams(next, { replace: true });
+    if (params.toString() !== next.toString()) setParams(next, { replace: true });
     let cancelled = false;
     setLoading(true);
     setError("");
     fetchTrackDashboard(numericTrackId, {
-      league,
+      ...analytics,
       season,
       division,
       team_id: teamId ? Number(teamId) : undefined,
@@ -228,48 +234,66 @@ export default function TrackDashboard() {
     return () => {
       cancelled = true;
     };
-  }, [numericTrackId, league, season, division, teamId, minPlays, loadingScope, setParams]);
+  }, [
+    analytics,
+    tournament,
+    numericTrackId,
+    league,
+    season,
+    division,
+    teamId,
+    minPlays,
+    loadingScope,
+    params,
+    setParams,
+  ]);
 
   const controls = (
     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-      <label className="grid gap-1 text-sm font-semibold text-gray-300">
-        Season
-        <select
-          className={selectClass}
-          value={season}
-          disabled={loadingScope}
-          onChange={(event) => {
-            setSeason(event.target.value);
-            setTeamId("");
-          }}
-        >
-          <option value="">All seasons</option>
-          {seasons.map((item) => (
-            <option key={item.season} value={item.season}>
-              {item.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="grid gap-1 text-sm font-semibold text-gray-300">
-        Division
-        <select
-          className={selectClass}
-          value={division}
-          disabled={!season || loadingScope}
-          onChange={(event) => {
-            setDivision(event.target.value);
-            setTeamId("");
-          }}
-        >
-          <option value="">All divisions</option>
-          {divisions.map((item) => (
-            <option key={item.division} value={item.division}>
-              {item.name}
-            </option>
-          ))}
-        </select>
-      </label>
+      {tournament ? (
+        <AnalyticsRound />
+      ) : (
+        <>
+          <label className="grid gap-1 text-sm font-semibold text-gray-300">
+            Season
+            <select
+              className={selectClass}
+              value={season}
+              disabled={loadingScope}
+              onChange={(event) => {
+                setSeason(event.target.value);
+                setTeamId("");
+              }}
+            >
+              <option value="">All seasons</option>
+              {seasons.map((item) => (
+                <option key={item.season} value={item.season}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="grid gap-1 text-sm font-semibold text-gray-300">
+            Division
+            <select
+              className={selectClass}
+              value={division}
+              disabled={!season || loadingScope}
+              onChange={(event) => {
+                setDivision(event.target.value);
+                setTeamId("");
+              }}
+            >
+              <option value="">All divisions</option>
+              {divisions.map((item) => (
+                <option key={item.division} value={item.division}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </>
+      )}
       <label className="grid gap-1 text-sm font-semibold text-gray-300">
         Team
         <select
@@ -307,9 +331,9 @@ export default function TrackDashboard() {
   });
   if (teamId) comparisonQuery.set("team_id", teamId);
   comparisonQuery.set("min_races", String(minPlays));
-  const navigatorScope = [config.shortName, season.toUpperCase(), division.toUpperCase()]
-    .filter(Boolean)
-    .join(" · ");
+  const navigatorScope =
+    eventLabel ||
+    [config.shortName, season.toUpperCase(), division.toUpperCase()].filter(Boolean).join(" · ");
   const metrics = data?.metrics;
   const maxTiming = Math.max(1, ...(metrics?.timing_counts ?? []));
   const paginationKey = `${numericTrackId}:${league}:${season}:${division}:${teamId}:${minPlays}`;
@@ -409,7 +433,7 @@ export default function TrackDashboard() {
                 {
                   label: "Times played",
                   value: String(metrics.appearances),
-                  detail: "Regular season",
+                  detail: eventLabel || "Regular season",
                 },
                 { label: "Teams represented", value: String(metrics.unique_teams) },
                 {

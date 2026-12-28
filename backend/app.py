@@ -14,6 +14,7 @@ from flask_compress import Compress
 from flask_cors import CORS
 from routes.access import access_api
 from routes.admin import admin_api
+from routes.common import InvalidCompetitionScope, check_competition_scope, error_response
 from routes.lorenzi import lorenzi_api
 from routes.operations import operations_api
 from routes.public import public_api
@@ -50,11 +51,15 @@ def create_app(config=None):
     application.register_blueprint(operations_api)
     application.register_blueprint(schedule_api)
 
+    application.register_error_handler(InvalidCompetitionScope, error_response)
+
     @application.before_request
     def start_request():
         supplied_id = request.headers.get("X-Request-ID", "").strip()
         g.request_id = supplied_id[:128] if supplied_id else str(uuid.uuid4())
         g.request_started_at = time.monotonic()
+        if request.blueprint:
+            return check_competition_scope()
 
     @application.after_request
     def finish_request(response):

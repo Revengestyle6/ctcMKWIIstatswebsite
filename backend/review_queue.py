@@ -21,15 +21,22 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def validate_submission(session, match_data: dict) -> tuple[bytes, str, list[str]]:
-    validate_committable_match(match_data)
+def validate_submission(session, match_data: dict, *, route=None) -> tuple[bytes, str, list[str]]:
+    if route:
+        from tournament_entry import checked
+
+        checked(session, route, match_data)
+    else:
+        validate_committable_match(match_data)
     content = canonical_json_bytes(match_data)
     maximum_bytes = int(os.environ.get("MAX_REVIEW_SUBMISSION_BYTES", str(1024 * 1024)))
     if len(content) > maximum_bytes:
         raise ValueError(f"Canonical JSON exceeds the {maximum_bytes}-byte submission limit.")
 
     warnings = []
-    new_entries = detect_new_entries(session, match_data, validate_regular_number=True)
+    new_entries = (
+        [] if route else detect_new_entries(session, match_data, validate_regular_number=True)
+    )
     if new_entries:
         warnings.append(f"Administrators must review {len(new_entries)} new database entries.")
     tracks = match_data.get("tracks") or []
@@ -39,7 +46,7 @@ def validate_submission(session, match_data: dict) -> tuple[bytes, str, list[str
             "Unaccounted match: race and track data are unavailable; only totals and recorded GPs can contribute to analytics."
         )
     race_count = match_data["races_played"] if unaccounted else len(tracks)
-    if result_type(match_data) == "played" and race_count != 12:
+    if result_type(match_data) == "played" and race_count != 12 and not route:
         warnings.append(f"This match contains {race_count} races instead of the usual 12.")
     if any((team.get("penalties") or 0) for team in (match_data.get("teams") or {}).values()):
         warnings.append("One or more teams has penalty points.")
@@ -92,8 +99,9 @@ def create_submission(
     warnings_acknowledged: bool,
     network_identifier: str,
     enforce_network_rate_limit: bool = True,
+    route=None,
 ) -> ReviewSubmission:
-    content, fingerprint, warnings = validate_submission(session, match_data)
+    content, fingerprint, warnings = validate_submission(session, match_data, route=route)
     if warnings and not warnings_acknowledged:
         raise RuntimeError(json.dumps({"warnings": warnings}, ensure_ascii=False))
     duplicate = session.scalar(
@@ -113,6 +121,8 @@ def create_submission(
     now = _utc_now()
     safe_filename = Path(original_filename or "match.json").name[:255] or "match.json"
     submission = ReviewSubmission(
+        tournament_id=session.info["verified_tournament_id"] if route else None,
+        pairing_id=match_data["tournament"]["pairing_id"] if route else None,
         submission_id=submission_id,
         fingerprint=fingerprint,
         queue_object_key=queue_key,

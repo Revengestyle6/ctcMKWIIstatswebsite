@@ -38,7 +38,7 @@ function ScheduleDraft({
   division: string;
   onDirtyChange: (dirty: boolean) => void;
 }) {
-  const { league, leaguePath } = useLeague();
+  const { league } = useLeague();
   const [state, setState] = useState<AdminSchedule | null>(null);
   const [draft, setDraft] = useState<ScheduleDocument | null>(null);
   const [pending, setPending] = useState<Action | null>(null);
@@ -250,7 +250,7 @@ function ScheduleDraft({
         {data.published ? (
           <Link
             className="px-1 text-sm league-accent-text hover:underline"
-            to={leaguePath(schedulePath(season, division))}
+            to={`${schedulePath(season, division)}&league=${encodeURIComponent(league)}`}
           >
             View public schedule
           </Link>
@@ -295,7 +295,7 @@ function ScheduleDraft({
         <>
           {!data.complete && draft.origin === "historical" ? (
             <p className="text-sm text-amber-200">
-              Some historical fixture placements are unknown.
+              The schedule is incomplete for some past matches.
             </p>
           ) : null}
           <div className="grid items-start gap-2 xl:grid-cols-2">
@@ -319,7 +319,7 @@ function ScheduleDraft({
                         <input
                           type="date"
                           aria-label={`${label} suggested start`}
-                          className={smallControlClass}
+                          className={`${smallControlClass} [color-scheme:dark]`}
                           value={week.start_date ?? ""}
                           disabled={Boolean(pending)}
                           onChange={(event) => {
@@ -331,7 +331,7 @@ function ScheduleDraft({
                     ) : null}
                     {swapTargets.length ? (
                       <select
-                        aria-label={`Swap ${label.toLowerCase()} fixtures`}
+                        aria-label={`Swap ${label.toLowerCase()} matches`}
                         className={smallControlClass}
                         disabled={Boolean(pending)}
                         value=""
@@ -411,8 +411,8 @@ function ScheduleDraft({
 }
 
 export default function ScheduleManager() {
-  const { league } = useLeague();
-  const scope = useSeasonDivision();
+  const { league, tournament } = useLeague();
+  const scope = useSeasonDivision({ leagueOnly: true });
   const [dirty, setDirty] = useState(false);
 
   function canChangeScope() {
@@ -422,7 +422,14 @@ export default function ScheduleManager() {
   return (
     <div className="space-y-3">
       <div className="max-w-md">
+        {tournament && (
+          <p className="mb-3 text-sm">
+            Editing {league.toUpperCase()} league schedules. Edit tournament schedules in Tournament
+            Setup.
+          </p>
+        )}
         <SeasonDivisionSelector
+          leagueOnly
           compact
           season={scope.season}
           division={scope.division}

@@ -34,6 +34,7 @@ import {
   type PlayerTracks,
 } from "../dashboardApi";
 import { matchHistoryPath } from "../features/match-history/matchHistoryLinks";
+import { useAnalyticsLabel, useAnalyticsScope } from "../hooks/useAnalyticsScope";
 
 function numberValue(value: number | null, suffix = ""): string {
   return value === null ? "-" : `${value}${suffix}`;
@@ -44,7 +45,9 @@ function signedValue(value: number): string {
 }
 
 export default function PlayerDashboard() {
-  const { league, leaguePath, config } = useLeague();
+  const analytics = useAnalyticsScope();
+  const eventLabel = useAnalyticsLabel();
+  const { tournament, league, leaguePath, config } = useLeague();
   const navigate = useNavigate();
   const { playerId = "" } = useParams();
   const numericPlayerId = Number(playerId);
@@ -58,8 +61,8 @@ export default function PlayerDashboard() {
   const [tabError, setTabError] = useState("");
   const [playerChoices, setPlayerChoices] = useState<DashboardEntityOption[]>([]);
   const [playerChoicesLoading, setPlayerChoicesLoading] = useState(true);
-  const season = searchParams.get("season") ?? "";
-  const division = searchParams.get("division") ?? "";
+  const season = tournament?.name ?? searchParams.get("season") ?? "";
+  const division = analytics.round ?? searchParams.get("division") ?? "";
   const teamId = searchParams.get("team_id") ?? "";
   const role: PlayerRoleMode = searchParams.get("role") === "bagger" ? "bagger" : "runner";
   const matchSet = parseMatchSet(searchParams.get("match_set"));
@@ -86,7 +89,7 @@ export default function PlayerDashboard() {
   useEffect(() => {
     let cancelled = false;
     setPlayerChoicesLoading(true);
-    fetchPlayerDirectory(league, season, division, { allScopes: true })
+    fetchPlayerDirectory(league, season, division, { ...analytics, allScopes: true })
       .then((players) => {
         if (cancelled) return;
         setPlayerChoices(
@@ -106,7 +109,7 @@ export default function PlayerDashboard() {
     return () => {
       cancelled = true;
     };
-  }, [division, league, season]);
+  }, [analytics, division, league, season]);
 
   useEffect(() => {
     if (!Number.isInteger(numericPlayerId) || numericPlayerId < 1) {
@@ -118,7 +121,7 @@ export default function PlayerDashboard() {
     setLoading(true);
     setOverviewError(null);
     fetchPlayerOverview(numericPlayerId, {
-      league,
+      ...analytics,
       season: season || undefined,
       division: division || undefined,
       team_id: teamId ? Number(teamId) : undefined,
@@ -148,8 +151,8 @@ export default function PlayerDashboard() {
       cancelled = true;
     };
   }, [
+    analytics,
     numericPlayerId,
-    league,
     season,
     division,
     teamId,
@@ -167,7 +170,7 @@ export default function PlayerDashboard() {
     setTabLoading(true);
     setTabError("");
     const query = {
-      league,
+      ...analytics,
       season: season || undefined,
       division: division || undefined,
       team_id: teamId ? Number(teamId) : undefined,
@@ -201,9 +204,9 @@ export default function PlayerDashboard() {
       cancelled = true;
     };
   }, [
+    analytics,
     activeTab,
     numericPlayerId,
-    league,
     season,
     division,
     teamId,
@@ -314,9 +317,9 @@ export default function PlayerDashboard() {
           },
         ];
   const roleLabel = metrics.role === "runner" ? "runner" : "bagger";
-  const navigatorScope = [config.shortName, season.toUpperCase(), division.toUpperCase()]
-    .filter(Boolean)
-    .join(" · ");
+  const navigatorScope =
+    eventLabel ||
+    [config.shortName, season.toUpperCase(), division.toUpperCase()].filter(Boolean).join(" · ");
 
   return (
     <DashboardShell
@@ -343,13 +346,13 @@ export default function PlayerDashboard() {
             <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-gray-300">
               {currentTeam && (
                 <Link
-                  to={`/teams/${currentTeam.team_id}`}
+                  to={leaguePath(`/teams/${currentTeam.team_id}`)}
                   className="font-semibold text-blue-300 hover:text-blue-200"
                 >
                   {currentTeam.tag} - {currentTeam.name}
                 </Link>
               )}
-              <span>{metrics.seasons} seasons</span>
+              {!tournament && <span>{metrics.seasons} seasons</span>}
               <span>{metrics.teams} teams</span>
             </div>
             <details className="mt-3 text-sm text-gray-300">
@@ -523,7 +526,8 @@ export default function PlayerDashboard() {
                     {data.recent_matches.map((match) => (
                       <tr key={match.match_id} className="border-t border-white/10">
                         <td className="px-4 py-3 text-gray-300">
-                          {match.season.toUpperCase()} {match.division.toUpperCase()}{" "}
+                          {eventLabel ||
+                            `${match.season.toUpperCase()} ${match.division.toUpperCase()}`}{" "}
                           {match.match_number ? `M${match.match_number}` : ""}
                         </td>
                         <td className="px-4 py-3">
@@ -542,7 +546,10 @@ export default function PlayerDashboard() {
                           </Link>
                         </td>
                         <td className="px-4 py-3">
-                          <Link to={`/teams/${match.team.team_id}`} className="hover:text-blue-200">
+                          <Link
+                            to={leaguePath(`/teams/${match.team.team_id}`)}
+                            className="hover:text-blue-200"
+                          >
                             {match.team.tag}
                           </Link>
                         </td>
@@ -550,7 +557,7 @@ export default function PlayerDashboard() {
                           {match.opponents.map((opponent) => (
                             <Link
                               key={opponent.team_id}
-                              to={`/teams/${opponent.team_id}`}
+                              to={leaguePath(`/teams/${opponent.team_id}`)}
                               className="mr-2 hover:text-blue-200"
                             >
                               {opponent.tag}

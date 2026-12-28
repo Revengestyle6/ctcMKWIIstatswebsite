@@ -34,6 +34,7 @@ import {
   type TeamTracks,
 } from "../dashboardApi";
 import { matchHistoryPath } from "../features/match-history/matchHistoryLinks";
+import { useAnalyticsLabel, useAnalyticsScope } from "../hooks/useAnalyticsScope";
 
 function numberValue(value: number | null, suffix = ""): string {
   return value === null ? "-" : `${value}${suffix}`;
@@ -45,7 +46,9 @@ function signedValue(value: number | null): string {
 }
 
 export default function TeamDashboard() {
-  const { league, leaguePath, config } = useLeague();
+  const analytics = useAnalyticsScope();
+  const eventLabel = useAnalyticsLabel();
+  const { tournament, league, leaguePath, config } = useLeague();
   const navigate = useNavigate();
   const { teamId = "" } = useParams();
   const numericTeamId = Number(teamId);
@@ -58,8 +61,8 @@ export default function TeamDashboard() {
   const [tracksResult, setTracksResult] = useState<{ key: string; value: TeamTracks } | null>(null);
   const [tabLoadingKey, setTabLoadingKey] = useState("");
   const [tabError, setTabError] = useState<{ key: string; message: string } | null>(null);
-  const season = searchParams.get("season") ?? "";
-  const division = searchParams.get("division") ?? "";
+  const season = tournament?.name ?? searchParams.get("season") ?? "";
+  const division = analytics.round ?? searchParams.get("division") ?? "";
   const opponentId = searchParams.get("opponent_team_id") ?? "";
   const role: PlayerRoleMode = searchParams.get("role") === "bagger" ? "bagger" : "runner";
   const matchSet = parseMatchSet(searchParams.get("match_set"));
@@ -99,11 +102,11 @@ export default function TeamDashboard() {
       (!(activeTab === "roster" ? roster : tracks) && !visibleTabError));
 
   useEffect(() => {
-    fetchTeamScopes()
+    fetchTeamScopes(analytics)
       .then(setTeamScopes)
       .catch(() => setTeamScopes([]))
       .finally(() => setTeamScopesLoading(false));
-  }, []);
+  }, [analytics]);
 
   const opponentOptions = useMemo<ScopeEntityOption[]>(
     () =>
@@ -128,8 +131,8 @@ export default function TeamDashboard() {
     const scoped = teamScopes.filter(
       (scope) =>
         scope.league === league &&
-        (!season || scope.season === season) &&
-        (!division || scope.division === division)
+        (tournament ||
+          ((!season || scope.season === season) && (!division || scope.division === division)))
     );
     return Array.from(
       new Map(
@@ -143,7 +146,7 @@ export default function TeamDashboard() {
         ])
       ).values()
     ).sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
-  }, [division, league, season, teamScopes]);
+  }, [division, league, season, teamScopes, tournament]);
 
   useEffect(() => {
     if (!Number.isInteger(numericTeamId) || numericTeamId < 1) {
@@ -153,7 +156,7 @@ export default function TeamDashboard() {
     let cancelled = false;
     setError("");
     fetchTeamOverview(numericTeamId, {
-      league,
+      ...analytics,
       season: season || undefined,
       division: division || undefined,
       opponent_team_id: opponentId ? Number(opponentId) : undefined,
@@ -175,8 +178,8 @@ export default function TeamDashboard() {
       cancelled = true;
     };
   }, [
+    analytics,
     numericTeamId,
-    league,
     season,
     division,
     opponentId,
@@ -193,7 +196,7 @@ export default function TeamDashboard() {
     setTabLoadingKey(requestKey);
     setTabError(null);
     fetchTeamRoster(numericTeamId, {
-      league,
+      ...analytics,
       season: season || undefined,
       division: division || undefined,
       opponent_team_id: opponentId ? Number(opponentId) : undefined,
@@ -223,9 +226,9 @@ export default function TeamDashboard() {
       cancelled = true;
     };
   }, [
+    analytics,
     activeTab,
     numericTeamId,
-    league,
     season,
     division,
     opponentId,
@@ -243,7 +246,7 @@ export default function TeamDashboard() {
     setTabLoadingKey(requestKey);
     setTabError(null);
     fetchTeamTracks(numericTeamId, {
-      league,
+      ...analytics,
       season: season || undefined,
       division: division || undefined,
       opponent_team_id: opponentId ? Number(opponentId) : undefined,
@@ -271,9 +274,9 @@ export default function TeamDashboard() {
       cancelled = true;
     };
   }, [
+    analytics,
     activeTab,
     numericTeamId,
-    league,
     season,
     division,
     opponentId,
@@ -335,9 +338,9 @@ export default function TeamDashboard() {
       detail: `${numberValue(metrics.penalties_per_match)} per match`,
     },
   ];
-  const navigatorScope = [config.shortName, season.toUpperCase(), division.toUpperCase()]
-    .filter(Boolean)
-    .join(" · ");
+  const navigatorScope =
+    eventLabel ||
+    [config.shortName, season.toUpperCase(), division.toUpperCase()].filter(Boolean).join(" · ");
 
   return (
     <DashboardShell
@@ -377,7 +380,8 @@ export default function TeamDashboard() {
             {currentEntry && (
               <div className="mt-2 flex flex-wrap items-center gap-3 text-sm text-gray-300">
                 <span>
-                  {currentEntry.season.toUpperCase()} {currentEntry.division.toUpperCase()}
+                  {eventLabel ||
+                    `${currentEntry.season.toUpperCase()} ${currentEntry.division.toUpperCase()}`}
                 </span>
                 {currentEntry.hex_color && (
                   <span
@@ -386,7 +390,7 @@ export default function TeamDashboard() {
                     title={currentEntry.hex_color}
                   />
                 )}
-                <span>{appearances.length} season/division entries</span>
+                {!tournament && <span>{appearances.length} season/division entries</span>}
               </div>
             )}
             <details className="mt-3 text-sm text-gray-300">
@@ -394,8 +398,8 @@ export default function TeamDashboard() {
               <div className="mt-2 flex flex-wrap gap-2 border-l border-white/15 pl-3">
                 {appearances.map((entry) => (
                   <span key={entry.team_season_entry_id} className="border-r border-white/15 pr-2">
-                    {entry.season.toUpperCase()} {entry.division.toUpperCase()}: {entry.name} (
-                    {entry.tag})
+                    {eventLabel || `${entry.season.toUpperCase()} ${entry.division.toUpperCase()}`}:{" "}
+                    {entry.name} ({entry.tag})
                     {entry.competition_status !== "active" ? ` — ${entry.competition_status}` : ""}
                   </span>
                 ))}
@@ -535,7 +539,8 @@ export default function TeamDashboard() {
                     {data.recent_matches.map((match) => (
                       <tr key={match.match_team_id} className="border-t border-white/10">
                         <td className="px-4 py-3 text-gray-300">
-                          {match.season.toUpperCase()} {match.division.toUpperCase()}{" "}
+                          {eventLabel ||
+                            `${match.season.toUpperCase()} ${match.division.toUpperCase()}`}{" "}
                           {match.match_number ? `M${match.match_number}` : ""}
                         </td>
                         <td className="px-4 py-3">
@@ -558,7 +563,7 @@ export default function TeamDashboard() {
                           {match.opponents.map((opponent) => (
                             <Link
                               key={opponent.team_id}
-                              to={`/teams/${opponent.team_id}`}
+                              to={leaguePath(`/teams/${opponent.team_id}`)}
                               className="mr-2 hover:text-blue-200"
                             >
                               {opponent.tag}

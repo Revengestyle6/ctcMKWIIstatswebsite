@@ -216,7 +216,7 @@ test("track analytics supports comparison and per-track drill-down", async ({ pa
     name: "Next team–track strengths page",
   });
   await expect(nextStrengthPage).toBeEnabled();
-  await nextStrengthPage.click();
+  await nextStrengthPage.press("Enter");
   expect(await strengths.locator("ol > li").count()).toBeLessThanOrEqual(6);
   await expect(strengths.getByText(/Page 2 of \d+/)).toBeVisible();
 
@@ -249,7 +249,7 @@ test("track analytics supports comparison and per-track drill-down", async ({ pa
 });
 
 test("standings renders the synchronized competition sections", async ({ page }) => {
-  await page.goto("/standings?league=gsc&season=s15&division=d1");
+  await page.goto("/standings?league=ctc&season=s3&division=d1");
   await expect(page.getByRole("heading", { name: "League Table" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Player GP Average" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Head-to-Head Results" })).toBeVisible();
@@ -283,7 +283,7 @@ test("standings renders the synchronized competition sections", async ({ page })
     .locator("thead th")
     .first()
     .evaluate((header) => header.getBoundingClientRect().width);
-  expect(teamColumnWidth).toBeCloseTo(208, 0);
+  expect(teamColumnWidth).toBeCloseTo(272, 0);
 
   const viewport = page.viewportSize();
   if (viewport && viewport.width >= 1024) {
@@ -312,6 +312,16 @@ test("standings renders the synchronized competition sections", async ({ page })
         .map((cell) => cell.textContent)
     );
   expect(overlappingTeamIdentities).toEqual([]);
+});
+
+test("unsupported tournament links keep the league editor closed", async ({ page }) => {
+  await page.goto("/json-editor?league=ctc&tournament=ctwc&season=s2&division=d1");
+  await expect(page.getByRole("alert")).toContainText("Competition unavailable.");
+  await expect(page.getByRole("link", { name: /Return to/ })).toHaveAttribute(
+    "href",
+    "/?league=ctc"
+  );
+  await expect(page.getByRole("textbox")).toHaveCount(0);
 });
 
 test("match links preserve or recover the match competition scope", async ({ page, request }) => {
@@ -685,6 +695,74 @@ test("competition setup keeps actions independent and browses registered teams b
   await expect(directory.getByText("TT", { exact: true })).toBeVisible();
   await expect(directory.getByText("Canonical team: Test Team")).toBeVisible();
   await expect(directory.getByText(/0 matches|0 points/)).toHaveCount(0);
+  const rosterPath = "/api/admin/competition-setup/team-season-entries/12/roster";
+  const scope = { league: "gsc", season: "s3", division: "d2" };
+  const member = { player_id: 3, friend_code: "0123-4567-8901" };
+  const player = {
+    ...member,
+    canonical_name: "June",
+    active: true,
+    registered: true,
+    appearances: 0,
+  };
+  await page.route(`**${rosterPath}**`, async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (request.method() === "GET") {
+      expect(Object.fromEntries(url.searchParams)).toEqual(scope);
+      return route.fulfill({ json: { players: [] } });
+    }
+    const body = request.postDataJSON();
+    if (url.pathname.endsWith("/preview")) {
+      expect(body).toEqual({ ...scope, codes: "012345678901 222222222222 888888888888" });
+      return route.fulfill({
+        json: {
+          rows: [
+            { ...member, name: "June", input: "012345678901", status: "add" },
+            {
+              ...member,
+              friend_code: "2222-2222-2222",
+              name: "June",
+              input: "222222222222",
+              status: "duplicate",
+            },
+            {
+              name: null,
+              player_id: null,
+              friend_code: "8888-8888-8888",
+              input: "888888888888",
+              status: "unknown",
+            },
+          ],
+        },
+      });
+    }
+    if (body.action === "remove") {
+      expect(body).toEqual({ ...scope, action: "remove", members: [{ player_id: 3 }] });
+      return route.fulfill({ json: { changed: [3], unchanged: [], rejected: [], players: [] } });
+    }
+    expect(body).toEqual({ ...scope, action: "add", members: [member] });
+    return route.fulfill({
+      json: { changed: [3], unchanged: [], rejected: [], players: [player] },
+    });
+  });
+  await directory.getByRole("button", { name: "Manage roster" }).click();
+  const roster = directory.getByRole("region", { name: "Team roster" });
+  await roster
+    .getByLabel("Bulk register by friend code")
+    .fill("012345678901 222222222222 888888888888");
+  await roster.getByRole("button", { name: "Preview codes" }).click();
+  await expect(roster.getByText("Duplicate player")).toBeVisible();
+  await expect(roster.getByRole("button", { name: "Register new player" })).toBeVisible();
+  await roster.getByRole("button", { name: "Add selected (1)" }).click();
+  await expect(roster.getByText(/Awaiting debut/)).toBeVisible();
+  await expect(roster.getByRole("status")).toContainText("1 added");
+  page.once("dialog", (dialog) => dialog.accept());
+  await roster.getByRole("button", { name: "Remove", exact: true }).click();
+  await expect(roster.getByRole("status")).toContainText("1 removed");
+  await expect(roster.getByText(/Awaiting debut/)).toHaveCount(0);
+  await directory.getByLabel(/^Division/).selectOption("4");
+  await expect(roster).toHaveCount(0);
 });
 
 test("competition setup suggests the next season for the selected league", async ({ page }) => {
@@ -1296,7 +1374,10 @@ test("team track minimum-races control stays interactive while results refresh",
     markRefreshStarted = resolve;
   });
 
-  await page.route("**/api/teams/41/overview**", async (route) => {
+  const catalog = await page.request.get("/api/team-scopes");
+  const team = (await catalog.json()).find((entry: { league: string }) => entry.league === "ctc");
+  expect(team).toBeTruthy();
+  await page.route(`**/api/teams/${team.team_id}/overview**`, async (route) => {
     const minimumRaces = new URL(route.request().url()).searchParams.get("min_races");
     if (minimumRaces === "3") {
       markRefreshStarted();
@@ -1305,7 +1386,7 @@ test("team track minimum-races control stays interactive while results refresh",
     await route.continue();
   });
 
-  await page.goto("/teams/41?tab=tracks");
+  await page.goto(`/teams/${team.team_id}?league=ctc&tab=tracks`);
   const minimumRaces = page.getByLabel("Minimum races");
   await expect(minimumRaces).toHaveValue("2");
 
@@ -1349,6 +1430,8 @@ test("authorized JSON editor users can upload directly or submit to the review q
   await page
     .locator('input[type="file"]')
     .setInputFiles("../backend/JSON/ctc/s3/d2/W11 [M11] sts 366 - 356 CS.json");
+  // The imported archive already contains M11. Preview a new match for this pair.
+  await page.getByRole("spinbutton", { name: "Match number" }).fill("99");
 
   await page.getByRole("button", { name: "Review & Upload", exact: true }).first().click();
 
@@ -1497,7 +1580,7 @@ test("json editor flags missing required metadata before review", async ({ page 
   await expect(page.getByText("Season is missing.")).toBeVisible();
   await expect(page.getByText("Division is missing.")).toBeVisible();
   await expect(
-    page.getByText("Match number is required and must be a positive whole number.")
+    page.getByText("Match number is required and must be a positive whole number.", { exact: true })
   ).toBeVisible();
   await expect(
     page.getByText("This match contains 2 races instead of the usual 12.")
@@ -1972,7 +2055,7 @@ test("json editor supports unaccounted GP scores, collapsible entries, missing p
 
 test("unaccounted analytics inclusion is opt-in and survives navigation", async ({ page }) => {
   await page.goto("/stats?league=ctc&season=s3&division=d1");
-  const toggle = page.getByRole("checkbox", { name: /Include unaccounted matches/ });
+  const toggle = page.getByRole("checkbox", { name: /include matches without race level data/i });
   await expect(toggle).not.toBeChecked();
   await toggle.click();
   await expect(toggle).toBeChecked();
@@ -2031,7 +2114,7 @@ test("unaccounted match history shows GP or total scores without race charts", a
       })),
     })
   );
-  await page.route(/\/api\/matches\/90000[12]$/, (route) => {
+  await page.route(/\/api\/matches\/90000[12](?:\?.*)?$/, (route) => {
     const matchId = Number(new URL(route.request().url()).pathname.split("/").at(-1));
     return route.fulfill({ json: details.find((detail) => detail.match_id === matchId) });
   });

@@ -4,6 +4,7 @@ import type { TeamScope } from "../../api";
 import { identityTextKey } from "../../identityText";
 
 type Props = {
+  tournament?: boolean;
   teams: TeamScope[];
   selectedEntryId?: number;
   assignedEntryIds: ReadonlySet<number>;
@@ -11,6 +12,7 @@ type Props = {
 };
 
 export default function TeamScopePool({
+  tournament = false,
   teams,
   selectedEntryId,
   assignedEntryIds,
@@ -36,13 +38,15 @@ export default function TeamScopePool({
         className="flex w-full items-center justify-between gap-3 text-left font-semibold text-violet-200"
         aria-expanded={open}
       >
-        <span>Season team pool</span>
+        <span>{tournament ? "Tournament team pool" : "Season team pool"}</span>
         <span aria-hidden="true">{open ? "−" : "+"}</span>
       </button>
       {open ? (
         <div className="mt-3">
           <p className="text-xs text-gray-400">
-            Select a team already registered in this season and division.
+            {tournament
+              ? "Select a team registered in this tournament."
+              : "Select a team already registered in this season and division."}
           </p>
           {teams.length > 6 ? (
             <input
@@ -50,7 +54,7 @@ export default function TeamScopePool({
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder="Filter teams by name or tag"
-              aria-label="Filter season teams"
+              aria-label={tournament ? "Filter tournament teams" : "Filter season teams"}
               className="mt-3 w-full rounded border border-white/15 bg-black/40 px-3 py-2 text-sm"
             />
           ) : null}

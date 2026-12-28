@@ -2,93 +2,103 @@ import type React from "react";
 import { Link } from "react-router-dom";
 import { HomeLeagueSelector } from "../components/LeagueSwitcher";
 import { useLeague } from "../context/LeagueContext";
+import { TournamentCards } from "../features/tournament/Cards";
 
-const navigationSections = [
-  {
-    id: "competition",
-    eyebrow: "Competition",
-    title: "Follow the season",
-    description: "Standings, completed matches, and the teams and players competing in the league.",
-    links: [
-      {
-        to: "/standings",
-        title: "Divisional Standings",
-        description: "View league tables, head-to-head results, GP averages, and playoff brackets.",
-        featured: true,
-      },
-      {
-        to: "/matches",
-        title: "Match History",
-        description: "Browse complete war tables, race results, tracks, and score progression.",
-      },
-      {
-        to: "/players",
-        title: "Player Dashboards",
-        description: "Browse players and open complete career and season analytics.",
-      },
-      {
-        to: "/teams",
-        title: "Team Dashboards",
-        description: "Browse teams, rosters, records, tracks, and match history.",
-      },
-    ],
-  },
-  {
-    id: "analytics",
-    eyebrow: "Analytics",
-    title: "Explore performance",
-    description: "Compare results across players, teams, tracks, and head-to-head matchups.",
-    links: [
-      {
-        to: "/stats",
-        title: "Player Statistics",
-        description: "Review player averages, race counts, and track performance.",
-      },
-      {
-        to: "/top-team-players",
-        title: "Team Statistics",
-        description: "Compare player production and track results for a selected team.",
-      },
-      {
-        to: "/tracks",
-        title: "Track Analytics",
-        description:
-          "Compare track frequency, scoring margins, timing, and team-specific strengths.",
-      },
-      {
-        to: "/best-matchups",
-        title: "Team Matchups",
-        description: "Compare head-to-head team and track performance.",
-      },
-    ],
-  },
-  {
-    id: "management",
-    eyebrow: "Data & administration",
-    title: "Manage the archive",
-    description:
-      "Tools for maintaining match data, checking archive quality, and reviewing uploads.",
-    links: [
-      {
-        to: "/json-editor",
-        title: "Match JSON Editor",
-        description: "Create, validate, preview, and upload match data.",
-      },
-      {
-        to: "/admin/access",
-        title: "Administrator Access",
-        description:
-          "Sign in to access database health, database management, review tools, and onboarding.",
-      },
-    ],
-  },
-] as const;
+const navigationSections = (tournament: boolean) =>
+  [
+    {
+      id: "competition",
+      eyebrow: "Competition",
+      title: tournament ? "Follow the tournament" : "Follow the season",
+      description: tournament
+        ? "Standings, completed matches, and the teams and players competing in the tournament."
+        : "Standings, completed matches, and the teams and players competing in the league.",
+      links: [
+        {
+          to: "/standings",
+          title: tournament ? "Tournament Standings" : "Divisional Standings",
+          description: tournament
+            ? "View standings, head-to-head results, GP averages, and playoff brackets."
+            : "View league tables, head-to-head results, GP averages, and playoff brackets.",
+          featured: true,
+        },
+        {
+          to: "/matches",
+          title: "Match History",
+          description: "Browse complete war tables, race results, tracks, and score progression.",
+        },
+        {
+          to: "/players",
+          title: "Player Dashboards",
+          description: tournament
+            ? "Browse players and explore their results by tournament round."
+            : "Browse players and open complete career and season analytics.",
+        },
+        {
+          to: "/teams",
+          title: "Team Dashboards",
+          description: "Browse teams, rosters, records, tracks, and match history.",
+        },
+      ],
+    },
+    {
+      id: "analytics",
+      eyebrow: "Analytics",
+      title: "Explore performance",
+      description: "Compare results across players, teams, tracks, and head-to-head matchups.",
+      links: [
+        {
+          to: "/stats",
+          title: "Player Statistics",
+          description: "Review player averages, race counts, and track performance.",
+        },
+        {
+          to: "/top-team-players",
+          title: "Team Statistics",
+          description: "Compare player production and track results for a selected team.",
+        },
+        {
+          to: "/tracks",
+          title: "Track Analytics",
+          description:
+            "Compare track frequency, scoring margins, timing, and team-specific strengths.",
+        },
+        {
+          to: "/best-matchups",
+          title: "Team Matchups",
+          description: "Compare head-to-head team and track performance.",
+        },
+      ],
+    },
+    {
+      id: "management",
+      eyebrow: "Data & administration",
+      title: "Manage the archive",
+      description:
+        "Tools for maintaining match data, checking archive quality, and reviewing uploads.",
+      links: [
+        {
+          to: "/json-editor",
+          title: "Match JSON Editor",
+          description: "Create, validate, preview, and upload match data.",
+        },
+        {
+          to: "/admin/access",
+          title: "Administrator Access",
+          description:
+            "Sign in to access database health, database management, review tools, and onboarding.",
+        },
+      ],
+    },
+  ] as const;
 
 export default function HomePage(): React.JSX.Element {
-  const { config, leaguePath } = useLeague();
+  const { config, leaguePath, tournament } = useLeague();
   return (
     <main className="relative min-h-screen text-white">
-      <section className="border-b border-white/10 bg-black/55 px-5 py-12 sm:px-8 sm:py-16">
+      <section
+        className={`border-b border-white/10 bg-black/55 px-5 pb-12 sm:px-8 sm:pb-16 ${tournament ? "pt-16" : "pt-12 sm:pt-16"}`}
+      >
         <div className="mx-auto max-w-6xl text-center">
           <div className="mx-auto mb-5 w-fit">
             <HomeLeagueSelector />
@@ -99,7 +109,7 @@ export default function HomePage(): React.JSX.Element {
           </p>
 
           <nav className="mx-auto mt-10 max-w-6xl space-y-7 text-left" aria-label="Site pages">
-            {navigationSections.map((section) => (
+            {navigationSections(Boolean(tournament)).map((section) => (
               <section
                 key={section.id}
                 aria-labelledby={`${section.id}-navigation-heading`}
@@ -148,6 +158,7 @@ export default function HomePage(): React.JSX.Element {
                 </div>
               </section>
             ))}
+            {!tournament && <TournamentCards />}
           </nav>
         </div>
       </section>
@@ -157,9 +168,15 @@ export default function HomePage(): React.JSX.Element {
           <div>
             <h2 className="text-2xl font-bold">About the data</h2>
             <p className="mt-3 max-w-3xl leading-7 text-gray-300">
-              Analytics are calculated from MKW Table Bot JSON, reviewed historical files, and
-              matches submitted through the site&apos;s editor. Available seasons and divisions are
-              read directly from the database.
+              {tournament ? (
+                "Statistics include only official matches played in this tournament."
+              ) : (
+                <>
+                  Analytics are calculated from MKW Table Bot JSON, reviewed historical files, and
+                  matches submitted through the site&apos;s editor. Available seasons and divisions
+                  are read directly from the database.
+                </>
+              )}
             </p>
             <p className="mt-3 max-w-3xl leading-7 text-gray-300">
               Historical source data can be missing or incomplete. Report duplicate player

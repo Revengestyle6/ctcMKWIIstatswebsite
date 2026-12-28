@@ -1,17 +1,34 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { resolveAssetUrl } from "../api";
 import { LEAGUES, type LeagueCode } from "../config/leagues";
 import { useLeague } from "../context/LeagueContext";
 
 export function LeagueLogoImage({
+  eventBrand,
   league,
   className = "h-11 w-11",
 }: {
+  eventBrand?: { name: string; logo: string | null };
   league: LeagueCode;
   className?: string;
 }) {
-  const config = LEAGUES[league];
   const [failedUrl, setFailedUrl] = useState("");
+  const { tournament: active } = useLeague();
+  const tournament = eventBrand ?? active;
+  if (tournament)
+    return tournament.logo && failedUrl !== tournament.logo ? (
+      <img
+        src={resolveAssetUrl(tournament.logo)}
+        alt={tournament.name}
+        onError={() => setFailedUrl(tournament.logo ?? "")}
+        className={`${className} object-contain`}
+      />
+    ) : (
+      <span>{tournament.name}</span>
+    );
+  const config = LEAGUES[league];
+
   const failed = failedUrl === config.logoUrl;
 
   if (failed) {

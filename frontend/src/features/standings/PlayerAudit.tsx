@@ -133,7 +133,7 @@ function MatchAudit({
   selectedGp: number | null;
   onGpChange: (gp: number) => void;
 }) {
-  const { leaguePath } = useLeague();
+  const { leaguePath, tournament } = useLeague();
   const gpPanelId = useId();
   const gps = Array.from(
     new Set([
@@ -179,7 +179,12 @@ function MatchAudit({
           <Link
             className="league-accent-text hover:underline"
             to={leaguePath(
-              matchHistoryPath({ season, division, matchId: match.match_id, matchSet: "regular" })
+              matchHistoryPath({
+                season,
+                division,
+                matchId: match.match_id,
+                matchSet: match.match_type === "playoff" ? "playoffs" : "regular",
+              })
             )}
           >
             View full match ↗
@@ -188,7 +193,9 @@ function MatchAudit({
             <Link
               className="text-gray-300 hover:underline"
               to={leaguePath(
-                `/json-editor?season=${season}&division=${division}&edit_match=${match.match_id}`
+                tournament
+                  ? `/json-editor?correct_result=${match.match_id}`
+                  : `/json-editor?season=${season}&division=${division}&edit_match=${match.match_id}`
               )}
             >
               Open in JSON editor ↗
@@ -347,21 +354,30 @@ function MatchAudit({
 }
 
 export function PlayerAudit({
+  roundLabel,
   audit,
   season,
   division,
   role,
   canEdit,
 }: {
+  roundLabel: string;
   audit: StandingsAudit;
   season: string;
   division: string;
   role: LeaderboardRole;
   canEdit: boolean;
 }) {
+  const { tournament } = useLeague();
   const [filter, setFilter] = useState<ReviewFlag | "all">("all");
   const matchSelectId = useId();
-  const [selectedMatchId, setSelectedMatchId] = useState<number | null>(null);
+  // Absences still count toward qualification, but open on a record the player can inspect.
+  const [selectedMatchId, setSelectedMatchId] = useState<number | null>(
+    () =>
+      audit.matches.find(
+        (match) => match.races.some((race) => race.participated) || match.aggregate_entries.length
+      )?.match_id ?? null
+  );
   const [selectedGp, setSelectedGp] = useState<number | null>(null);
   const selectedMatchIndex = Math.max(
     0,
@@ -393,8 +409,9 @@ export function PlayerAudit({
       <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <h2 className="break-words text-xl font-bold">{audit.player.name}</h2>
         <p className="text-xs text-gray-400">
-          {audit.player.team_tag} · {season.toUpperCase()} · {division.toUpperCase()} · Regular
-          season
+          {audit.player.team_tag} ·{" "}
+          {tournament ? tournament.name : `${season.toUpperCase()} · ${division.toUpperCase()}`} ·{" "}
+          {roundLabel}
         </p>
       </header>
       <section
@@ -517,7 +534,7 @@ export function PlayerAudit({
             </p>
             <p>
               A typical role requires at least 12 classified races, with 80% or more in one role,
-              using only this team, season, and division.{" "}
+              using only this team’s results in the selected round.{" "}
               {audit.dominant_role
                 ? `This player is typically a ${audit.dominant_role}: ${audit.role_history.runner} runner races and ${audit.role_history.bagger} bagger races.`
                 : "This player has no dominant role under that rule."}{" "}
@@ -610,8 +627,8 @@ export function PlayerAudit({
                       <span className="block text-xs font-medium">
                         {race.track}
                         <span className="ml-2 font-normal text-gray-500">
-                          Match {match.match_number} · Race {race.race_number} · {race.role} ·{" "}
-                          {race.points ?? "—"} pts
+                          {match.label || `Match ${match.match_number}`} · Race {race.race_number} ·{" "}
+                          {race.role} · {race.points ?? "—"} pts
                         </span>
                       </span>
                       <span className="mt-1 block">

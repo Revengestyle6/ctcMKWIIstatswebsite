@@ -8,6 +8,7 @@ import competition_setup
 import database_health as database_health_service
 import match_management
 import mkc_name_sync
+import roster_management
 import stats_db as stats
 import team_competition
 import team_identity_management
@@ -15,10 +16,12 @@ import team_logo_management
 from acceptance_service import accept_match
 from admin_auth import record_audit, require_admin
 from archive_storage import accepted_object_key, get_archive_storage
+from competition_scope import load_league_match
 from database_health_reviews import set_issue_review
 from extensions import cache
 from flask import Blueprint, g, jsonify, request
 from import_json_to_db import detect_new_entries, import_preview_match
+from match_editor_catalog import roster_players
 from match_review import mkc_profiles_from_entries, unapproved_entries
 from match_upload import (
     prepare_upload_document,
@@ -29,7 +32,9 @@ from models import DatabaseAdditionLog, Match, Season, SourceFile
 from sqlalchemy import func, select
 
 from routes.common import (
+    competition_host,
     error_response,
+    explicit_league_arg,
     match_request_payload,
     player_identity_links_from_payload,
     team_identity_resolutions_from_payload,
@@ -85,11 +90,88 @@ def api_competition_setup_catalog():
         return _competition_setup_error(error)
 
 
+@admin_api.get("/api/admin/competition-setup/team-season-entries/<int:entry_id>/roster")
+@require_admin
+def api_team_roster(entry_id):
+    try:
+        with stats.SessionLocal() as session:
+            roster_management.roster_target(session, entry_id, request.args.to_dict())
+            return jsonify(players=roster_players(session, entry_id, include_inactive=True))
+    except Exception as error:
+        return _competition_setup_error(error)
+
+
+@admin_api.post("/api/admin/competition-setup/team-season-entries/<int:entry_id>/roster/preview")
+@require_admin
+def api_preview_roster(entry_id):
+    try:
+        payload = request.get_json(silent=True) or {}
+        competition_host(payload)
+        with stats.SessionLocal() as session:
+            team = roster_management.roster_target(session, entry_id, payload)
+            return jsonify(
+                rows=roster_management.preview_roster(session, team, payload.get("codes"))
+            )
+    except Exception as error:
+        return _competition_setup_error(error)
+
+
+@admin_api.post("/api/admin/competition-setup/team-season-entries/<int:entry_id>/roster")
+@require_admin
+def api_change_roster(entry_id):
+    try:
+        payload = request.get_json(silent=True) or {}
+        competition_host(payload)
+        with stats.SessionLocal.begin() as session:
+            team = roster_management.roster_target(session, entry_id, payload, lock=True)
+            result = roster_management.change_roster(session, team, payload)
+            if result["changed"]:
+                record_audit(
+                    session,
+                    g.admin_actor,
+                    "roster.updated",
+                    target_type="team_season_entry",
+                    target_id=entry_id,
+                    details={
+                        "action": payload["action"],
+                        "player_ids": result["changed"],
+                        "season_id": team.season_id,
+                        "division_id": team.division_id,
+                        "team_id": team.team_id,
+                    },
+                )
+        cache.clear()
+        return jsonify(result)
+    except Exception as error:
+        return _competition_setup_error(error)
+
+
+@admin_api.post("/api/admin/aliases/players")
+@require_admin
+def api_register_player():
+    try:
+        with stats.SessionLocal.begin() as session:
+            player = roster_management.register_player(session, request.get_json(silent=True) or {})
+            record_audit(
+                session,
+                g.admin_actor,
+                "player.created",
+                target_type="player",
+                target_id=player["id"],
+                details={"canonical_name": player["name"]},
+            )
+        cache.clear()
+        return jsonify(player), 201
+    except Exception as error:
+        return _competition_setup_error(error)
+
+
 @admin_api.post("/api/admin/competition-setup/seasons")
 @require_admin
 def api_competition_setup_season_create():
     try:
         payload = request.get_json(silent=True) or {}
+        competition_host(payload)
         with stats.SessionLocal.begin() as session:
             season = competition_setup.create_season(session, payload)
             record_audit(
@@ -119,6 +201,7 @@ def api_competition_setup_season_create():
 def api_competition_setup_season_update(season_id):
     try:
         payload = request.get_json(silent=True) or {}
+        competition_host(payload)
         with stats.SessionLocal.begin() as session:
             season, previous = competition_setup.update_season(session, season_id, payload)
             current = {
@@ -151,6 +234,7 @@ def api_competition_setup_season_update(season_id):
 def api_competition_setup_division_create():
     try:
         payload = request.get_json(silent=True) or {}
+        competition_host(payload)
         with stats.SessionLocal.begin() as session:
             division = competition_setup.create_division(session, payload)
             season = session.get(Season, division.season_id)
@@ -181,6 +265,7 @@ def api_competition_setup_division_create():
 def api_competition_setup_division_update(division_id):
     try:
         payload = request.get_json(silent=True) or {}
+        competition_host(payload)
         with stats.SessionLocal.begin() as session:
             division, previous = competition_setup.update_division(session, division_id, payload)
             season = session.get(Season, division.season_id)
@@ -211,6 +296,7 @@ def api_competition_setup_division_update(division_id):
 def api_competition_setup_team_create():
     try:
         payload = request.get_json(silent=True) or {}
+        competition_host(payload)
         with stats.SessionLocal.begin() as session:
             team = competition_setup.create_team(session, payload)
             record_audit(
@@ -239,6 +325,7 @@ def api_competition_setup_team_create():
 def api_competition_setup_team_entry_create():
     try:
         payload = request.get_json(silent=True) or {}
+        competition_host(payload)
         with stats.SessionLocal.begin() as session:
             entry, team, season, division = competition_setup.create_team_season_entry(
                 session, payload
@@ -271,6 +358,7 @@ def api_competition_setup_team_entry_create():
 @require_admin
 def api_competition_setup_team_entry_with_logo_create():
     try:
+        competition_host(request.form)
         payload = {
             "team_id": request.form.get("team_id"),
             "season_id": request.form.get("season_id"),
@@ -1182,7 +1270,9 @@ def api_admin_matches():
 def api_admin_match_management(match_id):
     try:
         with stats.SessionLocal() as session:
-            manifest = match_management.match_inventory(session, match_id)
+            manifest = match_management.match_inventory(
+                session, match_id, league_code=explicit_league_arg()
+            )
             return jsonify(
                 {
                     "match": match_management.match_document_for_edit(
@@ -1201,7 +1291,9 @@ def api_admin_match_management(match_id):
 def api_admin_match_delete_manifest(match_id):
     try:
         with stats.SessionLocal() as session:
-            manifest = match_management.match_inventory(session, match_id)
+            manifest = match_management.match_inventory(
+                session, match_id, league_code=explicit_league_arg()
+            )
         response = jsonify(manifest)
         response.headers["Content-Disposition"] = (
             f'attachment; filename="match-{match_id}-deletion-manifest.json"'
@@ -1288,7 +1380,7 @@ def api_admin_match_edit(match_id):
     old_key = None
     try:
         with stats.SessionLocal() as session:
-            old_match = session.get(Match, match_id)
+            old_match = load_league_match(session, match_id, league_code=match_data.get("league"))
             if old_match is None:
                 raise LookupError("Match was not found.")
             source = session.get(SourceFile, old_match.source_file_id)
@@ -1335,7 +1427,9 @@ def api_admin_match_edit(match_id):
         except Exception as archive_error:
             with stats.SessionLocal.begin() as session:
                 source = session.scalar(
-                    select(SourceFile).join(Match).where(Match.match_id == match_id)
+                    select(SourceFile)
+                    .join(Match, Match.source_file_id == SourceFile.source_file_id)
+                    .where(Match.match_id == match_id)
                 )
                 source.archive_status = "repair_required"
                 source.archive_attempts += 1
@@ -1360,7 +1454,9 @@ def api_admin_match_edit(match_id):
             )
         with stats.SessionLocal.begin() as session:
             source = session.scalar(
-                select(SourceFile).join(Match).where(Match.match_id == match_id)
+                select(SourceFile)
+                .join(Match, Match.source_file_id == SourceFile.source_file_id)
+                .where(Match.match_id == match_id)
             )
             source.archive_status = "complete"
             source.storage_generation = stored.generation
@@ -1407,8 +1503,9 @@ def api_admin_match_delete(match_id):
     storage = get_archive_storage()
     old_key = None
     try:
+        host = competition_host(payload)
         with stats.SessionLocal() as session:
-            manifest = match_management.match_inventory(session, match_id)
+            manifest = match_management.match_inventory(session, match_id, league_code=host)
             if payload.get("confirmation", "").strip() != manifest["match"]["label"]:
                 raise ValueError("Confirmation must exactly match the match label.")
             if payload.get("expected_source_fingerprint") != manifest["source"]["fingerprint"]:
@@ -1431,9 +1528,7 @@ def api_admin_match_delete(match_id):
             "sha256": stored.sha256,
         }
         with stats.SessionLocal.begin() as session:
-            locked_match = session.scalar(
-                select(Match).where(Match.match_id == match_id).with_for_update()
-            )
+            locked_match = load_league_match(session, match_id, league_code=host, lock=True)
             if locked_match is None:
                 raise LookupError("Match was not found.")
             source = session.get(SourceFile, locked_match.source_file_id)
@@ -1617,3 +1712,246 @@ def api_database_health_review():
 @require_admin
 def api_database_additions_stream():
     return jsonify({"error": "Use bounded polling on /api/database-additions."}), 410
+
+
+@admin_api.get("/api/admin/tournaments/<host>")
+@require_admin
+def tournament_catalog(host):
+    from competition_scope import SUPPORTED_LEAGUES
+    from models import Player, Team, Tournament
+
+    if host not in SUPPORTED_LEAGUES or request.args.get("league", host) != host:
+        return jsonify(error="Invalid host."), 400
+    with stats.SessionLocal() as session:
+        return jsonify(
+            drafts=[
+                dict(row)
+                for row in session.execute(
+                    select(Tournament.slug, Tournament.name)
+                    .where(Tournament.host == host)
+                    .order_by(Tournament.name)
+                ).mappings()
+            ],
+            teams=[
+                dict(row)
+                for row in session.execute(
+                    select(Team.team_id, Team.canonical_name, Team.canonical_tag).order_by(
+                        Team.canonical_name
+                    )
+                ).mappings()
+            ],
+            players=[
+                dict(row)
+                for row in session.execute(
+                    select(
+                        Player.player_id, Player.canonical_name, Player.primary_friend_code
+                    ).order_by(Player.canonical_name)
+                ).mappings()
+            ],
+        )
+
+
+@admin_api.route("/api/admin/tournaments/<host>/<slug>", methods=["GET", "POST"])
+@require_admin
+def tournament_draft(host, slug):
+    import tournament_setup
+    from sqlalchemy.exc import IntegrityError
+
+    try:
+        if request.args.get("league", host) != host:
+            raise ValueError("Host mismatch.")
+        with stats.SessionLocal.begin() as session:
+            if request.method == "GET":
+                event = tournament_setup.resolve(session, host, slug)
+                return jsonify(tournament_setup.snapshot(session, event))
+            event, result = tournament_setup.save(
+                session, host, slug, request.get_json(silent=True)
+            )
+            record_audit(
+                session,
+                g.admin_actor,
+                "tournament.draft_saved",
+                target_type="tournament",
+                target_id=event.tournament_id,
+                details={"revision": event.revision, "host": host, "slug": slug},
+            )
+        return jsonify(result)
+    except IntegrityError:
+        return jsonify(error="Check the host slug, team tags and registrations for conflicts."), 409
+    except Exception as error:
+        return _competition_setup_error(error)
+
+
+@admin_api.post("/api/admin/tournaments/<host>/assets/upload")
+@require_admin
+def tournament_upload(host):
+    import hashlib
+
+    from competition_scope import SUPPORTED_LEAGUES
+    from media_storage import get_media_storage
+
+    try:
+        if host not in SUPPORTED_LEAGUES or request.args.get("league", host) != host:
+            raise ValueError("Invalid host.")
+        image = request.files.get("image")
+        if image is None:
+            raise ValueError("Choose a logo.")
+        content = team_logo_management.normalize_logo(
+            image.read(team_logo_management.MAX_UPLOAD_BYTES + 1)
+        )
+        digest = hashlib.sha256(content).hexdigest()
+        key = f"tournament-logos/{host}/{digest}.webp"
+        get_media_storage().put(key, content, "image/webp")
+        with stats.SessionLocal.begin() as session:
+            record_audit(
+                session,
+                g.admin_actor,
+                "tournament.logo_uploaded",
+                target_type="tournament_logo",
+                target_id=key,
+            )
+        return jsonify(logo_ref=f"/api/admin/tournaments/{host}/assets/{digest}")
+    except Exception as error:
+        return _team_logo_error(error)
+
+
+@admin_api.get("/api/admin/tournaments/<host>/assets/<digest>")
+@require_admin
+def tournament_asset(host, digest):
+    import base64
+    import re
+
+    from competition_scope import SUPPORTED_LEAGUES
+    from media_storage import get_media_storage
+
+    if (
+        host not in SUPPORTED_LEAGUES
+        or request.args.get("league", host) != host
+        or not re.fullmatch("[a-f0-9]{64}", digest)
+    ):
+        return jsonify(error="Unknown logo."), 404
+    media = get_media_storage().read(f"tournament-logos/{host}/{digest}.webp")
+    return jsonify(preview="data:image/webp;base64," + base64.b64encode(media.content).decode())
+
+
+@admin_api.route("/api/admin/tournaments/<host>/<slug>/construction", methods=["GET", "POST"])
+@require_admin
+def tournament_construction(host, slug):
+    import tournament_construction as construction
+
+    try:
+        if request.args.get("league", host) != host:
+            raise ValueError("Host mismatch.")
+        payload = request.get_json(silent=True) if request.method == "POST" else None
+        if request.method == "POST" and not isinstance(payload, dict):
+            raise ValueError("Supply a construction request.")
+        with stats.SessionLocal.begin() as session:
+            result = construction.build(session, host, slug, payload)
+            if payload and payload.get("action") in (
+                "save",
+                "publish",
+                "confirm",
+                "reset",
+                "reopen",
+            ):
+                record_audit(
+                    session,
+                    g.admin_actor,
+                    "tournament." + payload["action"],
+                    target_type="tournament",
+                    target_id=session.info["verified_tournament_id"],
+                    details={
+                        "host": host,
+                        "slug": slug,
+                        "revision": result["revision"],
+                        "reason": payload.get("reason", ""),
+                        "seeds": result.get("confirmed"),
+                        "changes": result.get("changes", []),
+                    },
+                )
+            return jsonify(result)
+    except Exception as error:
+        return _competition_setup_error(error)
+
+
+@admin_api.get("/api/tournaments/<host>/<slug>/entry")
+def tournament_entry(host, slug):
+    from tournament_construction import build
+    from tournament_format import entry_slots
+    from tournament_public import badge
+
+    try:
+        if request.args.get("league", host) != host:
+            raise ValueError("Host mismatch.")
+        with stats.SessionLocal.begin() as session:
+            view = build(session, host, slug)
+            if not view["published_revision"] or (
+                view["revision"] != view["published_revision"]
+                and not view.get("approved_registration")
+            ):
+                raise ValueError("Publish the current revision before entering results.")
+            from tournament_entry import editor_roster, fixture_time, roster, windows
+            from tournament_setup import resolve
+
+            event = resolve(session, host, slug)
+            members = roster(session, event)
+            intervals = windows(session, event)
+
+            slots = entry_slots(view)
+            for slot in slots:
+                slot["pairing_id"] = view["ids"][slot["key"]]
+                slot["start"] = fixture_time(view, slot)
+                if not slot["blocked"]:
+                    try:
+                        slot["roster"] = editor_roster(
+                            members, intervals, slot["teams"], slot["start"]
+                        )
+                    except ValueError as error:
+                        slot["blocked"] = str(error)
+            return jsonify(
+                id=event.tournament_id,
+                host=host,
+                event=slug,
+                revision=view["revision"],
+                name=event.name,
+                logo=badge(event, event.logo_ref),
+                accent=event.accent,
+                rounds={key: rule["name"] for key, rule in view["config"]["rounds"].items()},
+                teams=view["teams"],
+                slots=slots,
+            )
+    except Exception as error:
+        return _competition_setup_error(error)
+
+
+@admin_api.post("/api/admin/tournaments/<host>/<slug>/eligibility")
+@require_admin
+def tournament_eligibility(host, slug):
+    from tournament_entry import adjust_member
+    from tournament_setup import resolve
+
+    try:
+        payload = request.get_json()
+        with stats.SessionLocal.begin() as session:
+            event = resolve(session, host, slug, lock=True)
+            result = adjust_member(session, event, payload)
+            if result["applied"]:
+                record_audit(
+                    session,
+                    g.admin_actor,
+                    "tournament.registration",
+                    target_type="tournament",
+                    target_id=event.tournament_id,
+                    details=payload,
+                )
+            return jsonify(result)
+    except (KeyError, TypeError, AttributeError) as error:
+        return jsonify(error=str(error)), 400
+    except Exception as error:
+        return _competition_setup_error(error)
+
+
+@admin_api.get("/api/admin/tournaments/<host>/<slug>/entry")
+@require_admin
+def admin_tournament_entry(host, slug):
+    return tournament_entry(host, slug)

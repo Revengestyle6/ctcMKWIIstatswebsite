@@ -13,13 +13,14 @@ import {
 } from "../features/standings/leaderboard";
 import { PlayerAudit } from "../features/standings/PlayerAudit";
 import { useAuditLeaderboardLayout } from "../features/standings/useAuditLeaderboardLayout";
+import { initialRound, leaderboardRounds } from "../features/tournament/model";
 import { useAdminSession } from "../hooks/useAdminSession";
 import { useSeasonDivision } from "../hooks/useSeasonDivision";
 
 const keyFor = (player: LeaderboardPlayer) => `${player.player_id}:${player.team_season_entry_id}`;
 
 export default function StandingsAuditPage() {
-  const { league, leaguePath } = useLeague();
+  const { league, leaguePath, tournament } = useLeague();
   const auth = useAdminSession();
   const canEdit =
     !auth.loading &&
@@ -39,7 +40,11 @@ export default function StandingsAuditPage() {
   const [auditError, setAuditError] = useState("");
   const [retry, setRetry] = useState(0);
   const [pageAnchor, setPageAnchor] = useState({ key: "", index: 0 });
-  const scopeKey = `${league}:${scope.season}:${scope.division}`;
+  const round = params.get("round") ?? initialRound(tournament);
+  const [stages, setStages] = useState<string[]>([]);
+  const options: Record<string, string> = leaderboardRounds(tournament, stages);
+  const endpoint = tournament ? `/api/tournaments/${league}/${tournament.slug}` : "/api/standings";
+  const scopeKey = `${endpoint}:${league}:${scope.season}:${scope.division}:${round}`;
   const currentPlayers = players?.key === scopeKey ? players.rows : null;
   const ranked = useMemo(
     () => rankLeaderboard(currentPlayers ?? [], role, eligibleOnly),
@@ -83,14 +88,21 @@ export default function StandingsAuditPage() {
     if (!scope.season || !scope.division || scope.loadingScope) return;
     let cancelled = false;
     setError("");
-    fetchJson<{ leaderboard: LeaderboardPlayer[] }>("/api/standings", {
-      league,
-      season: scope.season,
-      division: scope.division,
-      _refresh: retry || undefined,
-    })
+    fetchJson<{ leaderboard: LeaderboardPlayer[]; playoffs?: { series: { stage: string }[] } }>(
+      tournament ? `${endpoint}/stats` : endpoint,
+      {
+        ...(tournament
+          ? { summary: 1 }
+          : { league, season: scope.season, division: scope.division }),
+        round,
+        _refresh: tournament ? undefined : retry || undefined,
+      }
+    )
       .then((data) => {
-        if (!cancelled) setPlayers({ key: scopeKey, rows: data.leaderboard });
+        if (!cancelled) {
+          setStages(data.playoffs?.series.map((s) => s.stage) ?? []);
+          setPlayers({ key: scopeKey, rows: data.leaderboard });
+        }
       })
       .catch((caught) => {
         if (!cancelled)
@@ -99,7 +111,17 @@ export default function StandingsAuditPage() {
     return () => {
       cancelled = true;
     };
-  }, [league, scope.season, scope.division, scope.loadingScope, scopeKey, retry]);
+  }, [
+    endpoint,
+    tournament,
+    round,
+    league,
+    scope.season,
+    scope.division,
+    scope.loadingScope,
+    scopeKey,
+    retry,
+  ]);
 
   const playerId = selected?.player_id;
   const entryId = selected?.team_season_entry_id;
@@ -107,10 +129,9 @@ export default function StandingsAuditPage() {
     if (!playerId || !entryId) return;
     let cancelled = false;
     setAuditError("");
-    fetchJson<StandingsAudit>("/api/standings/audit", {
-      league,
-      season: scope.season,
-      division: scope.division,
+    fetchJson<StandingsAudit>(`${endpoint}/audit`, {
+      ...(!tournament ? { league, season: scope.season, division: scope.division } : {}),
+      round,
       player_id: playerId,
       team_season_entry_id: entryId,
       _refresh: retry || undefined,
@@ -125,13 +146,24 @@ export default function StandingsAuditPage() {
     return () => {
       cancelled = true;
     };
-  }, [league, scope.season, scope.division, playerId, entryId, selectedKey, retry]);
+  }, [
+    endpoint,
+    tournament,
+    round,
+    league,
+    scope.season,
+    scope.division,
+    playerId,
+    entryId,
+    selectedKey,
+    retry,
+  ]);
 
   function update(values: Record<string, string | null>) {
     const next = new URLSearchParams(params);
     next.set("league", league);
-    if (scope.season) next.set("season", scope.season);
-    if (scope.division) next.set("division", scope.division);
+    if (!tournament && scope.season) next.set("season", scope.season);
+    if (!tournament && scope.division) next.set("division", scope.division);
     for (const [key, value] of Object.entries(values)) {
       if (value === null) next.delete(key);
       else next.set(key, value);
@@ -165,7 +197,7 @@ export default function StandingsAuditPage() {
           </div>
           <div>
             <p className="mt-3 text-xs font-semibold uppercase tracking-widest league-accent-text">
-              Standings · Data review
+              {tournament?.name ?? "Standings"} · Data review
             </p>
             <h1 className="mt-1 text-3xl font-black">GP Average Audit</h1>
             <p className="mt-2 max-w-2xl text-sm leading-6 text-gray-300">
@@ -182,18 +214,22 @@ export default function StandingsAuditPage() {
               disabled={scope.loadingScope}
               onSeasonChange={(season) => {
                 setSearch("");
+                setStages([]);
                 setPlayers(null);
-                update({ season, division: null, player: null, entry: null });
+                update({ season, division: null, player: null, entry: null, round: null });
               }}
               onDivisionChange={(division) => {
                 setSearch("");
+                setStages([]);
                 setPlayers(null);
-                update({ division, player: null, entry: null });
+                update({ division, player: null, entry: null, round: null });
               }}
             />
             <Link
               className="rounded border border-white/20 px-3 py-2 text-xs text-gray-300 hover:bg-white/10"
-              to={leaguePath(`/standings?season=${scope.season}&division=${scope.division}`)}
+              to={leaguePath(
+                `/standings?season=${scope.season}&division=${scope.division}&round=${round}&role=${role}&eligible=${eligibleOnly ? "eligible" : "all"}`
+              )}
             >
               Back to standings
             </Link>
@@ -226,11 +262,37 @@ export default function StandingsAuditPage() {
               className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-white/10 bg-zinc-950/95"
             >
               <div ref={layout.controlsRef} className="shrink-0 p-4">
-                <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 id="audit-leaderboard-heading" className="text-lg font-bold">
                     Player GP Average
                   </h2>
-                  <span className="text-xs text-gray-500">{filtered.length} players</span>
+                  <div className="relative min-w-36 max-w-36 flex-1">
+                    <select
+                      aria-label="Round"
+                      className="block h-7 w-full appearance-none truncate rounded-md border border-white/20 bg-black/40 pl-2 pr-5 text-xs font-semibold text-gray-200 transition-colors hover:bg-white/10 focus:outline-none league-focus-ring [color-scheme:dark]"
+                      value={round}
+                      onChange={(ev) => {
+                        setSearch("");
+                        setAudit(null);
+                        setAuditError("");
+                        update({ round: ev.target.value, player: null, entry: null });
+                      }}
+                    >
+                      {Object.entries(options).map(([value, label]) => (
+                        <option key={value} value={value}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute right-2.5 top-1/2 h-1.5 w-1.5 -translate-y-2/3 rotate-45 border-b-2 border-r-2 league-accent-border"
+                    />
+                  </div>
+                  <span className="whitespace-nowrap text-xs tabular-nums text-gray-500">
+                    <span className="inline-block min-w-[2ch] text-right">{filtered.length}</span>{" "}
+                    players
+                  </span>
                 </div>
                 <p className="mt-1 text-xs text-gray-400">
                   Select a row to inspect its calculation.
@@ -425,6 +487,7 @@ export default function StandingsAuditPage() {
                 <PlayerAudit
                   key={selectedKey}
                   audit={currentAudit}
+                  roundLabel={options[round] ?? round}
                   season={scope.season}
                   division={scope.division}
                   role={role}

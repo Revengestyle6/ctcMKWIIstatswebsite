@@ -1,7 +1,9 @@
+import json
 import re
 from collections import defaultdict
 from dataclasses import dataclass
 
+from competition_scope import league_participation_filter, load_league_match
 from database import get_session_factory
 from database_text import database_text_key
 from division_order import division_order
@@ -31,8 +33,9 @@ from models import (
     UnaccountedPlayerScore,
     UnaccountedTeamAward,
 )
-from player_display_names import _display_names_for_players
-from sqlalchemy import and_, desc, func, select
+from player_display_names import _display_names_for_players, league_alias_filter
+from sqlalchemy import and_, desc, func, literal, select
+from tournament_analytics import analytics_session, participation, scope_labels
 
 SessionLocal = get_session_factory()
 
@@ -52,10 +55,12 @@ class AmbiguousPlayerError(AnalyticsError):
 
 @dataclass(frozen=True)
 class Scope:
-    season_id: int
-    division_id: int
+    league_code: str
+    season_id: int | None
+    division_id: int | None
     season_code: str
     division_code: str
+    tournament_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -99,6 +104,10 @@ def _score_filter():
 
 
 def _get_scope(session, season=None, division=None, league_code="ctc"):
+    if event := session.info.get("analytics_event"):
+        return Scope(
+            event.host, None, None, event.name, session.info["analytics_round"], event.tournament_id
+        )
     season_code = normalize_season_code(season)
     division_code = normalize_division_code(division)
 
@@ -133,6 +142,7 @@ def _get_scope(session, season=None, division=None, league_code="ctc"):
         )
 
     return Scope(
+        league_code=season_obj.league_code,
         season_id=season_obj.season_id,
         division_id=division_obj.division_id,
         season_code=season_obj.season_code,
@@ -158,12 +168,15 @@ def _valid_players(session, scope):
         )
         .join(Team, Team.team_id == TeamSeasonEntry.team_id)
         .where(
+            participation(session),
             PlayerSeasonEntry.season_id == scope.season_id,
             PlayerSeasonEntry.division_id == scope.division_id,
         )
     ).all()
     canonical_names = {row.player_id: row.canonical_name for row in rows}
-    display_names = _display_names_for_players(session, canonical_names.keys(), canonical_names)
+    display_names = _display_names_for_players(
+        session, canonical_names.keys(), canonical_names, league_code=scope.league_code
+    )
     return [
         PlayerLookupRow(
             player_id=row.player_id,
@@ -209,7 +222,10 @@ def _resolve_player(session, player, scope):
     alias_player_ids = {
         row[0]
         for row in session.execute(
-            select(PlayerAlias.player_id).where(func.lower(PlayerAlias.alias_value) == query)
+            select(PlayerAlias.player_id).where(
+                league_alias_filter(scope.league_code, session=session),
+                func.lower(PlayerAlias.alias_value) == query,
+            )
         ).all()
     }
     alias_matches = [row for row in direct_rows if row.player_id in alias_player_ids]
@@ -294,8 +310,8 @@ def list_players(season=None, division=None, league_code="ctc"):
 
 
 def list_player_directory(season=None, division=None, league_code="ctc", all_scopes=False):
-    with SessionLocal() as session:
-        if all_scopes:
+    with analytics_session(SessionLocal) as session:
+        if all_scopes and "analytics_event" not in session.info:
             statement = (
                 select(
                     Player.player_id,
@@ -314,7 +330,7 @@ def list_player_directory(season=None, division=None, league_code="ctc", all_sco
                 .join(Team, Team.team_id == TeamSeasonEntry.team_id)
                 .join(Season, Season.season_id == PlayerSeasonEntry.season_id)
                 .join(Division, Division.division_id == PlayerSeasonEntry.division_id)
-                .where(Season.league_code == league_code)
+                .where(Season.league_code == league_code, league_participation_filter())
             )
             season_code = normalize_season_code(season)
             division_code = normalize_division_code(division)
@@ -325,7 +341,7 @@ def list_player_directory(season=None, division=None, league_code="ctc", all_sco
             rows = session.execute(statement).all()
             canonical_names = {row.player_id: row.canonical_name for row in rows}
             display_names = _display_names_for_players(
-                session, canonical_names.keys(), canonical_names
+                session, canonical_names.keys(), canonical_names, league_code=league_code
             )
             valid_players = [
                 PlayerLookupRow(
@@ -353,7 +369,9 @@ def list_player_directory(season=None, division=None, league_code="ctc", all_sco
                 {
                     "player_id": row.player_id,
                     "name": display_name,
-                    "primary_friend_code": row.primary_friend_code,
+                    "primary_friend_code": None
+                    if "analytics_event" in session.info
+                    else row.primary_friend_code,
                     "teams": [],
                 },
             )
@@ -444,6 +462,16 @@ def _player_identity_summaries(session, player_ids):
     ]
 
 
+def friend_code_owners(session, friend_codes):
+    return dict(
+        session.execute(
+            select(PlayerFriendCode.friend_code, PlayerFriendCode.player_id).where(
+                PlayerFriendCode.friend_code.in_(friend_codes)
+            )
+        ).all()
+    )
+
+
 def find_player_identities_batch(friend_codes):
     """Resolve a bounded group with four SELECTs; external enrichment is separate."""
     if not friend_codes or len(friend_codes) > 24:
@@ -452,15 +480,8 @@ def find_player_identities_batch(friend_codes):
         raise ValueError("Friend codes must use 0000-0000-0000 format.")
     friend_codes = list(dict.fromkeys(friend_codes))
     with SessionLocal() as session:
-        rows = session.execute(
-            select(PlayerFriendCode.friend_code, PlayerFriendCode.player_id).where(
-                PlayerFriendCode.friend_code.in_(friend_codes)
-            )
-        ).all()
-        ids_by_code = {code: [] for code in friend_codes}
-        for row in rows:
-            ids_by_code[row.friend_code].append(row.player_id)
-        player_ids = sorted({row.player_id for row in rows})
+        owners = friend_code_owners(session, friend_codes)
+        player_ids = sorted(set(owners.values()))
         summaries = (
             {row["player_id"]: row for row in _player_identity_summaries(session, player_ids)}
             if player_ids
@@ -468,8 +489,8 @@ def find_player_identities_batch(friend_codes):
         )
         return {
             code: {
-                "reason": "exact_friend_code" if ids_by_code[code] else "none",
-                "results": [summaries[player_id] for player_id in ids_by_code[code]],
+                "reason": "exact_friend_code" if code in owners else "none",
+                "results": [summaries[owners[code]]] if code in owners else [],
             }
             for code in friend_codes
         }
@@ -563,12 +584,12 @@ def list_match_scopes():
 
 
 def list_team_scopes():
-    with SessionLocal() as session:
-        rows = session.execute(
+    with analytics_session(SessionLocal) as session:
+        event = session.info.get("analytics_event")
+        statement = (
             select(
-                Season.league_code,
-                Season.season_code,
-                Division.division_code,
+                literal(event.host).label("league_code") if event else Season.league_code,
+                *scope_labels(session),
                 Team.team_id,
                 Team.canonical_name,
                 Team.canonical_tag,
@@ -578,16 +599,22 @@ def list_team_scopes():
                 TeamSeasonEntry.competition_status,
                 TeamSeasonEntry.competition_status_note,
             )
-            .join(Division, Division.season_id == Season.season_id)
-            .join(TeamSeasonEntry, TeamSeasonEntry.division_id == Division.division_id)
+            .select_from(TeamSeasonEntry)
             .join(Team, Team.team_id == TeamSeasonEntry.team_id)
-            .order_by(
-                Season.league_code,
-                Season.season_number,
-                *division_order(Division.division_code),
-                TeamSeasonEntry.clan_tag,
+        )
+        if event:
+            statement = statement.where(TeamSeasonEntry.tournament_id == event.tournament_id)
+        else:
+            statement = (
+                statement.join(Division, TeamSeasonEntry.division_id == Division.division_id)
+                .join(Season, Division.season_id == Season.season_id)
+                .order_by(
+                    Season.league_code,
+                    Season.season_number,
+                    *division_order(Division.division_code),
+                )
             )
-        ).all()
+        rows = session.execute(statement.order_by(TeamSeasonEntry.clan_tag)).all()
         return [
             {
                 "league": row.league_code,
@@ -618,7 +645,7 @@ def list_divisions(season=None, league_code="ctc"):
 
 
 def list_teams(season=None, division=None, league_code="ctc"):
-    with SessionLocal() as session:
+    with analytics_session(SessionLocal) as session:
         scope = _get_scope(session, season=season, division=division, league_code=league_code)
         rows = session.execute(
             select(TeamSeasonEntry.clan_tag)
@@ -632,7 +659,7 @@ def list_teams(season=None, division=None, league_code="ctc"):
 
 
 def list_tracks(season=None, division=None, match_set="regular", league_code="ctc"):
-    with SessionLocal() as session:
+    with analytics_session(SessionLocal) as session:
         scope = _get_scope(session, season=season, division=division, league_code=league_code)
         statement = (
             select(Track.canonical_name)
@@ -858,6 +885,7 @@ def list_playoff_series(season=None, division=None, team=None, league_code="ctc"
                 )
                 .join(Team, Team.team_id == TeamSeasonEntry.team_id)
                 .where(Match.playoff_series_id == series.playoff_series_id)
+                .order_by(MatchTeam.match_team_id)
             ).all()
             scores_by_match = {}
             wins = {row.team_season_entry_id: 0 for row in participants}
@@ -977,284 +1005,313 @@ def _team_penalties(session, match_id):
     }
 
 
-def get_match_detail(match_id, session=None):
+def get_match_detail(match_id, session=None, *, league_code=None, season=None, division=None):
     if session is None:
         with SessionLocal() as owned_session:
-            return get_match_detail(match_id, session=owned_session)
-    if session is not None:
-        match = session.get(Match, match_id)
-        if not match:
-            raise AnalyticsError("Invalid match")
-
-        season = session.get(Season, match.season_id)
-        division = session.get(Division, match.division_id)
-        playoff_series = (
-            session.get(PlayoffSeries, match.playoff_series_id)
-            if match.playoff_series_id is not None
-            else None
-        )
-        playoff_config = (
-            session.get(DivisionPlayoffConfig, match.division_id)
-            if playoff_series is not None
-            else None
-        )
-        aggregate = session.get(UnaccountedMatch, match_id)
-        aggregate_scores = defaultdict(list)
-        aggregate_awards = defaultdict(list)
-        if aggregate:
-            for row in session.scalars(
-                select(UnaccountedPlayerScore)
-                .join(
-                    MatchPlayer,
-                    MatchPlayer.match_player_id == UnaccountedPlayerScore.match_player_id,
-                )
-                .join(MatchTeam, MatchTeam.match_team_id == MatchPlayer.match_team_id)
-                .where(MatchTeam.match_id == match_id)
-            ):
-                aggregate_scores[row.match_player_id].append(
-                    {
-                        key: getattr(row, key)
-                        for key in ("gp_number", "role", "points", "races", "disconnection_points")
-                    }
-                )
-            for row in session.scalars(
-                select(UnaccountedTeamAward)
-                .join(MatchTeam, MatchTeam.match_team_id == UnaccountedTeamAward.match_team_id)
-                .where(MatchTeam.match_id == match_id)
-            ):
-                aggregate_awards[row.match_team_id].append(
-                    {key: getattr(row, key) for key in ("gp_number", "points", "reason")}
-                )
-        race_rows = session.execute(
-            select(Race.race_id, Race.race_number, Race.track_name_raw, Track.canonical_name)
-            .join(Track, Track.track_id == Race.track_id)
-            .where(Race.match_id == match.match_id)
-            .order_by(Race.race_number)
-        ).all()
-        race_ids = [row.race_id for row in race_rows]
-        race_index_by_id = {race_id: index for index, race_id in enumerate(race_ids)}
-
-        match_teams = session.execute(
-            select(
-                MatchTeam.match_team_id,
-                MatchTeam.team_season_entry_id,
-                MatchTeam.raw_team_key,
-                MatchTeam.raw_total_score,
-                MatchTeam.team_penalty_points,
-                MatchTeam.final_score,
-                MatchTeam.hex_color,
-                Team.team_id,
-                TeamSeasonEntry.clan_tag,
-                TeamSeasonEntry.display_name,
-                TeamSeasonEntry.competition_status,
-                TeamSeasonEntry.competition_status_note,
+            return get_match_detail(
+                match_id,
+                session=owned_session,
+                league_code=league_code,
+                season=season,
+                division=division,
             )
+    match = load_league_match(session, match_id, league_code=league_code)
+    if not match:
+        raise AnalyticsError("Invalid match")
+
+    season_code = normalize_season_code(season)
+    division_code = normalize_division_code(division)
+    season = session.get(Season, match.season_id)
+    division = session.get(Division, match.division_id)
+    if (season_code and season.season_code != season_code) or (
+        division_code and division.division_code != division_code
+    ):
+        raise AnalyticsError("Invalid match")
+    return _match_detail(session, match, season, division, season.league_code)
+
+
+def tournament_detail(session, host, slug, match_id):
+    from tournament_setup import resolve
+
+    event = resolve(session, host, slug)
+    match = session.scalar(
+        select(Match).where(Match.tournament_id == event.tournament_id, Match.match_id == match_id)
+    )
+    if not match:
+        raise LookupError("Unknown event result.")
+    detail = _match_detail(session, match, None, None, host)
+    return detail | dict(
+        tournament_id=event.tournament_id,
+        event=slug,
+        host=host,
+        pairing_id=match.pairing_id,
+        round=json.loads(match.raw_json)["tournament"]["round"],
+    )
+
+
+def _match_detail(session, match, season, division, host):
+    match_id = match.match_id
+    playoff_series = (
+        session.get(PlayoffSeries, match.playoff_series_id)
+        if match.playoff_series_id is not None
+        else None
+    )
+    playoff_config = (
+        session.get(DivisionPlayoffConfig, match.division_id)
+        if playoff_series is not None and division is not None
+        else None
+    )
+    aggregate = session.get(UnaccountedMatch, match_id)
+    aggregate_scores = defaultdict(list)
+    aggregate_awards = defaultdict(list)
+    if aggregate:
+        for row in session.scalars(
+            select(UnaccountedPlayerScore)
             .join(
-                TeamSeasonEntry,
-                TeamSeasonEntry.team_season_entry_id == MatchTeam.team_season_entry_id,
+                MatchPlayer,
+                MatchPlayer.match_player_id == UnaccountedPlayerScore.match_player_id,
             )
-            .join(Team, Team.team_id == TeamSeasonEntry.team_id)
-            .where(MatchTeam.match_id == match.match_id)
-            .order_by(
-                desc(func.coalesce(MatchTeam.final_score, -1)),
-                MatchTeam.match_team_id,
-            )
-        ).all()
-        team_penalties = _team_penalties(session, match.match_id)
-
-        player_rows = session.execute(
-            select(
-                MatchPlayer.match_player_id,
-                MatchPlayer.match_team_id,
-                MatchPlayer.player_id,
-                MatchPlayer.friend_code_raw,
-                MatchPlayer.lounge_name_raw,
-                MatchPlayer.mii_name_raw,
-                MatchPlayer.table_name_raw,
-                MatchPlayer.flag,
-                MatchPlayer.raw_total_score,
-                MatchPlayer.player_penalty_points,
-                MatchPlayer.subbed_out,
-                Player.canonical_name,
-            )
-            .join(Player, Player.player_id == MatchPlayer.player_id)
             .join(MatchTeam, MatchTeam.match_team_id == MatchPlayer.match_team_id)
-            .where(MatchTeam.match_id == match.match_id)
-            .order_by(
-                MatchPlayer.match_team_id,
-                desc(MatchPlayer.raw_total_score),
-                MatchPlayer.match_player_id,
+            .where(MatchTeam.match_id == match_id)
+        ):
+            aggregate_scores[row.match_player_id].append(
+                {
+                    key: getattr(row, key)
+                    for key in ("gp_number", "role", "points", "races", "disconnection_points")
+                }
             )
-        ).all()
-        display_names = _display_names_for_players(
-            session,
-            [row.player_id for row in player_rows],
-            {row.player_id: row.canonical_name for row in player_rows},
+        for row in session.scalars(
+            select(UnaccountedTeamAward)
+            .join(MatchTeam, MatchTeam.match_team_id == UnaccountedTeamAward.match_team_id)
+            .where(MatchTeam.match_id == match_id)
+        ):
+            aggregate_awards[row.match_team_id].append(
+                {key: getattr(row, key) for key in ("gp_number", "points", "reason")}
+            )
+    race_rows = session.execute(
+        select(Race.race_id, Race.race_number, Race.track_name_raw, Track.canonical_name)
+        .join(Track, Track.track_id == Race.track_id)
+        .where(Race.match_id == match.match_id)
+        .order_by(Race.race_number)
+    ).all()
+    race_ids = [row.race_id for row in race_rows]
+    race_index_by_id = {race_id: index for index, race_id in enumerate(race_ids)}
+
+    match_teams = session.execute(
+        select(
+            MatchTeam.match_team_id,
+            MatchTeam.team_season_entry_id,
+            MatchTeam.raw_team_key,
+            MatchTeam.raw_total_score,
+            MatchTeam.team_penalty_points,
+            MatchTeam.final_score,
+            MatchTeam.hex_color,
+            Team.team_id,
+            TeamSeasonEntry.clan_tag,
+            TeamSeasonEntry.display_name,
+            TeamSeasonEntry.competition_status,
+            TeamSeasonEntry.competition_status_note,
+        )
+        .join(
+            TeamSeasonEntry,
+            TeamSeasonEntry.team_season_entry_id == MatchTeam.team_season_entry_id,
+        )
+        .join(Team, Team.team_id == TeamSeasonEntry.team_id)
+        .where(MatchTeam.match_id == match.match_id)
+        .order_by(
+            desc(func.coalesce(MatchTeam.final_score, -1)),
+            MatchTeam.match_team_id,
+        )
+    ).all()
+    team_penalties = _team_penalties(session, match.match_id)
+
+    player_rows = session.execute(
+        select(
+            MatchPlayer.match_player_id,
+            MatchPlayer.match_team_id,
+            MatchPlayer.player_id,
+            MatchPlayer.friend_code_raw,
+            MatchPlayer.lounge_name_raw,
+            MatchPlayer.mii_name_raw,
+            MatchPlayer.table_name_raw,
+            MatchPlayer.flag,
+            MatchPlayer.raw_total_score,
+            MatchPlayer.player_penalty_points,
+            MatchPlayer.subbed_out,
+            Player.canonical_name,
+        )
+        .join(Player, Player.player_id == MatchPlayer.player_id)
+        .join(MatchTeam, MatchTeam.match_team_id == MatchPlayer.match_team_id)
+        .where(MatchTeam.match_id == match.match_id)
+        .order_by(
+            MatchPlayer.match_team_id,
+            desc(MatchPlayer.raw_total_score),
+            MatchPlayer.match_player_id,
+        )
+    ).all()
+    display_names = _display_names_for_players(
+        session,
+        [row.player_id for row in player_rows],
+        {row.player_id: row.canonical_name for row in player_rows},
+        league_code=host,
+    )
+
+    scores_by_match_player = {row.match_player_id: [None for _ in race_rows] for row in player_rows}
+    positions_by_match_player = {
+        row.match_player_id: [None for _ in race_rows] for row in player_rows
+    }
+    result_rows = session.execute(
+        select(
+            RacePlayerResult.match_player_id,
+            RacePlayerResult.race_id,
+            RacePlayerResult.score,
+            RacePlayerResult.position,
+            RacePlayerResult.role,
+        ).where(RacePlayerResult.race_id.in_(race_ids))
+    ).all()
+    roles_by_match_player = {
+        row.match_player_id: ["unknown" for _ in race_rows] for row in player_rows
+    }
+    for row in result_rows:
+        index = race_index_by_id.get(row.race_id)
+        if index is None or row.match_player_id not in scores_by_match_player:
+            continue
+        scores_by_match_player[row.match_player_id][index] = row.score
+        positions_by_match_player[row.match_player_id][index] = row.position
+        roles_by_match_player[row.match_player_id][index] = row.role
+
+    missing_scores_by_team = {row.match_team_id: [None for _ in race_rows] for row in match_teams}
+    missing_reasons_by_team = {row.match_team_id: [[] for _ in race_rows] for row in match_teams}
+    team_result_rows = session.execute(
+        select(
+            RaceTeamResult.match_team_id,
+            RaceTeamResult.race_id,
+            RaceTeamResult.score,
+            RaceTeamResult.reason,
+        ).where(
+            RaceTeamResult.race_id.in_(race_ids),
+            RaceTeamResult.result_type == "missing_player",
+        )
+    ).all()
+    for result in team_result_rows:
+        index = race_index_by_id.get(result.race_id)
+        scores = missing_scores_by_team.get(result.match_team_id)
+        reasons = missing_reasons_by_team.get(result.match_team_id)
+        if index is None or scores is None or reasons is None:
+            continue
+        scores[index] = (scores[index] or 0) + result.score
+        reasons[index].append(result.reason)
+
+    players_by_team = {row.match_team_id: [] for row in match_teams}
+    for row in player_rows:
+        players_by_team.setdefault(row.match_team_id, []).append(
+            {
+                "player_id": row.player_id,
+                "name": display_names.get(row.player_id)
+                or row.lounge_name_raw
+                or row.table_name_raw
+                or row.mii_name_raw
+                or "",
+                "friend_code": row.friend_code_raw,
+                "flag": row.flag,
+                "total": row.raw_total_score,
+                "penalties": row.player_penalty_points,
+                "subbed_out": row.subbed_out,
+                "aggregate_scores": aggregate_scores[row.match_player_id],
+                "scores": scores_by_match_player.get(row.match_player_id, []),
+                "positions": positions_by_match_player.get(row.match_player_id, []),
+                "roles": roles_by_match_player.get(row.match_player_id, []),
+            }
         )
 
-        scores_by_match_player = {
-            row.match_player_id: [None for _ in race_rows] for row in player_rows
-        }
-        positions_by_match_player = {
-            row.match_player_id: [None for _ in race_rows] for row in player_rows
-        }
-        result_rows = session.execute(
-            select(
-                RacePlayerResult.match_player_id,
-                RacePlayerResult.race_id,
-                RacePlayerResult.score,
-                RacePlayerResult.position,
-                RacePlayerResult.role,
-            ).where(RacePlayerResult.race_id.in_(race_ids))
-        ).all()
-        roles_by_match_player = {
-            row.match_player_id: ["unknown" for _ in race_rows] for row in player_rows
-        }
-        for row in result_rows:
-            index = race_index_by_id.get(row.race_id)
-            if index is None or row.match_player_id not in scores_by_match_player:
-                continue
-            scores_by_match_player[row.match_player_id][index] = row.score
-            positions_by_match_player[row.match_player_id][index] = row.position
-            roles_by_match_player[row.match_player_id][index] = row.role
+    teams = []
+    for row in match_teams:
+        team_players = sorted(
+            players_by_team.get(row.match_team_id, []),
+            key=lambda player: (-int(player["total"] or 0), player["name"].lower()),
+        )
+        teams.append(
+            {
+                "team_season_entry_id": row.team_season_entry_id,
+                "team_id": row.team_id,
+                "tag": row.clan_tag,
+                "name": row.display_name,
+                "competition_status": row.competition_status,
+                "competition_status_note": row.competition_status_note,
+                "raw_team_key": row.raw_team_key,
+                "hex_color": row.hex_color or "#3b82f6",
+                "raw_total_score": row.raw_total_score,
+                "team_penalties": row.team_penalty_points,
+                "final_score": row.final_score,
+                "penalty": team_penalties.get(row.match_team_id, {"points": 0, "notes": ""}),
+                "aggregate_awards": aggregate_awards[row.match_team_id],
+                "missing_player": {
+                    "scores": missing_scores_by_team.get(row.match_team_id, []),
+                    "reasons": missing_reasons_by_team.get(row.match_team_id, []),
+                    "total": sum(
+                        score or 0 for score in missing_scores_by_team.get(row.match_team_id, [])
+                    ),
+                },
+                "players": team_players,
+            }
+        )
 
-        missing_scores_by_team = {
-            row.match_team_id: [None for _ in race_rows] for row in match_teams
-        }
-        missing_reasons_by_team = {
-            row.match_team_id: [[] for _ in race_rows] for row in match_teams
-        }
-        team_result_rows = session.execute(
-            select(
-                RaceTeamResult.match_team_id,
-                RaceTeamResult.race_id,
-                RaceTeamResult.score,
-                RaceTeamResult.reason,
-            ).where(
-                RaceTeamResult.race_id.in_(race_ids),
-                RaceTeamResult.result_type == "missing_player",
-            )
-        ).all()
-        for result in team_result_rows:
-            index = race_index_by_id.get(result.race_id)
-            scores = missing_scores_by_team.get(result.match_team_id)
-            reasons = missing_reasons_by_team.get(result.match_team_id)
-            if index is None or scores is None or reasons is None:
-                continue
-            scores[index] = (scores[index] or 0) + result.score
-            reasons[index].append(result.reason)
+    cumulative = []
+    if len(teams) >= 2:
+        running = 0
+        for race_index in range(len(race_rows)):
+            team_totals = []
+            for team in teams[:2]:
+                player_total = sum(
+                    player["scores"][race_index] or 0
+                    for player in team["players"]
+                    if race_index < len(player["scores"])
+                )
+                missing_scores = team["missing_player"]["scores"]
+                missing_total = (
+                    missing_scores[race_index] or 0 if race_index < len(missing_scores) else 0
+                )
+                team_totals.append(player_total + missing_total)
+            running += team_totals[0] - team_totals[1]
+            cumulative.append(running)
 
-        players_by_team = {row.match_team_id: [] for row in match_teams}
-        for row in player_rows:
-            players_by_team.setdefault(row.match_team_id, []).append(
-                {
-                    "player_id": row.player_id,
-                    "name": display_names.get(row.player_id)
-                    or row.lounge_name_raw
-                    or row.table_name_raw
-                    or row.mii_name_raw
-                    or "",
-                    "friend_code": row.friend_code_raw,
-                    "flag": row.flag,
-                    "total": row.raw_total_score,
-                    "penalties": row.player_penalty_points,
-                    "subbed_out": row.subbed_out,
-                    "aggregate_scores": aggregate_scores[row.match_player_id],
-                    "scores": scores_by_match_player.get(row.match_player_id, []),
-                    "positions": positions_by_match_player.get(row.match_player_id, []),
-                    "roles": roles_by_match_player.get(row.match_player_id, []),
-                }
-            )
-
-        teams = []
-        for row in match_teams:
-            team_players = sorted(
-                players_by_team.get(row.match_team_id, []),
-                key=lambda player: (-int(player["total"] or 0), player["name"].lower()),
-            )
-            teams.append(
-                {
-                    "team_season_entry_id": row.team_season_entry_id,
-                    "team_id": row.team_id,
-                    "tag": row.clan_tag,
-                    "name": row.display_name,
-                    "competition_status": row.competition_status,
-                    "competition_status_note": row.competition_status_note,
-                    "raw_team_key": row.raw_team_key,
-                    "hex_color": row.hex_color or "#3b82f6",
-                    "raw_total_score": row.raw_total_score,
-                    "team_penalties": row.team_penalty_points,
-                    "final_score": row.final_score,
-                    "penalty": team_penalties.get(row.match_team_id, {"points": 0, "notes": ""}),
-                    "aggregate_awards": aggregate_awards[row.match_team_id],
-                    "missing_player": {
-                        "scores": missing_scores_by_team.get(row.match_team_id, []),
-                        "reasons": missing_reasons_by_team.get(row.match_team_id, []),
-                        "total": sum(
-                            score or 0
-                            for score in missing_scores_by_team.get(row.match_team_id, [])
-                        ),
-                    },
-                    "players": team_players,
-                }
-            )
-
-        cumulative = []
-        if len(teams) >= 2:
-            running = 0
-            for race_index in range(len(race_rows)):
-                team_totals = []
-                for team in teams[:2]:
-                    player_total = sum(
-                        player["scores"][race_index] or 0
-                        for player in team["players"]
-                        if race_index < len(player["scores"])
-                    )
-                    missing_scores = team["missing_player"]["scores"]
-                    missing_total = (
-                        missing_scores[race_index] or 0 if race_index < len(missing_scores) else 0
-                    )
-                    team_totals.append(player_total + missing_total)
-                running += team_totals[0] - team_totals[1]
-                cumulative.append(running)
-
-        return {
-            "score_source": "unaccounted" if aggregate else "accounted",
-            "entry_mode": aggregate.entry_mode if aggregate else None,
-            "match_id": match.match_id,
-            "league": season.league_code if season else "",
-            "match_type": match.match_type,
-            "result_type": match.result_type,
-            "season": season.season_code if season else "",
-            "division": division.division_code if division else "",
-            "match_number": match.match_number,
-            "playoff_series_id": match.playoff_series_id,
-            "series_match_number": match.series_match_number,
-            "playoff_stage": playoff_series.stage if playoff_series else None,
-            "playoff_series_number": playoff_series.series_number if playoff_series else None,
-            "label": _playoff_match_display_label(
-                match.match_label,
-                playoff_series.stage if playoff_series else None,
-                playoff_series.series_number if playoff_series else None,
-                match.series_match_number,
-                playoff_config,
-            ),
-            "playoff_semifinal_series_count": (
-                playoff_config.semifinal_series_count if playoff_config else None
-            ),
-            "format": match.format,
-            "races_played": match.races_played,
-            "import_status": match.import_status,
-            "review_notes": match.review_notes,
-            "last_update_at": (match.last_update_at.isoformat() if match.last_update_at else None),
-            "tracks": [
-                {
-                    "race_number": row.race_number,
-                    "name": row.canonical_name or row.track_name_raw,
-                    "raw_name": row.track_name_raw,
-                }
-                for row in race_rows
-            ],
-            "teams": teams,
-            "differential": cumulative,
-        }
+    return {
+        "score_source": "unaccounted" if aggregate else "accounted",
+        "entry_mode": aggregate.entry_mode if aggregate else None,
+        "match_id": match.match_id,
+        "league": season.league_code if season else "",
+        "match_type": match.match_type,
+        "result_type": match.result_type,
+        "season": season.season_code if season else "",
+        "division": division.division_code if division else "",
+        "match_number": match.match_number,
+        "playoff_series_id": match.playoff_series_id,
+        "series_match_number": match.series_match_number,
+        "playoff_stage": playoff_series.stage if playoff_series else None,
+        "playoff_series_number": playoff_series.series_number if playoff_series else None,
+        "label": _playoff_match_display_label(
+            match.match_label,
+            playoff_series.stage if playoff_series else None,
+            playoff_series.series_number if playoff_series else None,
+            match.series_match_number,
+            playoff_config,
+        ),
+        "playoff_semifinal_series_count": (
+            playoff_config.semifinal_series_count if playoff_config else None
+        ),
+        "format": match.format,
+        "races_played": match.races_played,
+        "import_status": match.import_status,
+        "review_notes": match.review_notes,
+        "last_update_at": (match.last_update_at.isoformat() if match.last_update_at else None),
+        "tracks": [
+            {
+                "race_number": row.race_number,
+                "name": row.canonical_name or row.track_name_raw,
+                "raw_name": row.track_name_raw,
+            }
+            for row in race_rows
+        ],
+        "teams": teams,
+        "differential": cumulative,
+    }

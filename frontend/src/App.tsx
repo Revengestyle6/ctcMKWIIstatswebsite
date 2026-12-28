@@ -1,5 +1,5 @@
 import { type JSX, lazy, Suspense, useRef } from "react";
-import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 
 import BackgroundSlideshow, {
   type BackgroundSlideshowControls,
@@ -36,6 +36,11 @@ const TeamDirectory = lazy(() =>
   }))
 );
 
+function ScopedRedirect({ path }: { path: string }) {
+  const { search, hash } = useLocation();
+  return <Navigate replace to={{ pathname: path, search, hash }} />;
+}
+
 function RouteFallback(): JSX.Element {
   return (
     <main className="relative z-10 flex min-h-screen items-center justify-center text-white">
@@ -69,7 +74,7 @@ export default function App(): JSX.Element {
             <Route path="/standings/schedule" element={<DivisionSchedulePage />} />
             <Route path="/standings/audit" element={<StandingsAuditPage />} />
             <Route path="/top-team-players" element={<TopTeamPlayers />} />
-            <Route path="/top-tracks" element={<Navigate to="/tracks" replace />} />
+            <Route path="/top-tracks" element={<ScopedRedirect path="/tracks" />} />
             <Route path="/tracks" element={<TrackAnalyticsPage />} />
             <Route path="/tracks/:trackId" element={<TrackDashboard />} />
             <Route path="/best-matchups" element={<BestMatchups />} />
@@ -82,7 +87,7 @@ export default function App(): JSX.Element {
             <Route path="/database-health" element={<DatabaseHealthDashboard />} />
             <Route path="/admin/access" element={<AdminAccessPage />} />
             <Route path="/admin/database" element={<AdminAliasManagementPage />} />
-            <Route path="/admin/aliases" element={<Navigate to="/admin/database" replace />} />
+            <Route path="/admin/aliases" element={<ScopedRedirect path="/admin/database" />} />
             <Route path="/admin/review-queue" element={<AdminReviewQueuePage />} />
           </Routes>
         </Suspense>

@@ -1,6 +1,7 @@
 from collections import defaultdict
 
 from analytics_eligibility import apply_analytics_race_filter
+from competition_scope import league_match_filter, league_team
 from database import get_session_factory
 from match_sets import apply_match_set, normalize_match_set
 from models import (
@@ -40,6 +41,7 @@ from player_role_analytics import (
     valid_race_score,
 )
 from sqlalchemy import select
+from tournament_analytics import analytics_session, scope_labels
 from unaccounted_matches import accounted_match_filter, add_aggregate_metrics, aggregate_player_rows
 
 SessionLocal = get_session_factory()
@@ -50,9 +52,8 @@ def _team_identity(session, team, scope):
     entry_rows = session.execute(
         select(
             Season.season_id,
-            Season.season_code,
+            *scope_labels(session),
             Season.season_number,
-            Division.division_code,
             TeamSeasonEntry.display_name,
             TeamSeasonEntry.clan_tag,
             TeamSeasonEntry.hex_color,
@@ -60,10 +61,14 @@ def _team_identity(session, team, scope):
             TeamSeasonEntry.competition_status_note,
             TeamSeasonEntry.team_season_entry_id,
         )
-        .join(Season, Season.season_id == TeamSeasonEntry.season_id)
-        .join(Division, Division.division_id == TeamSeasonEntry.division_id)
+        .outerjoin(Season, Season.season_id == TeamSeasonEntry.season_id)
+        .outerjoin(Division, Division.division_id == TeamSeasonEntry.division_id)
         .where(TeamSeasonEntry.team_id == team.team_id)
-        .where(Season.league_code == scope.league_code)
+        .where(
+            TeamSeasonEntry.tournament_id == scope.tournament_id
+            if scope.tournament_id
+            else Season.league_code == scope.league_code
+        )
     ).all()
     entries = sorted(
         entry_rows,
@@ -117,6 +122,7 @@ def _team_identity(session, team, scope):
             team.team_id,
             scope.season_id,
             scoped_entry.team_season_entry_id if scoped_entry else None,
+            league_code=scope.league_code,
         ),
         "appearances": [
             {
@@ -149,28 +155,23 @@ def _team_match_rows(session, team_id, scope, match_set="regular", include_unacc
             MatchTeam.raw_total_score,
             MatchTeam.team_penalty_points,
             Season.season_id,
-            Season.season_code,
+            *scope_labels(session),
             Season.season_number,
-            Division.division_code,
             TeamSeasonEntry.clan_tag,
             TeamSeasonEntry.team_season_entry_id,
         )
         .join(Match, Match.match_id == MatchTeam.match_id)
-        .join(Season, Season.season_id == Match.season_id)
-        .join(Division, Division.division_id == Match.division_id)
+        .outerjoin(Season, Season.season_id == Match.season_id)
+        .outerjoin(Division, Division.division_id == Match.division_id)
         .join(
             TeamSeasonEntry,
             TeamSeasonEntry.team_season_entry_id == MatchTeam.team_season_entry_id,
         )
         .where(
             TeamSeasonEntry.team_id == team_id,
-            Season.league_code == scope.league_code,
+            league_match_filter(scope),
         )
     )
-    if scope.season_id is not None:
-        statement = statement.where(Match.season_id == scope.season_id)
-    if scope.division_id is not None:
-        statement = statement.where(Match.division_id == scope.division_id)
     statement = accounted_match_filter(apply_match_set(statement, match_set), include_unaccounted)
     return session.execute(statement.order_by(Match.match_id)).all()
 
@@ -178,7 +179,7 @@ def _team_match_rows(session, team_id, scope, match_set="regular", include_unacc
 def _team_ranking(
     session, team_id, scope, min_races, match_set="regular", include_unaccounted=False
 ):
-    if scope.season_id is None or scope.division_id is None:
+    if not scope.tournament_id and (scope.season_id is None or scope.division_id is None):
         return None
     statement = (
         select(
@@ -250,7 +251,7 @@ def get_team_overview(
 ):
     match_set = normalize_match_set(match_set)
     if session is None:
-        with SessionLocal() as owned_session:
+        with analytics_session(SessionLocal) as owned_session:
             return get_team_overview(
                 team_id,
                 league=league,
@@ -263,10 +264,10 @@ def get_team_overview(
                 include_unaccounted=include_unaccounted,
             )
 
-    team = session.get(Team, team_id)
+    scope = _resolve_scope(session, league=league, season=season, division=division)
+    team = league_team(session, team_id, scope.league_code)
     if not team:
         raise DashboardNotFound("Team not found.")
-    scope = _resolve_scope(session, league=league, season=season, division=division)
     if opponent_team_id is not None:
         if not session.get(Team, opponent_team_id):
             raise DashboardError("Unknown opponent filter.")
@@ -515,7 +516,7 @@ def get_team_roster(
     role = normalize_role(role)
     match_set = normalize_match_set(match_set)
     if session is None:
-        with SessionLocal() as owned_session:
+        with analytics_session(SessionLocal) as owned_session:
             return get_team_roster(
                 team_id,
                 league=league,
@@ -529,9 +530,9 @@ def get_team_roster(
                 session=owned_session,
                 include_unaccounted=include_unaccounted,
             )
-    if not session.get(Team, team_id):
-        raise DashboardNotFound("Team not found.")
     scope = _resolve_scope(session, league=league, season=season, division=division)
+    if not league_team(session, team_id, scope.league_code):
+        raise DashboardNotFound("Team not found.")
     if opponent_team_id is not None:
         if not session.get(Team, opponent_team_id):
             raise DashboardError("Unknown opponent filter.")
@@ -568,15 +569,14 @@ def get_team_roster(
             Match.match_label,
             Match.format,
             Match.match_number,
-            Season.season_code,
+            *scope_labels(session),
             Season.season_number,
-            Division.division_code,
             Player.canonical_name,
         )
         .join(Race, Race.race_id == RacePlayerResult.race_id)
         .join(Match, Match.match_id == Race.match_id)
-        .join(Season, Season.season_id == Match.season_id)
-        .join(Division, Division.division_id == Match.division_id)
+        .outerjoin(Season, Season.season_id == Match.season_id)
+        .outerjoin(Division, Division.division_id == Match.division_id)
         .join(MatchTeam, MatchTeam.match_team_id == RacePlayerResult.match_team_id)
         .join(
             TeamSeasonEntry,
@@ -625,6 +625,7 @@ def get_team_roster(
         session,
         by_player,
         {row.player_id: row.canonical_name for row in [*rows, *aggregates] if row.canonical_name},
+        league_code=scope.league_code,
     )
 
     counterpart_summaries = (
@@ -726,7 +727,7 @@ def get_team_tracks(
 ):
     match_set = normalize_match_set(match_set)
     if session is None:
-        with SessionLocal() as owned_session:
+        with analytics_session(SessionLocal) as owned_session:
             return get_team_tracks(
                 team_id,
                 league=league,
@@ -737,9 +738,9 @@ def get_team_tracks(
                 match_set=match_set,
                 session=owned_session,
             )
-    if not session.get(Team, team_id):
-        raise DashboardNotFound("Team not found.")
     scope = _resolve_scope(session, league=league, season=season, division=division)
+    if not league_team(session, team_id, scope.league_code):
+        raise DashboardNotFound("Team not found.")
     if opponent_team_id is not None and not session.get(Team, opponent_team_id):
         raise DashboardError("Unknown opponent filter.")
     match_ids = _filtered_team_match_ids(session, team_id, scope, opponent_team_id, match_set)

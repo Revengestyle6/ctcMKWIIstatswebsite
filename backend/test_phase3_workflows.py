@@ -37,6 +37,7 @@ from models import (
     Race,
     RacePlayerResult,
     ReviewSubmission,
+    Season,
     SourceFile,
     TeamAlias,
     TeamLeagueIdentity,
@@ -130,6 +131,19 @@ class Phase3WorkflowTests(unittest.TestCase):
                 source.source_path,
                 f"JSON/ctc/s3/d2/{SAMPLE_MATCH_PATH.name}",
             )
+
+    def test_archive_rejects_a_mixed_array_before_creating_league_rows(self):
+        with tempfile.TemporaryDirectory() as folder, self.SessionLocal() as session:
+            path = Path(folder) / "ctc" / "s3" / "d2" / "mixed.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(
+                json.dumps([self.match_data, {**self.match_data, "tournament": "ctwc"}])
+            )
+            with self.assertRaisesRegex(ValueError, "Tournament"):
+                import_json_to_db.import_file(session, path, {}, {}, json_root=Path(folder))
+            self.assertIsNone(session.scalar(select(SourceFile)))
+            self.assertIsNone(session.scalar(select(Match)))
+            self.assertIsNone(session.scalar(select(Season)))
 
     def test_public_submission_stays_out_of_analytics(self):
         with self.SessionLocal.begin() as session:
@@ -243,7 +257,9 @@ class Phase3WorkflowTests(unittest.TestCase):
         player["mii_name"] = f"{player['mii_name']} edited"
         with self.SessionLocal.begin() as session:
             source = session.scalar(
-                select(SourceFile).join(Match).where(Match.match_id == match_id)
+                select(SourceFile)
+                .join(Match, Match.source_file_id == SourceFile.source_file_id)
+                .where(Match.match_id == match_id)
             )
             original_created_at = session.get(Match, match_id).created_at
             original_match_index = session.get(Match, match_id).match_index_in_source
@@ -297,7 +313,9 @@ class Phase3WorkflowTests(unittest.TestCase):
         edited["review_notes"] = "Administrator confirmed the corrected source table."
         with self.SessionLocal.begin() as session:
             source = session.scalar(
-                select(SourceFile).join(Match).where(Match.match_id == match_id)
+                select(SourceFile)
+                .join(Match, Match.source_file_id == SourceFile.source_file_id)
+                .where(Match.match_id == match_id)
             )
             original_path = source.original_source_path
             exclusion = (
@@ -473,7 +491,9 @@ class Phase3WorkflowTests(unittest.TestCase):
             manual_code_id = manual_code.player_friend_code_id
             manual_alias_id = manual_alias.player_alias_id
             source = session.scalar(
-                select(SourceFile).join(Match).where(Match.match_id == match_id)
+                select(SourceFile)
+                .join(Match, Match.source_file_id == SourceFile.source_file_id)
+                .where(Match.match_id == match_id)
             )
             match_management.replace_match(
                 session,
@@ -500,6 +520,32 @@ class Phase3WorkflowTests(unittest.TestCase):
             )
             self.assertIsNone(session.get(PlayerSeasonEntry, season_entry_id))
             self.assertIsNotNone(session.get(Player, player_id))
+
+    def test_registered_players_return_to_preseason_status_after_last_match_deletion(self):
+        match_id = self._accept_match().payload["match_id"]
+        with self.SessionLocal.begin() as session:
+            entry = session.scalar(
+                select(PlayerSeasonEntry).where(PlayerSeasonEntry.first_seen_match_id == match_id)
+            )
+            entry.roster_active = True
+            from match_editor_catalog import roster_players
+
+            appearances = roster_players(session, entry.team_season_entry_id, include_inactive=True)
+            self.assertTrue(all(player["appearances"] == 1 for player in appearances))
+            entry_id = entry.player_season_entry_id
+            player_id = entry.player_id
+            label = session.get(Match, match_id).match_label
+        with self.SessionLocal.begin() as session:
+            match_management.delete_match_from_database(session, match_id, self.actor, label)
+        with self.SessionLocal() as session:
+            retained = session.get(PlayerSeasonEntry, entry_id)
+            self.assertTrue(retained.roster_active)
+            self.assertIsNone(retained.first_seen_match_id)
+            self.assertIsNone(retained.last_seen_match_id)
+            self.assertIsNone(retained.primary_lounge_name)
+            self.assertIsNone(retained.primary_mii_name)
+            self.assertEqual(session.query(PlayerSeasonEntry).count(), 1)
+            self.assertEqual(retained.player_id, player_id)
 
     def test_match_delete_removes_only_owned_rows_and_preserves_catalog(self):
         accepted = self._accept_match()
@@ -531,6 +577,14 @@ class Phase3WorkflowTests(unittest.TestCase):
     def test_match_management_list_filters_by_league_season_and_division(self):
         accepted = self._accept_match()
         with self.SessionLocal() as session:
+            match_id = accepted.payload["match_id"]
+            with self.assertRaises(LookupError):
+                match_management.match_inventory(session, match_id, league_code="gsc")
+            with self.assertRaises(LookupError):
+                match_management.detect_edit_entries(
+                    session, match_id, {**self.match_data, "league": "gsc"}
+                )
+            self.assertIsNotNone(session.get(Match, match_id))
             matches = match_management.list_matches(
                 session, league_code="ctc", season_code="s3", division_code="d2"
             )

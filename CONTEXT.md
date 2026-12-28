@@ -1,6 +1,6 @@
 # Mario Kart Wii competition statistics
 
-The project records league matches, resolves the people and teams behind their
+The project records league and tournament matches, resolves the people and teams behind their
 historical names, and compares competitive results across seasons.
 
 ## Language
@@ -9,6 +9,13 @@ historical names, and compares competitive results across seasons.
 
 **League**: A competition with its own seasons, team identities, and track catalog,
 such as Custom Track Cup (CTC) or Grand Star Cup (GSC).
+
+**Tournament**: An event identified by its host league and slug. It uses the
+host's track catalog and maintains its own registrations and draw. Public pages
+use the published revision while administrators can prepare changes.
+
+**Pairing**: A scheduled meeting in the draw. A round-robin pairing has one
+match. A playoff pairing can span multiple numbered matches in a series.
 
 **Season**: One edition of a league's competition. A season code identifies an
 edition within its league, not across all leagues.
@@ -96,8 +103,9 @@ season and division, including its season-specific name and tag.
 **Player season entry**: A player's participation with a particular team season
 entry. A player can have multiple entries when their participation changes.
 
-**Roster**: The known player participation for a team season entry; it is not a
-promise that every listed player appears in an individual match.
+**Roster**: The players currently registered or discovered through matches for
+one team season entry. An administrator may register someone before their debut,
+remove them or reinstate them. Past appearances survive changes to the roster.
 
 **Runner**: A player's racing role focused on finishing position and race points.
 

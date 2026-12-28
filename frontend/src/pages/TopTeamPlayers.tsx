@@ -1,4 +1,3 @@
-import type React from "react";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { fetchCachedJson, fetchJson, fetchTeamScopes, prefetchMatchSetVariants } from "../api";
@@ -10,14 +9,16 @@ import { UnaccountedToggle } from "../components/UnaccountedToggle";
 import { type MatchSet, parseMatchSet } from "../config/matchSets";
 import { useLeague } from "../context/LeagueContext";
 import type { LegacyTeamRosterPlayer, LegacyTeamTrackRow, PlayerRoleMode } from "../dashboardApi";
+import { useAnalyticsScope } from "../hooks/useAnalyticsScope";
 import { useSeasonDivision } from "../hooks/useSeasonDivision";
 
 function value(valueToFormat: number | null, suffix = ""): string {
   return valueToFormat === null ? "-" : `${valueToFormat}${suffix}`;
 }
 
-export default function TopTeamPlayers(): React.JSX.Element {
-  const { league } = useLeague();
+export default function TopTeamPlayers() {
+  const analytics = useAnalyticsScope();
+  const { tournament, league, leaguePath } = useLeague();
   const { seasons, divisions, season, division, loadingScope, scopeError, setSeason, setDivision } =
     useSeasonDivision();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -78,8 +79,8 @@ export default function TopTeamPlayers(): React.JSX.Element {
     setPlayersError("");
     setTracksError("");
     Promise.all([
-      fetchJson<string[]>("/api/teams", { league, season, division }),
-      fetchTeamScopes(),
+      fetchJson<string[]>("/api/teams", { ...analytics, season, division }),
+      fetchTeamScopes(analytics),
     ])
       .then(([data, scopes]) => {
         if (cancelled) return;
@@ -90,7 +91,8 @@ export default function TopTeamPlayers(): React.JSX.Element {
             scopes
               .filter(
                 (scope) =>
-                  scope.league === league && scope.season === season && scope.division === division
+                  scope.league === league &&
+                  (tournament || (scope.season === season && scope.division === division))
               )
               .map((scope) => [scope.clan_tag, scope.team_id])
           )
@@ -106,7 +108,7 @@ export default function TopTeamPlayers(): React.JSX.Element {
     return () => {
       cancelled = true;
     };
-  }, [league, season, division]);
+  }, [analytics, tournament, league, season, division]);
 
   useEffect(() => {
     let cancelled = false;
@@ -118,7 +120,7 @@ export default function TopTeamPlayers(): React.JSX.Element {
     setPlayersLoading(true);
     setPlayersError("");
     fetchCachedJson<LegacyTeamRosterPlayer[]>("/api/top-team-players", {
-      league,
+      ...analytics,
       team: selectedTeam,
       min_races: minRaces,
       season,
@@ -131,7 +133,7 @@ export default function TopTeamPlayers(): React.JSX.Element {
         if (!cancelled) setPlayerResult({ key: playerKey, rows });
         prefetchMatchSetVariants(
           "/api/top-team-players",
-          { league, team: selectedTeam, min_races: minRaces, season, division, role },
+          { ...analytics, team: selectedTeam, min_races: minRaces, season, division, role },
           matchSet
         );
       })
@@ -148,7 +150,7 @@ export default function TopTeamPlayers(): React.JSX.Element {
       cancelled = true;
     };
   }, [
-    league,
+    analytics,
     selectedTeam,
     season,
     division,
@@ -169,7 +171,7 @@ export default function TopTeamPlayers(): React.JSX.Element {
     setTracksLoading(true);
     setTracksError("");
     fetchCachedJson<LegacyTeamTrackRow[]>("/api/top-team-tracks", {
-      league,
+      ...analytics,
       team: selectedTeam,
       season,
       division,
@@ -179,7 +181,7 @@ export default function TopTeamPlayers(): React.JSX.Element {
         if (!cancelled) setTrackResult({ key: trackKey, rows });
         prefetchMatchSetVariants(
           "/api/top-team-tracks",
-          { league, team: selectedTeam, season, division },
+          { ...analytics, team: selectedTeam, season, division },
           matchSet
         );
       })
@@ -195,7 +197,7 @@ export default function TopTeamPlayers(): React.JSX.Element {
     return () => {
       cancelled = true;
     };
-  }, [league, selectedTeam, season, division, matchSet, trackKey]);
+  }, [analytics, selectedTeam, season, division, matchSet, trackKey]);
 
   function updateRole(nextRole: PlayerRoleMode) {
     const next = new URLSearchParams(searchParams);
@@ -283,7 +285,9 @@ export default function TopTeamPlayers(): React.JSX.Element {
         {selectedTeam && teamIds[selectedTeam] && (
           <div className="mb-6 text-center">
             <Link
-              to={`/teams/${teamIds[selectedTeam]}?season=${season}&division=${division}&tab=roster&role=${role}&match_set=${matchSet}`}
+              to={leaguePath(
+                `/teams/${teamIds[selectedTeam]}?season=${season}&division=${division}&tab=roster&role=${role}&match_set=${matchSet}`
+              )}
               className="font-semibold text-blue-300 hover:text-blue-200"
             >
               Open team roster dashboard &rarr;
@@ -335,6 +339,7 @@ function PlayerTable({
   matchSet: MatchSet;
   teamId?: number;
 }) {
+  const { leaguePath } = useLeague();
   return (
     <section className="mb-8">
       <h2 className="mb-4 text-center text-2xl font-bold">
@@ -403,7 +408,7 @@ function PlayerTable({
                 >
                   <td className="whitespace-nowrap px-4 py-3 font-semibold">
                     <Link
-                      to={`/players/${row.player_id}?${query}`}
+                      to={leaguePath(`/players/${row.player_id}?${query}`)}
                       className="text-blue-200 hover:text-blue-100"
                     >
                       {row.name}

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { fetchTeamScopes, type TeamScope } from "../api";
+import { AnalyticsRound } from "../components/AnalyticsRound";
 import {
   type CsvColumn,
   csvFilename,
@@ -10,6 +11,7 @@ import {
 } from "../components/analytics/TablePagination";
 import { DashboardShell, MetricGrid } from "../components/dashboard/DashboardPrimitives";
 import { useLeague } from "../context/LeagueContext";
+import { useAnalyticsLabel, useAnalyticsScope } from "../hooks/useAnalyticsScope";
 import { useSeasonDivision } from "../hooks/useSeasonDivision";
 import {
   fetchTrackAnalytics,
@@ -346,7 +348,9 @@ function FrequencyMarginPlot({
 }
 
 export default function TrackAnalyticsPage() {
-  const { league, leaguePath } = useLeague();
+  const analytics = useAnalyticsScope();
+  const eventLabel = useAnalyticsLabel();
+  const { tournament, league, leaguePath } = useLeague();
   const [params, setParams] = useSearchParams();
   const initialSeason = params.get("season") ?? "";
   const initialDivision = params.get("division") ?? "";
@@ -369,28 +373,39 @@ export default function TrackAnalyticsPage() {
   );
 
   useEffect(() => {
-    fetchTeamScopes()
+    fetchTeamScopes(analytics)
       .then(setTeamScopes)
       .catch(() => setTeamScopes([]));
-  }, []);
+  }, [analytics]);
   useEffect(() => {
     if (loadingScope) return;
-    const next = new URLSearchParams({
-      league,
-      season: season || "all",
-      division: season ? division || "all" : "all",
-    });
+    const next = new URLSearchParams(
+      tournament
+        ? { league, tournament: tournament.slug, round: analytics.round ?? "total" }
+        : { league, season: season || "all", division: season ? division || "all" : "all" }
+    );
     if (teamId) next.set("team_id", teamId);
     next.set("min_races", String(minPlays));
-    setParams(next, { replace: true });
-  }, [league, season, division, teamId, minPlays, loadingScope, setParams]);
+    if (params.toString() !== next.toString()) setParams(next, { replace: true });
+  }, [
+    analytics,
+    tournament,
+    league,
+    season,
+    division,
+    teamId,
+    minPlays,
+    loadingScope,
+    params,
+    setParams,
+  ]);
   useEffect(() => {
     if (loadingScope) return;
     let cancelled = false;
     setLoading(true);
     setError("");
     fetchTrackAnalytics({
-      league,
+      ...analytics,
       season,
       division,
       team_id: teamId ? Number(teamId) : undefined,
@@ -411,7 +426,7 @@ export default function TrackAnalyticsPage() {
     return () => {
       cancelled = true;
     };
-  }, [league, season, division, teamId, minPlays, loadingScope]);
+  }, [analytics, season, division, teamId, minPlays, loadingScope]);
 
   const teams = useMemo(
     () =>
@@ -420,12 +435,13 @@ export default function TrackAnalyticsPage() {
           teamScopes
             .filter(
               (team) =>
-                team.league === league && team.season === season && team.division === division
+                team.league === league &&
+                (tournament || (team.season === season && team.division === division))
             )
             .map((team) => [team.team_id, team])
         ).values()
       ),
-    [teamScopes, league, season, division]
+    [teamScopes, league, season, division, tournament]
   );
   useEffect(() => {
     if (teamId && !teams.some((team) => String(team.team_id) === teamId)) setTeamId("");
@@ -452,7 +468,9 @@ export default function TrackAnalyticsPage() {
   );
   const href = (id: number) => leaguePath(trackPath(id, season, division, teamId, minPlays));
   const summary = data?.summary;
-  const exportScope = [league, season || "all-seasons", division || "all-divisions"];
+  const exportScope = tournament
+    ? [league, tournament.slug, analytics.round ?? "total"]
+    : [league, season || "all-seasons", division || "all-divisions"];
 
   const exportTrackRankings = () => {
     const columns: CsvColumn<TrackAnalyticsRow>[] = [
@@ -484,44 +502,50 @@ export default function TrackAnalyticsPage() {
 
   const controls = (
     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-      <label className="grid gap-1 text-sm font-semibold text-gray-300">
-        Season
-        <select
-          className={selectClass}
-          value={season}
-          disabled={loadingScope}
-          onChange={(event) => {
-            setSeason(event.target.value);
-            setTeamId("");
-          }}
-        >
-          <option value="">All seasons</option>
-          {seasons.map((item) => (
-            <option key={item.season} value={item.season}>
-              {item.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="grid gap-1 text-sm font-semibold text-gray-300">
-        Division
-        <select
-          className={selectClass}
-          value={division}
-          disabled={!season || loadingScope}
-          onChange={(event) => {
-            setDivision(event.target.value);
-            setTeamId("");
-          }}
-        >
-          <option value="">All divisions</option>
-          {divisions.map((item) => (
-            <option key={item.division} value={item.division}>
-              {item.name}
-            </option>
-          ))}
-        </select>
-      </label>
+      {tournament ? (
+        <AnalyticsRound />
+      ) : (
+        <>
+          <label className="grid gap-1 text-sm font-semibold text-gray-300">
+            Season
+            <select
+              className={selectClass}
+              value={season}
+              disabled={loadingScope}
+              onChange={(event) => {
+                setSeason(event.target.value);
+                setTeamId("");
+              }}
+            >
+              <option value="">All seasons</option>
+              {seasons.map((item) => (
+                <option key={item.season} value={item.season}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="grid gap-1 text-sm font-semibold text-gray-300">
+            Division
+            <select
+              className={selectClass}
+              value={division}
+              disabled={!season || loadingScope}
+              onChange={(event) => {
+                setDivision(event.target.value);
+                setTeamId("");
+              }}
+            >
+              <option value="">All divisions</option>
+              {divisions.map((item) => (
+                <option key={item.division} value={item.division}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </>
+      )}
       <label className="grid gap-1 text-sm font-semibold text-gray-300">
         Team
         <select
@@ -560,7 +584,7 @@ export default function TrackAnalyticsPage() {
       identity={
         <div>
           <p className="text-xs font-bold uppercase tracking-[.18em] text-blue-300">
-            Regular-season race intelligence
+            {tournament ? "Tournament race intelligence" : "Regular-season race intelligence"}
           </p>
           <h2 className="mt-1 text-2xl font-bold">Compare every track at a glance</h2>
           <p className="mt-2 max-w-3xl text-sm leading-6 text-gray-300">
@@ -589,7 +613,7 @@ export default function TrackAnalyticsPage() {
                 {
                   label: "Races analyzed",
                   value: String(summary?.races ?? 0),
-                  detail: "Regular season",
+                  detail: eventLabel || "Regular season",
                 },
                 {
                   label: "Tracks shown",
@@ -620,7 +644,11 @@ export default function TrackAnalyticsPage() {
                 {
                   label: "Team filter",
                   value: data.scope.team_name ?? "All teams",
-                  detail: data.scope.team_name ? "Matches involving this team" : "Division-wide",
+                  detail: data.scope.team_name
+                    ? "Matches involving this team"
+                    : tournament
+                      ? "Tournament-wide"
+                      : "Division-wide",
                 },
               ]}
             />

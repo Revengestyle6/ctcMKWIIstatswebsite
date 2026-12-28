@@ -422,7 +422,8 @@ export function validation(
   approvalDecisions: Record<string, ApprovalDecision>,
   playoffContext: PlayoffSeriesResponse | null = null,
   playoffContextLoaded = true,
-  compiledMatch: MatchJson = match
+  compiledMatch: MatchJson = match,
+  event?: { host: string; round: string; roster?: { entry: number; code: string }[] }
 ): Issue[] {
   const issues: Issue[] = [];
   const scrimmage = isScrimmageMatch(match);
@@ -459,10 +460,42 @@ export function validation(
     );
   const newEntryIssue = (approved: boolean, pendingMessage: string, approvedMessage: string) =>
     issues.push({ level: "warning", message: approved ? approvedMessage : pendingMessage });
-  if (!scrimmage) {
+  if (!scrimmage && !event) {
     if (!match.league) issues.push({ level: "error", message: "League is missing." });
     if (!match.season) issues.push({ level: "error", message: "Season is missing." });
     if (!match.division) issues.push({ level: "error", message: "Division is missing." });
+  }
+  if (event) {
+    if (match.format !== "5v5" || isSpecial || match.score_source === "unaccounted")
+      issues.push({ level: "error", message: "Tournament matches require full 5v5 race results." });
+    if (event.round === "round_robin" && races.length !== 12)
+      issues.push({ level: "error", message: "Group matches require exactly 12 races." });
+    else if (races.length < 12 || races.length % 4 !== 0)
+      issues.push({
+        level: "error",
+        message: "Enter at least 12 races in complete four-race GPs.",
+      });
+    if (Object.keys(match.teams ?? {}).length !== 2)
+      issues.push({ level: "error", message: "Enter two teams." });
+    for (const [key, team] of Object.entries(match.teams ?? {})) {
+      const tag = teamTag(key, team);
+      const side = teamScopes.find((t) => t.clan_tag === tag);
+      if (!tag) continue;
+      if (!side) {
+        issues.push({ level: "error", message: `${tag} is not registered in this tournament.` });
+        continue;
+      }
+      for (const code of Object.keys(team.players ?? {})) {
+        if (
+          event.roster &&
+          !event.roster.some((p) => p.entry === side.team_season_entry_id && p.code === code)
+        )
+          issues.push({
+            level: "error",
+            message: `${code} is not eligible for ${tag} at the scheduled match time.`,
+          });
+      }
+    }
   }
   const isPlayoff = match.match_type === "playoff";
   const teamCount = Object.keys(match.teams ?? {}).length;
@@ -487,6 +520,7 @@ export function validation(
   if (
     !scrimmage &&
     !isPlayoff &&
+    !event &&
     (!Number.isInteger(match.match_number) || Number(match.match_number) < 1)
   )
     issues.push({
@@ -590,7 +624,17 @@ export function validation(
   }
   if (match.score_source === "unaccounted")
     issues.push(...aggregateIssues(match).map((message) => ({ level: "error" as const, message })));
-  if (!isSpecial && match.score_source !== "unaccounted" && races.length !== 12)
+  if (
+    !isSpecial &&
+    match.score_source !== "unaccounted" &&
+    races.length !== 12 &&
+    !(
+      match.tournament &&
+      (match.tournament as { round: string }).round !== "round_robin" &&
+      races.length > 12 &&
+      races.length % 4 === 0
+    )
+  )
     issues.push({
       level: "warning",
       message: `This match contains ${races.length} races instead of the usual 12.`,
@@ -667,7 +711,7 @@ export function validation(
       issues.push({ level: "error", message: `Team tag ${tag} is configured more than once.` });
     configuredTeamTags.set(normalizedTag, teamKey);
   });
-  if (!scrimmage && teamsLoaded) {
+  if (!scrimmage && !event && teamsLoaded) {
     Object.entries(match.teams ?? {}).forEach(([teamKey, team]) => {
       const tag = teamTag(teamKey, team);
       const resolved = findTeamScope(selectedTeamScope, tag);
@@ -823,10 +867,18 @@ export function validation(
         const matchingTrack = trackOptions.find((track) =>
           trackOptionMatches(track, race.trackName)
         );
-        if (matchingTrack && normalized(matchingTrack.league) !== normalized(match.league)) {
+        if (
+          matchingTrack &&
+          normalized(matchingTrack.league) !== normalized(event?.host ?? match.league)
+        ) {
           issues.push({
             level: "error",
-            message: `${label} track ${race.trackName} belongs to ${matchingTrack.league.toUpperCase()} and cannot be used in a ${String(match.league).toUpperCase()} match.`,
+            message: `${label} track ${race.trackName} belongs to ${matchingTrack.league.toUpperCase()} and cannot be used in a ${String(event?.host ?? match.league).toUpperCase()} match.`,
+          });
+        } else if (!matchingTrack && event) {
+          issues.push({
+            level: "error",
+            message: `${label} track ${race.trackName} is missing from the host track catalog.`,
           });
         } else if (!matchingTrack) {
           const approved = approvedEntry(
