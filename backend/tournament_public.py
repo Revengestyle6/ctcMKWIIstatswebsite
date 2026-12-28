@@ -172,13 +172,18 @@ def overview(session, event):
     games = results(
         session, event, {p.pairing_id: pairing_key(p) for p in pairs}, entries, view["config"]
     )
+    from player_dashboard_stats import team_logo_urls_for_entries
+
+    logos = team_logo_urls_for_entries(
+        session, None, {t.team_season_entry_id: t.team_id for t in entries if not t.logo_ref}
+    )
     teams = [
         dict(
             id=t.team_season_entry_id,
             team_id=t.team_id,
             name=t.display_name,
             tag=t.clan_tag,
-            logo=badge(event, t.logo_ref),
+            logo=badge(event, t.logo_ref) or logos[t.team_season_entry_id],
         )
         for t in entries
     ]

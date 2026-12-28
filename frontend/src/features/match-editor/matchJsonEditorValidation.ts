@@ -485,16 +485,6 @@ export function validation(
         issues.push({ level: "error", message: `${tag} is not registered in this tournament.` });
         continue;
       }
-      for (const code of Object.keys(team.players ?? {})) {
-        if (
-          event.roster &&
-          !event.roster.some((p) => p.entry === side.team_season_entry_id && p.code === code)
-        )
-          issues.push({
-            level: "error",
-            message: `${code} is not eligible for ${tag} at the scheduled match time.`,
-          });
-      }
     }
   }
   const isPlayoff = match.match_type === "playoff";

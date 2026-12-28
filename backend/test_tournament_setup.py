@@ -895,10 +895,14 @@ class TournamentIsolation(unittest.TestCase):
             g for g in client.get(public + "/entry").json["slots"] if g["key"] == slot["key"]
         )
         self.assertEqual(untouched["number"], 1)
+        racers = next(iter(doc["teams"].values()))["players"]
+        debut = "9876-5432-1000"
+        racers[debut] = racers.pop(next(iter(racers))) | {"table_name": "Debut"}
         for number in (1, 2):
             identity["number"] = number
             preview = client.post(public + "/matches/preview", json=dict(match=doc))
             self.assertEqual(preview.status_code, 200, preview.data)
+            self.assertEqual(debut in str(preview.json["preview"]["warnings"]), number == 1)
             payload = dict(
                 match=doc, expected_preview_fingerprint=preview.json["preview"]["fingerprint"]
             )

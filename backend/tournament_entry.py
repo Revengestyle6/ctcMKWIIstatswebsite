@@ -5,7 +5,12 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from import_json_to_db import find_track_by_name, import_match
+from import_json_to_db import (
+    find_track_by_name,
+    get_or_create_player,
+    import_match,
+    load_player_identities,
+)
 from match_upload import UploadDocument, canonical_json_bytes, validate_race_payload
 from models import (
     Player,
@@ -161,9 +166,16 @@ def checked(session, route, data, replacement=None):
     sides = scheduled["teams"]
     start = fixture_time(view, identity)
     members = {
-        (p.team_season_entry_id, code): p
-        for p, code, _ in eligible_roster(roster(session, event), intervals, sides, start)
+        member.player_id: member
+        for member in session.scalars(
+            select(PlayerSeasonEntry).where(PlayerSeasonEntry.tournament_id == event.tournament_id)
+        )
     }
+    codes = [code for team in data["teams"].values() for code in team["players"]]
+    known = dict(session.execute(
+        select(PlayerFriendCode.friend_code, PlayerFriendCode.player_id)
+        .where(PlayerFriendCode.friend_code.in_(codes))
+    ).all())
     participants = {}
     players = {}
     seen = set()
@@ -181,10 +193,16 @@ def checked(session, route, data, replacement=None):
         totals = [0] * count
         gross = 0
         for code, player in team["players"].items():
-            member = members.get((entry.team_season_entry_id, code))
-            if not member or member.player_id in seen:
+            pid = known.get(code)
+            member = members.get(pid)
+            if member and (
+                member.team_season_entry_id != entry.team_season_entry_id
+                or not eligible(member, intervals.get(str(member.player_season_entry_id), []), start)
+            ):
+                raise ValueError("Player is not eligible for this team at match time.")
+            if pid is not None and pid in seen:
                 raise ValueError("Use unique registered players on their scheduled team.")
-            seen.add(member.player_id)
+            seen.add(pid)
             players[code] = member
             if len(player["race_positions"]) != count or len(player["race_scores"]) != count:
                 raise ValueError("Include every player race.")
@@ -246,6 +264,27 @@ def checked(session, route, data, replacement=None):
 
 def store_result(session, route, data, document, participants, players, metadata, match_id=None):
     identity = data["tournament"]
+    # Only persist first appearances inside the accepted result transaction.
+    if None in players.values():
+        identities = load_player_identities()
+        used = set()
+        for tag, team in data["teams"].items():
+            for code, person in team["players"].items():
+                member = players[code]
+                if member is None:
+                    player = get_or_create_player(session, code, person, identities)
+                    member = PlayerSeasonEntry(
+                        tournament_id=identity["id"],
+                        team_season_entry_id=participants[tag].team_season_entry_id,
+                        player_id=player.player_id,
+                        roster_active=True,
+                    )
+                    players[code] = member
+                    session.add(member)
+                if member.player_id in used:
+                    raise ValueError("Use each racer only once.")
+                used.add(member.player_id)
+        session.flush()
     source = SourceFile(
         tournament_id=identity["id"],
         source_path=document.source_path,

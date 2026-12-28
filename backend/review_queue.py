@@ -25,7 +25,7 @@ def validate_submission(session, match_data: dict, *, route=None) -> tuple[bytes
     if route:
         from tournament_entry import checked
 
-        checked(session, route, match_data)
+        _, _, players = checked(session, route, match_data)
     else:
         validate_committable_match(match_data)
     content = canonical_json_bytes(match_data)
@@ -34,9 +34,15 @@ def validate_submission(session, match_data: dict, *, route=None) -> tuple[bytes
         raise ValueError(f"Canonical JSON exceeds the {maximum_bytes}-byte submission limit.")
 
     warnings = []
-    new_entries = (
-        [] if route else detect_new_entries(session, match_data, validate_regular_number=True)
-    )
+    if route:
+        new_entries = []
+        for tag, team in match_data["teams"].items():
+            for code in team["players"]:
+                if players[code] is None:
+                    new_entries.append(code)
+                    warnings.append(f"Accepting this match registers {code} for {tag}.")
+    else:
+        new_entries = detect_new_entries(session, match_data, validate_regular_number=True)
     if new_entries:
         warnings.append(f"Administrators must review {len(new_entries)} new database entries.")
     tracks = match_data.get("tracks") or []
