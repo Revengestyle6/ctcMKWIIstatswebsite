@@ -431,7 +431,7 @@ class TournamentIsolation(unittest.TestCase):
                 self.assertEqual(set(live_draw["ids"]), set(live_draw["calendar"]))
             other_catalog = client.get(other_public + "/entry").json
             other_slot = next(g for g in other_catalog["slots"] if not g["blocked"])
-            game_doc = self.scorecard(other_catalog, other_slot, 12)
+            game_doc = self.scorecard(other_catalog, other_slot, 7)
             with db.SessionLocal.begin() as session:
                 session.add(Track(league_code="gsc", canonical_name="Test Circuit"))
             preflight = client.post(other_public + "/matches/preview", json=dict(match=game_doc))
@@ -595,33 +595,8 @@ class TournamentIsolation(unittest.TestCase):
             reopened = construct("reopen", revision=12, reason="Revisit tie order")
             self.assertIsNone(reopened["confirmed"])
             self.assertEqual(len(reopened["results"]), 28)
-            with db.SessionLocal.begin() as session:
-                from tournament_setup import resolve
-
-                resolve(session, catalog["host"], catalog["event"])
-                previous = next(session.scalars(select(Match).order_by(Match.match_id)))
-                import json
-
-                initial = json.loads(previous.raw_json)
-                change_slot = initial["tournament"]
-                roster_code = next(iter(next(iter(initial["teams"].values()))["players"]))
-                scheduled = next(
-                    row for row in catalog["slots"] if row["key"] == change_slot["key"]
-                )
-                team_id = next(x["entry"] for x in scheduled["roster"] if x["code"] == roster_code)
-            allow = dict(
-                code=roster_code,
-                reason="Reinstate for later registrations",
-                active=True,
-                entry_id=team_id,
-                revision=13,
-                apply=True,
-            )
-            decision = client.post(event_path + "/eligibility", json=allow, headers=headers)
-            self.assertEqual(decision.status_code, 200, decision.data)
-            self.assertTrue(decision.json["applied"])
-            self.assertEqual(client.get(public + "/entry").json["revision"], 14)
-            for url, count in [(public, 28), (other_public, 1)]:
+            self.assertEqual(client.get(public + "/entry").json["revision"], 13)
+            for url, count, race_count in [(public, 28, 336), (other_public, 1, 7)]:
                 response = client.get(url)
                 self.assertEqual(response.status_code, 200, response.data[:150])
                 payload = response.json
@@ -632,13 +607,13 @@ class TournamentIsolation(unittest.TestCase):
                 races = totals["races"]
                 self.assertEqual(
                     sum(r["points"] for r in totals["players"] if r["role"] == "all"),
-                    count * 12 * 61,
+                    race_count * 61,
                 )
                 self.assertEqual(client.get(url + "/stats?round=playoffs").json["races"], [])
                 self.assertEqual(client.get(url + "/stats?minimum=1/0").status_code, 400)
-                self.assertEqual(len(races), count * 12)
+                self.assertEqual(len(races), race_count)
                 self.assertEqual(
-                    sum(p["points"] for race in races for p in race["players"]), count * 12 * 61
+                    sum(p["points"] for race in races for p in race["players"]), race_count * 61
                 )
                 self.assertNotIn("friend_code", response.text)
                 self.assertNotIn("reason", payload)
@@ -647,6 +622,7 @@ class TournamentIsolation(unittest.TestCase):
                 active_cards = {e["slug"]: e["status"] for e in client.get(host).json}
                 self.assertEqual(active_cards[url.split("/")[-1]], "in progress")
             for scope, other in [(public, other_public), (other_public, public)]:
+                match_races = 12 if scope == public else 7
                 board = client.get(scope + "/stats?summary=1").json["leaderboard"][0]
                 lookup = dict(
                     player_id=board["player_id"], team_season_entry_id=board["team_season_entry_id"]
@@ -678,7 +654,9 @@ class TournamentIsolation(unittest.TestCase):
                     client.get(player_url + "?round=playoffs").json["metrics"]["races"], 0
                 )
                 analysis = client.get(metrics + "track-analytics").json
-                self.assertEqual(analysis["summary"]["races"], 336 if scope == public else 12)
+                self.assertEqual(
+                    analysis["summary"]["races"], 336 if scope == public else match_races
+                )
                 self.assertEqual(
                     client.get(metrics + "track-analytics?round=playoffs").json["summary"]["races"],
                     0,
@@ -720,17 +698,19 @@ class TournamentIsolation(unittest.TestCase):
                     response = client.get(metrics + resource, query_string=params)
                     self.assertEqual(response.status_code, 200, (resource, response.data[:250]))
                 mid = client.get(scope).json["matches"][0]["id"]
-                self.assertEqual(len(client.get(scope + f"/stats?match={mid}").json["races"]), 12)
+                self.assertEqual(
+                    len(client.get(scope + f"/stats?match={mid}").json["races"]), match_races
+                )
                 self.assertEqual(client.get(other + f"/stats?match={mid}").status_code, 404)
                 self.assertEqual(client.get(other + f"/matches/{mid}").status_code, 404)
                 detail = client.get(scope + f"/matches/{mid}")
                 self.assertEqual(detail.status_code, 200, detail.data[:180])
-                self.assertEqual(len(detail.json["tracks"]), 12)
+                self.assertEqual(len(detail.json["tracks"]), match_races)
                 summary = client.get(scope + "/stats?summary=1").json
                 self.assertEqual(summary["races"], [])
                 self.assertEqual(len(summary["leaderboard"]), 40 if scope == public else 10)
                 self.assertEqual(
-                    summary["leaderboard"][0]["team_races"], 84 if scope == public else 12
+                    summary["leaderboard"][0]["team_races"], 84 if scope == public else match_races
                 )
             self.assertEqual(baseline(), prior)
 
@@ -844,7 +824,14 @@ class TournamentIsolation(unittest.TestCase):
         slot = next(row for row in catalog["slots"] if not row["blocked"])
         doc = self.scorecard(catalog, slot, 16)
         identity = doc["tournament"]
-        for overtime in (16, 20):
+        # Roster status is managed outside the tournament uploader.
+        from models import PlayerSeasonEntry
+
+        with db.SessionLocal.begin() as session:
+            session.query(PlayerSeasonEntry).filter_by(tournament_id=identity["id"]).update(
+                {"roster_active": False}
+            )
+        for overtime in (1, 7, 16, 20):
             extended = self.scorecard(catalog, slot, overtime)
             self.assertEqual(
                 client.post(public + "/matches/preview", json=dict(match=extended)).status_code, 200
@@ -1097,17 +1084,6 @@ class TournamentIsolation(unittest.TestCase):
             2,
         )
         storage = LocalArchiveStorage(Path(folder))
-        driver = next(iter(next(iter(sides.values()))["players"]))
-        change = dict(
-            revision=6,
-            entry_id=min(slot["teams"]),
-            code=driver,
-            reason="Roster correction",
-            active=False,
-        )
-        conflict = client.post(event_path + "/eligibility", headers=headers, json=change)
-        self.assertEqual(conflict.status_code, 200, conflict.data)
-        self.assertTrue(conflict.json["conflicts"])
         from models import MatchPlayer, RacePlayerResult
         from sqlalchemy import func
         from tournament_setup import resolve

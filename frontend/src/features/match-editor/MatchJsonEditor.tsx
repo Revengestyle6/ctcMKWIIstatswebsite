@@ -611,7 +611,6 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
         fixture && {
           host: fixture.host,
           round: fixture.slot.round,
-          roster: selectionMessage ? undefined : fixture.slot.roster,
         }
       ),
       ...unusualTeamIssues,
@@ -638,7 +637,6 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
       playoffContextStatus,
       compiled,
       fixture,
-      selectionMessage,
       unusualTeamIssues,
       matchNumberError,
       previewMetadata?.submission_warnings,
@@ -3657,7 +3655,7 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                     ((fixture && !selectionMessage) ||
                       (leagueValid && seasonValid && divisionValid)) ? (
                       <TeamRosterPool
-                        eligiblePlayers={
+                        tournamentPlayers={
                           fixture &&
                           (fixture.slot.roster ?? [])
                             .filter((p) => p.entry === resolvedTeam.team_season_entry_id)

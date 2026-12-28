@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { fetchTeamRosterPool, type TeamRosterPlayer } from "../../api";
 
 type Props = {
-  eligiblePlayers?: TeamRosterPlayer[];
+  tournamentPlayers?: TeamRosterPlayer[];
   league: string;
   season: string;
   division: string;
@@ -17,7 +17,7 @@ type Props = {
 
 export default function TeamRosterPool({
   league,
-  eligiblePlayers,
+  tournamentPlayers,
   season,
   division,
   teamId,
@@ -28,7 +28,7 @@ export default function TeamRosterPool({
   onErrorChange,
 }: Props): React.JSX.Element {
   const [open, setOpen] = useState(false);
-  const [players, setPlayers] = useState<TeamRosterPlayer[] | null>(eligiblePlayers ?? null);
+  const [players, setPlayers] = useState<TeamRosterPlayer[] | null>(tournamentPlayers ?? null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
@@ -92,8 +92,8 @@ export default function TeamRosterPool({
       {open ? (
         <div className="mt-3">
           <p className="text-xs text-gray-400">
-            {eligiblePlayers
-              ? "Add a registered player eligible for this pairing at match time."
+            {tournamentPlayers
+              ? "Add a player from this team’s tournament roster or enter a friend code manually."
               : "Add a player previously recorded for this team in the selected season and division."}
           </p>
           {players && players.length > 6 ? (
@@ -117,7 +117,7 @@ export default function TeamRosterPool({
                 Boolean(player.friend_code && configuredCodes.has(player.friend_code));
               return (
                 <div
-                  key={eligiblePlayers ? player.friend_code : player.player_season_entry_id}
+                  key={tournamentPlayers ? player.friend_code : player.player_season_entry_id}
                   className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 py-2"
                 >
                   <div>

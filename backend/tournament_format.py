@@ -612,9 +612,7 @@ def validate_entry(view, identity, teams, race_count, final_scores):
     if (
         view.get("simulation")
         or not view.get("published_revision")
-        or (
-            view["revision"] != view["published_revision"] and not view.get("approved_registration")
-        )
+        or (view["revision"] != view["published_revision"] and not view.get("confirmed_revision"))
     ):
         raise ValueError("Use the current published draw.")
     for slot in entry_slots(view):
@@ -636,11 +634,6 @@ def validate_entry(view, identity, teams, race_count, final_scores):
     if teams != slot["teams"] or any(type(team) is not int for team in teams):
         raise ValueError("Use the scheduled participants in draw order.")
     playoff = slot["round"] != GROUP
-    if (
-        type(race_count) is not int
-        or race_count < 12
-        or race_count % 4
-        or (not playoff and race_count != 12)
-    ):
-        raise ValueError("Supply three complete GPs plus any complete playoff extensions.")
+    if type(race_count) is not int or race_count < 1:
+        raise ValueError("Include at least one played race.")
     validate_scores([final_scores], playoff=playoff)
