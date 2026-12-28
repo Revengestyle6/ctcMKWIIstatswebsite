@@ -31,7 +31,7 @@ def last_update_column():
 
 class Tournament(Base):
     __tablename__ = "tournaments"
-    tournament_id = Column(Integer, primary_key=True)
+    tournament_id = Column(Integer, primary_key=True, autoincrement="ignore_fk")
     host = Column(Text, nullable=False)
     slug = Column(Text, nullable=False)
     name = Column(Text, nullable=False)
@@ -900,6 +900,8 @@ class ReviewSubmission(Base):
         ForeignKeyConstraint(
             ["tournament_id", "pairing_id", "accepted_match_id"],
             ["matches.tournament_id", "matches.pairing_id", "matches.match_id"],
+            name="review_submissions_tournament_id_pairing_id_accepted_match_fkey",
+            use_alter=True,
         ),
         ForeignKeyConstraint(
             ["tournament_id", "pairing_id"],
