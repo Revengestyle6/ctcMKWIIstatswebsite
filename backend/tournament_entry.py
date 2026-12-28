@@ -172,10 +172,13 @@ def checked(session, route, data, replacement=None):
         )
     }
     codes = [code for team in data["teams"].values() for code in team["players"]]
-    known = dict(session.execute(
-        select(PlayerFriendCode.friend_code, PlayerFriendCode.player_id)
-        .where(PlayerFriendCode.friend_code.in_(codes))
-    ).all())
+    known = dict(
+        session.execute(
+            select(PlayerFriendCode.friend_code, PlayerFriendCode.player_id).where(
+                PlayerFriendCode.friend_code.in_(codes)
+            )
+        ).all()
+    )
     participants = {}
     players = {}
     seen = set()
@@ -197,7 +200,9 @@ def checked(session, route, data, replacement=None):
             member = members.get(pid)
             if member and (
                 member.team_season_entry_id != entry.team_season_entry_id
-                or not eligible(member, intervals.get(str(member.player_season_entry_id), []), start)
+                or not eligible(
+                    member, intervals.get(str(member.player_season_entry_id), []), start
+                )
             ):
                 raise ValueError("Player is not eligible for this team at match time.")
             if pid is not None and pid in seen:
