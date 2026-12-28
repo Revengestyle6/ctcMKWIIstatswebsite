@@ -167,16 +167,18 @@ Export and restore event definitions, published fixture IDs, confirmed seeds, br
 
 **Recovery rehearsal.** Export a trusted bundle with the following command using the configured database, accepted storage and media providers. Use private storage for the bundle because it contains registration data and audit records.
 
+Use a separate private directory per event. Create it before export. Export creates `tournament.json` exclusively in that directory. Restore reads the same file. For an existing backup, place it there as `tournament.json`.
+
 ```sh
-export TOURNAMENT_RECOVERY_DIR=/private/staging
-python backend/scripts/recover_tournament.py export ctc cup-draw /private/staging/cup-draw.json
+export TOURNAMENT_RECOVERY_DIR=/private/staging/cup-draw
+python backend/scripts/recover_tournament.py export ctc cup-draw
 ```
 
 For recovery, select a fresh staging database with its own archive and media roots. Apply Alembic head and run the following command on that target.
 
 ```sh
-export TOURNAMENT_RECOVERY_DIR=/private/staging
-python backend/scripts/recover_tournament.py restore ctc cup-draw /private/staging/cup-draw.json
+export TOURNAMENT_RECOVERY_DIR=/private/staging/cup-draw
+python backend/scripts/recover_tournament.py restore ctc cup-draw
 ```
 
 The staging loader preserves registry IDs, event definitions and revisions, schedule, pairing and series IDs, confirmed seeds, logo references and uploaded media, eligibility history and audited decisions. Original actor IDs remain in the decision metadata. Replay checks the content hashes and event owner before applying group meetings and then the recorded playoff games in progression order. The loader rejects registry collisions. It supports one event per empty restore target. Keep the normal PostgreSQL and immutable object backups for the complete installation.
