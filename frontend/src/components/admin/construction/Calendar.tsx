@@ -594,7 +594,7 @@ export default function Calendar({
                       .join(" vs ")}
                   </b>
                 )}
-                {view.ids[key] && <span className="text-xs text-gray-400">#{view.ids[key]}</span>}
+                {Boolean(view.ids[key]) && <span className="text-xs text-gray-400">#{view.ids[key]}</span>}
               </div>
               <FixtureTimes
                 key={key}

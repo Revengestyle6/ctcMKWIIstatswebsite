@@ -168,12 +168,14 @@ Export and restore event definitions, published fixture IDs, confirmed seeds, br
 **Recovery rehearsal.** Export a trusted bundle with the following command using the configured database, accepted storage and media providers. Use private storage for the bundle because it contains registration data and audit records.
 
 ```sh
+export TOURNAMENT_RECOVERY_DIR=/private/staging
 python backend/scripts/recover_tournament.py export ctc cup-draw /private/staging/cup-draw.json
 ```
 
 For recovery, select a fresh staging database with its own archive and media roots. Apply Alembic head and run the following command on that target.
 
 ```sh
+export TOURNAMENT_RECOVERY_DIR=/private/staging
 python backend/scripts/recover_tournament.py restore ctc cup-draw /private/staging/cup-draw.json
 ```
 

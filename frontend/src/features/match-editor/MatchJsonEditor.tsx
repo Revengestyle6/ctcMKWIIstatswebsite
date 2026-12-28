@@ -1865,11 +1865,11 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
             !fixture.slot.blocked &&
             JSON.stringify(
               parsed.tournament,
-              Object.keys(fixture.initial.tournament as object).sort()
+              Object.keys(fixture.initial.tournament as object).sort((a, b) => a.localeCompare(b))
             ) !==
               JSON.stringify(
                 fixture.initial.tournament,
-                Object.keys(fixture.initial.tournament as object).sort()
+                Object.keys(fixture.initial.tournament as object).sort((a, b) => a.localeCompare(b))
               )) ||
           "league" in parsed ||
           "season" in parsed ||

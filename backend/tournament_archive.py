@@ -190,7 +190,7 @@ def restore_event(session, route, bundle, storage, media):
                 )
             )
         if len(table.primary_key.columns) == 1:
-            column = list(table.primary_key.columns)[0].name
+            column = next(iter(table.primary_key.columns)).name
             session.execute(
                 text(f"""SELECT setval(pg_get_serial_sequence('{table.name}','{column}'),
                 coalesce(max({column}),1),count(*)>0) FROM {table.name}""")
