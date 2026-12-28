@@ -409,9 +409,7 @@ class TeamSeasonEntry(Base):
         UniqueConstraint("team_season_entry_id", "team_id"),
         UniqueConstraint("tournament_id", "team_id"),
         UniqueConstraint("tournament_id", "starting_order"),
-        Index(
-            "uq_event_tag", "tournament_id", text("TRIM(BOTH FROM clan_tag)"), unique=True
-        ),
+        Index("uq_event_tag", "tournament_id", text("TRIM(BOTH FROM clan_tag)"), unique=True),
         ForeignKeyConstraint(
             ["season_id", "division_id"], ["divisions.season_id", "divisions.division_id"]
         ),
