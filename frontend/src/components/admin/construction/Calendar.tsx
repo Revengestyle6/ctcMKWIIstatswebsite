@@ -542,7 +542,7 @@ export default function Calendar({
                     {!locked && (
                       <select
                         aria-label={`Position ${key}`}
-                        className={`${box} max-w-16`}
+                        className={`${box} !w-16`}
                         value={position}
                         onChange={(e) => move(game, Number(e.target.value))}
                       >
@@ -553,28 +553,30 @@ export default function Calendar({
                         ))}
                       </select>
                     )}
-                    <b>{team(view, game.home)}</b>
-                    <button
-                      type="button"
-                      className="rounded border border-white/15 px-2 py-1"
-                      disabled={locked}
-                      aria-label={`Swap host ${key}`}
-                      onClick={() =>
-                        edit({
-                          fixtures: games.map((f) =>
-                            f === game ? { ...f, home: f.away, away: f.home } : f
-                          ),
-                        })
-                      }
-                    >
-                      ⇄
-                    </button>
-                    <b>{team(view, game.away)}</b>
-                    <span className="text-gray-300">M{game.meeting}</span>
+                    <div className="flex flex-1 items-center justify-center gap-2">
+                      <b>{team(view, game.home)}</b>
+                      <button
+                        type="button"
+                        className="rounded border border-white/15 px-2 py-1"
+                        disabled={locked}
+                        aria-label={`Swap host ${key}`}
+                        onClick={() =>
+                          edit({
+                            fixtures: games.map((f) =>
+                              f === game ? { ...f, home: f.away, away: f.home } : f
+                            ),
+                          })
+                        }
+                      >
+                        ⇄
+                      </button>
+                      <b>{team(view, game.away)}</b>
+                      <span className="text-gray-300">M{game.meeting}</span>
+                    </div>
                     {!locked && (
                       <button
                         type="button"
-                        className="ml-auto text-red-300"
+                        className="text-red-300"
                         onClick={() => remove(game)}
                       >
                         Remove
