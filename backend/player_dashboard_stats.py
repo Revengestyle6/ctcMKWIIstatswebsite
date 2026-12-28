@@ -191,7 +191,10 @@ def _team_logo_url(
                 TeamSeasonEntry.tournament_id == event.tournament_id,
             )
         )
-        return badge(event, ref) or PLACEHOLDER_LOGO
+        if ref:
+            return badge(event, ref)
+        season_id = None
+        team_season_entry_id = None
     base = select(TeamLogo).where(
         TeamLogo.team_id == team_id,
         TeamLogo.is_active.is_(True),
@@ -226,7 +229,7 @@ def _team_logo_url(
     )
     if default_asset:
         return _stored_team_logo_url(default_asset)
-    if season_id is not None:
+    if season_id is not None or event:
         return PLACEHOLDER_LOGO
 
     if league_code:

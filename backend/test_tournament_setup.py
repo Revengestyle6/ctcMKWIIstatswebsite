@@ -895,10 +895,14 @@ class TournamentIsolation(unittest.TestCase):
             g for g in client.get(public + "/entry").json["slots"] if g["key"] == slot["key"]
         )
         self.assertEqual(untouched["number"], 1)
+        racers = next(iter(doc["teams"].values()))["players"]
+        debut = "9876-5432-1000"
+        racers[debut] = racers.pop(next(iter(racers))) | {"table_name": "Debut"}
         for number in (1, 2):
             identity["number"] = number
             preview = client.post(public + "/matches/preview", json=dict(match=doc))
             self.assertEqual(preview.status_code, 200, preview.data)
+            self.assertEqual(debut in str(preview.json["preview"]["warnings"]), number == 1)
             payload = dict(
                 match=doc, expected_preview_fingerprint=preview.json["preview"]["fingerprint"]
             )
@@ -1011,7 +1015,9 @@ class TournamentIsolation(unittest.TestCase):
             board = client.get(public + "/stats", query_string={"round": phase, "summary": 1}).json[
                 "leaderboard"
             ]
-            player = next((p for p in board if p["team_races"] == 52), board[0])
+            player = next(
+                (p for p in board if p["team_races"] == 52 and p["races_played"] == 52), board[0]
+            )
             args = dict(
                 round=phase,
                 player_id=player["player_id"],
@@ -1180,7 +1186,7 @@ class TournamentIsolation(unittest.TestCase):
         for index, entry in enumerate(sorted(slot["teams"])):
             row = next(team for team in catalog["teams"] if team["id"] == entry)
             players = {}
-            for n, person in enumerate(p for p in slot["roster"] if p["entry"] == entry):
+            for n, person in enumerate([p for p in slot["roster"] if p["entry"] == entry][:5]):
                 pos = index * 5 + n + 1
                 players[person["code"]] = dict(
                     race_positions=[pos] * count,
