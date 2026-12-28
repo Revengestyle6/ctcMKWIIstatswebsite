@@ -34,7 +34,8 @@ from models import (
     UnaccountedTeamAward,
 )
 from player_display_names import _display_names_for_players, league_alias_filter
-from sqlalchemy import and_, desc, func, select
+from sqlalchemy import and_, desc, func, literal, select
+from tournament_analytics import analytics_session, participation, scope_labels
 
 SessionLocal = get_session_factory()
 
@@ -55,10 +56,11 @@ class AmbiguousPlayerError(AnalyticsError):
 @dataclass(frozen=True)
 class Scope:
     league_code: str
-    season_id: int
-    division_id: int
+    season_id: int | None
+    division_id: int | None
     season_code: str
     division_code: str
+    tournament_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -102,6 +104,10 @@ def _score_filter():
 
 
 def _get_scope(session, season=None, division=None, league_code="ctc"):
+    if event := session.info.get("analytics_event"):
+        return Scope(
+            event.host, None, None, event.name, session.info["analytics_round"], event.tournament_id
+        )
     season_code = normalize_season_code(season)
     division_code = normalize_division_code(division)
 
@@ -162,7 +168,7 @@ def _valid_players(session, scope):
         )
         .join(Team, Team.team_id == TeamSeasonEntry.team_id)
         .where(
-            league_participation_filter(),
+            participation(session),
             PlayerSeasonEntry.season_id == scope.season_id,
             PlayerSeasonEntry.division_id == scope.division_id,
         )
@@ -217,7 +223,8 @@ def _resolve_player(session, player, scope):
         row[0]
         for row in session.execute(
             select(PlayerAlias.player_id).where(
-                league_alias_filter(scope.league_code), func.lower(PlayerAlias.alias_value) == query
+                league_alias_filter(scope.league_code, session=session),
+                func.lower(PlayerAlias.alias_value) == query,
             )
         ).all()
     }
@@ -303,8 +310,8 @@ def list_players(season=None, division=None, league_code="ctc"):
 
 
 def list_player_directory(season=None, division=None, league_code="ctc", all_scopes=False):
-    with SessionLocal() as session:
-        if all_scopes:
+    with analytics_session(SessionLocal) as session:
+        if all_scopes and "analytics_event" not in session.info:
             statement = (
                 select(
                     Player.player_id,
@@ -362,7 +369,9 @@ def list_player_directory(season=None, division=None, league_code="ctc", all_sco
                 {
                     "player_id": row.player_id,
                     "name": display_name,
-                    "primary_friend_code": row.primary_friend_code,
+                    "primary_friend_code": None
+                    if "analytics_event" in session.info
+                    else row.primary_friend_code,
                     "teams": [],
                 },
             )
@@ -575,12 +584,12 @@ def list_match_scopes():
 
 
 def list_team_scopes():
-    with SessionLocal() as session:
-        rows = session.execute(
+    with analytics_session(SessionLocal) as session:
+        event = session.info.get("analytics_event")
+        statement = (
             select(
-                Season.league_code,
-                Season.season_code,
-                Division.division_code,
+                literal(event.host).label("league_code") if event else Season.league_code,
+                *scope_labels(session),
                 Team.team_id,
                 Team.canonical_name,
                 Team.canonical_tag,
@@ -590,16 +599,22 @@ def list_team_scopes():
                 TeamSeasonEntry.competition_status,
                 TeamSeasonEntry.competition_status_note,
             )
-            .join(Division, Division.season_id == Season.season_id)
-            .join(TeamSeasonEntry, TeamSeasonEntry.division_id == Division.division_id)
+            .select_from(TeamSeasonEntry)
             .join(Team, Team.team_id == TeamSeasonEntry.team_id)
-            .order_by(
-                Season.league_code,
-                Season.season_number,
-                *division_order(Division.division_code),
-                TeamSeasonEntry.clan_tag,
+        )
+        if event:
+            statement = statement.where(TeamSeasonEntry.tournament_id == event.tournament_id)
+        else:
+            statement = (
+                statement.join(Division, TeamSeasonEntry.division_id == Division.division_id)
+                .join(Season, Division.season_id == Season.season_id)
+                .order_by(
+                    Season.league_code,
+                    Season.season_number,
+                    *division_order(Division.division_code),
+                )
             )
-        ).all()
+        rows = session.execute(statement.order_by(TeamSeasonEntry.clan_tag)).all()
         return [
             {
                 "league": row.league_code,
@@ -630,7 +645,7 @@ def list_divisions(season=None, league_code="ctc"):
 
 
 def list_teams(season=None, division=None, league_code="ctc"):
-    with SessionLocal() as session:
+    with analytics_session(SessionLocal) as session:
         scope = _get_scope(session, season=season, division=division, league_code=league_code)
         rows = session.execute(
             select(TeamSeasonEntry.clan_tag)
@@ -644,7 +659,7 @@ def list_teams(season=None, division=None, league_code="ctc"):
 
 
 def list_tracks(season=None, division=None, match_set="regular", league_code="ctc"):
-    with SessionLocal() as session:
+    with analytics_session(SessionLocal) as session:
         scope = _get_scope(session, season=season, division=division, league_code=league_code)
         statement = (
             select(Track.canonical_name)

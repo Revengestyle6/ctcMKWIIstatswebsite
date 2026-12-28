@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { fetchCachedJson, fetchJson, prefetchMatchSetVariants } from "../api";
-import { ResultMetrics } from "../components/dashboard/ResultMetrics";
 import { LegacyStatHeader } from "../components/LegacyStatHeader";
 import { MatchSetToggle } from "../components/MatchSetToggle";
 import SeasonDivisionSelector from "../components/SeasonDivisionSelector";
 import { type MatchSet, parseMatchSet } from "../config/matchSets";
-import { useLeague } from "../context/LeagueContext";
+import { useAnalyticsScope } from "../hooks/useAnalyticsScope";
 import { useSeasonDivision } from "../hooks/useSeasonDivision";
 
 type TrackStat = {
@@ -57,11 +56,7 @@ function normalizeTracks(raw: unknown): TrackStat[] {
 }
 
 export default function BestMatchups() {
-  const { tournament } = useLeague();
-  return tournament ? <ResultMetrics event={tournament} /> : <LeagueBestMatchups />;
-}
-function LeagueBestMatchups() {
-  const { league } = useLeague();
+  const analytics = useAnalyticsScope();
   const { seasons, divisions, season, division, loadingScope, scopeError, setSeason, setDivision } =
     useSeasonDivision();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -87,7 +82,7 @@ function LeagueBestMatchups() {
       setTeam2Tracks([]);
       setError("");
       try {
-        const data = await fetchJson<string[]>("/api/teams", { league, season, division });
+        const data = await fetchJson<string[]>("/api/teams", { ...analytics, season, division });
         if (cancelled) return;
         const sortedData = [...data].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
         setTeams(sortedData);
@@ -104,14 +99,14 @@ function LeagueBestMatchups() {
     return () => {
       cancelled = true;
     };
-  }, [league, season, division]);
+  }, [analytics, season, division]);
 
   useEffect(() => {
     let cancelled = false;
 
     async function fetchTeamTracks(team: string): Promise<TrackStat[]> {
       const raw = await fetchCachedJson<unknown>("/api/top-team-tracks", {
-        league,
+        ...analytics,
         team,
         season,
         division,
@@ -137,7 +132,7 @@ function LeagueBestMatchups() {
           if (team) {
             prefetchMatchSetVariants(
               "/api/top-team-tracks",
-              { league, team, season, division, min_races: minRaces },
+              { ...analytics, team, season, division, min_races: minRaces },
               matchSet
             );
           }
@@ -157,7 +152,7 @@ function LeagueBestMatchups() {
     return () => {
       cancelled = true;
     };
-  }, [league, selectedTeam, selectedTeam2, season, division, minRaces, matchSet]);
+  }, [analytics, selectedTeam, selectedTeam2, season, division, minRaces, matchSet]);
 
   const comparisonRows = useMemo(() => {
     if (!selectedTeam || !selectedTeam2) return [];

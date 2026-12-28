@@ -2,7 +2,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 from analytics_eligibility import apply_analytics_race_filter
-from competition_scope import league_match_filter, league_participation_filter, league_player
+from competition_scope import league_match_filter, league_player
 from database import get_session_factory
 from match_sets import apply_match_set, normalize_match_set
 from models import (
@@ -32,6 +32,7 @@ from player_role_analytics import (
     valid_race_score,
 )
 from sqlalchemy import and_, case, desc, or_, select
+from tournament_analytics import analytics_session, participation, scope_labels
 from unaccounted_matches import add_aggregate_metrics, aggregate_player_rows
 
 SessionLocal = get_session_factory()
@@ -54,6 +55,7 @@ class DashboardScope:
     season_number: int | None
     division_id: int | None
     division_code: str | None
+    tournament_id: int | None = None
 
 
 def _normalize_code(value, prefix):
@@ -64,6 +66,16 @@ def _normalize_code(value, prefix):
 
 
 def _resolve_scope(session, league="ctc", season=None, division=None):
+    if event := session.info.get("analytics_event"):
+        return DashboardScope(
+            event.host,
+            None,
+            event.name,
+            None,
+            None,
+            session.info["analytics_round"],
+            event.tournament_id,
+        )
     league_code = str(league or "ctc").strip().lower()
     season_code = _normalize_code(season, "s")
     division_code = _normalize_code(division, "d")
@@ -75,7 +87,9 @@ def _resolve_scope(session, league="ctc", season=None, division=None):
 
     season_row = session.execute(
         select(Season.season_id, Season.season_code, Season.season_number).where(
-            Season.league_code == league_code,
+            PlayerSeasonEntry.tournament_id == event.tournament_id
+            if event
+            else Season.league_code == league_code,
             Season.season_code == season_code,
         )
     ).first()
@@ -168,6 +182,16 @@ def _team_display_name(display_name, clan_tag, canonical_name):
 def _team_logo_url(
     session, team_id, season_id=None, team_season_entry_id=None, *, league_code=None
 ):
+    if event := session.info.get("analytics_event"):
+        from tournament_public import badge
+
+        ref = session.scalar(
+            select(TeamSeasonEntry.logo_ref).where(
+                TeamSeasonEntry.team_id == team_id,
+                TeamSeasonEntry.tournament_id == event.tournament_id,
+            )
+        )
+        return badge(event, ref) or PLACEHOLDER_LOGO
     base = select(TeamLogo).where(
         TeamLogo.team_id == team_id,
         TeamLogo.is_active.is_(True),
@@ -266,13 +290,17 @@ def team_logo_urls_for_entries(session, season_id, team_ids_by_entry_id):
 
 
 def _player_identity(session, player, league_code="ctc"):
-    codes = list(
-        session.scalars(
-            select(PlayerFriendCode.friend_code)
-            .where(PlayerFriendCode.player_id == player.player_id)
-            .order_by(PlayerFriendCode.friend_code)
+    event = session.info.get("analytics_event")
+    # Registration codes are private on the public tournament routes.
+    codes = []
+    if not event:
+        codes = list(
+            session.scalars(
+                select(PlayerFriendCode.friend_code)
+                .where(PlayerFriendCode.player_id == player.player_id)
+                .order_by(PlayerFriendCode.friend_code)
+            )
         )
-    )
     alias_rows = session.execute(
         select(
             PlayerAlias.alias_type,
@@ -280,7 +308,10 @@ def _player_identity(session, player, league_code="ctc"):
             PlayerAlias.last_seen_match_id,
             PlayerAlias.player_alias_id,
         )
-        .where(PlayerAlias.player_id == player.player_id, league_alias_filter(league_code))
+        .where(
+            PlayerAlias.player_id == player.player_id,
+            league_alias_filter(league_code, session=session),
+        )
         .order_by(PlayerAlias.alias_type, PlayerAlias.alias_value)
     ).all()
     aliases = defaultdict(list)
@@ -291,9 +322,8 @@ def _player_identity(session, player, league_code="ctc"):
     entry_rows = session.execute(
         select(
             Season.season_id,
-            Season.season_code,
+            *scope_labels(session),
             Season.season_number,
-            Division.division_code,
             Team.team_id,
             Team.canonical_name,
             TeamSeasonEntry.display_name,
@@ -304,17 +334,19 @@ def _player_identity(session, player, league_code="ctc"):
             PlayerSeasonEntry.player_season_entry_id,
             TeamSeasonEntry.team_season_entry_id,
         )
-        .join(Season, Season.season_id == PlayerSeasonEntry.season_id)
-        .join(Division, Division.division_id == PlayerSeasonEntry.division_id)
+        .outerjoin(Season, Season.season_id == PlayerSeasonEntry.season_id)
+        .outerjoin(Division, Division.division_id == PlayerSeasonEntry.division_id)
         .join(
             TeamSeasonEntry,
             TeamSeasonEntry.team_season_entry_id == PlayerSeasonEntry.team_season_entry_id,
         )
         .join(Team, Team.team_id == TeamSeasonEntry.team_id)
         .where(
-            league_participation_filter(),
+            participation(session),
             PlayerSeasonEntry.player_id == player.player_id,
-            Season.league_code == league_code,
+            PlayerSeasonEntry.tournament_id == event.tournament_id
+            if event
+            else Season.league_code == league_code,
         )
     ).all()
     entries = sorted(
@@ -345,7 +377,7 @@ def _player_identity(session, player, league_code="ctc"):
         "player_id": player.player_id,
         "name": display_name,
         "canonical_name": player.canonical_name,
-        "primary_friend_code": player.primary_friend_code,
+        "primary_friend_code": None if event else player.primary_friend_code,
         "friend_codes": codes,
         "aliases": dict(aliases),
         "flag": latest.flag if latest else None,
@@ -403,9 +435,8 @@ def _player_race_rows(
             Match.match_number,
             Match.races_played,
             Season.season_id,
-            Season.season_code,
+            *scope_labels(session),
             Season.season_number,
-            Division.division_code,
             Team.team_id,
             Team.canonical_name.label("team_name"),
             TeamSeasonEntry.clan_tag,
@@ -413,8 +444,8 @@ def _player_race_rows(
         .join(Race, Race.race_id == RacePlayerResult.race_id)
         .join(Track, Track.track_id == Race.track_id)
         .join(Match, Match.match_id == Race.match_id)
-        .join(Season, Season.season_id == Match.season_id)
-        .join(Division, Division.division_id == Match.division_id)
+        .outerjoin(Season, Season.season_id == Match.season_id)
+        .outerjoin(Division, Division.division_id == Match.division_id)
         .join(MatchTeam, MatchTeam.match_team_id == RacePlayerResult.match_team_id)
         .join(
             TeamSeasonEntry,
@@ -478,7 +509,7 @@ def _player_ranking(
     include_unaccounted=False,
     team_season_entry_id=None,
 ):
-    if scope.season_id is None or scope.division_id is None:
+    if not scope.tournament_id and (scope.season_id is None or scope.division_id is None):
         return None
     statement = (
         select(
@@ -609,7 +640,7 @@ def get_player_overview(
     role = normalize_role(role)
     match_set = normalize_match_set(match_set)
     if session is None:
-        with SessionLocal() as owned_session:
+        with analytics_session(SessionLocal) as owned_session:
             return get_player_overview(
                 player_id,
                 league=league,
@@ -811,7 +842,7 @@ def get_player_performance(
     role = normalize_role(role)
     match_set = normalize_match_set(match_set)
     if session is None:
-        with SessionLocal() as owned_session:
+        with analytics_session(SessionLocal) as owned_session:
             return get_player_performance(
                 player_id,
                 league=league,
@@ -927,7 +958,7 @@ def get_player_tracks(
     role = normalize_role(role)
     match_set = normalize_match_set(match_set)
     if session is None:
-        with SessionLocal() as owned_session:
+        with analytics_session(SessionLocal) as owned_session:
             return get_player_tracks(
                 player_id,
                 league=league,
@@ -1009,7 +1040,7 @@ def get_track_player_rankings(
     role = normalize_role(role)
     match_set = normalize_match_set(match_set)
     if session is None:
-        with SessionLocal() as owned_session:
+        with analytics_session(SessionLocal) as owned_session:
             return get_track_player_rankings(
                 track_id,
                 season=season,
@@ -1022,7 +1053,7 @@ def get_track_player_rankings(
             )
 
     scope = _resolve_scope(session, league=league, season=season, division=division)
-    if scope.season_id is None or scope.division_id is None:
+    if not scope.tournament_id and (scope.season_id is None or scope.division_id is None):
         raise DashboardError("Track player rankings require season and division.")
     if not session.get(Track, track_id):
         raise DashboardNotFound("Track not found.")

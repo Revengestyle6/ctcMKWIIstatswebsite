@@ -47,6 +47,14 @@ def load_league_match(session, match_id, *, league_code=None, lock=False):
 
 
 def league_player(session, player_id, league_code):
+    event = session.info.get("analytics_event")
+    if event:
+        membership = select(PlayerSeasonEntry.player_id).where(
+            PlayerSeasonEntry.tournament_id == event.tournament_id
+        )
+        return session.scalar(
+            select(Player).where(Player.player_id == player_id, Player.player_id.in_(membership))
+        )
     membership = (
         select(PlayerSeasonEntry.player_id)
         .join(Season)
@@ -59,6 +67,14 @@ def league_player(session, player_id, league_code):
 
 
 def league_team(session, team_id, league_code):
+    event = session.info.get("analytics_event")
+    if event:
+        membership = select(TeamSeasonEntry.team_id).where(
+            TeamSeasonEntry.tournament_id == event.tournament_id
+        )
+        return session.scalar(
+            select(Team).where(Team.team_id == team_id, Team.team_id.in_(membership))
+        )
     membership = (
         select(TeamSeasonEntry.team_id)
         .join(Season)
@@ -80,6 +96,8 @@ def league_participation_filter():
 
 def league_match_filter(scope):
     """For queries joining Season through Match, including all-season dashboards."""
+    if scope.tournament_id is not None:
+        return Match.tournament_id == scope.tournament_id
     conditions = [Match.tournament_id.is_(None), Season.league_code == scope.league_code]
     if scope.season_id is not None:
         conditions.append(Match.season_id == scope.season_id)
@@ -98,6 +116,14 @@ def scope_statement(execution):
     if not execution.is_orm_statement:
         return
     owner = execution.session.info.get("verified_tournament_id")
+    if "analytics_matches" in execution.session.info:
+        execution.statement = execution.statement.options(
+            with_loader_criteria(
+                Match,
+                Match.match_id.in_(execution.session.info["analytics_matches"]),
+                include_aliases=True,
+            )
+        )
     for entity in (
         Match,
         PlayoffSeries,

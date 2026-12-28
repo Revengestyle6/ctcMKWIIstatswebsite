@@ -1,4 +1,5 @@
 import { type ReactNode, useMemo, useState } from "react";
+import { useLeague } from "../../context/LeagueContext";
 import { BackToHomeLink } from "../BackToHomeLink";
 import { LeagueHeaderControls } from "../LeagueHeaderControls";
 
@@ -262,6 +263,7 @@ export function DashboardScopeControls({
   onEntityChange,
   onMinRacesChange,
 }: ScopeControlsProps) {
+  const { tournament } = useLeague();
   const seasons = Array.from(new Set(appearances.map((entry) => entry.season))).sort((a, b) =>
     b.localeCompare(a, undefined, { numeric: true })
   );
@@ -285,40 +287,43 @@ export function DashboardScopeControls({
 
   return (
     <div className="flex flex-col gap-3 md:flex-row md:flex-wrap md:items-end">
-      <label className="flex min-w-40 flex-1 flex-col gap-1 text-sm font-semibold text-gray-300">
-        Scope
-        <select
-          className={controlClass}
-          value={season}
-          disabled={disabled}
-          onChange={(event) => onSeasonChange(event.target.value)}
-        >
-          <option value="">Career</option>
-          {seasons.map((value) => (
-            <option key={value} value={value}>
-              {value.toUpperCase()}
-            </option>
-          ))}
-        </select>
-      </label>
+      {!tournament && (
+        <>
+          <label className="flex min-w-40 flex-1 flex-col gap-1 text-sm font-semibold text-gray-300">
+            Scope
+            <select
+              className={controlClass}
+              value={season}
+              disabled={disabled}
+              onChange={(event) => onSeasonChange(event.target.value)}
+            >
+              <option value="">Career</option>
+              {seasons.map((value) => (
+                <option key={value} value={value}>
+                  {value.toUpperCase()}
+                </option>
+              ))}
+            </select>
+          </label>
 
-      <label className="flex min-w-40 flex-1 flex-col gap-1 text-sm font-semibold text-gray-300">
-        Division
-        <select
-          className={controlClass}
-          value={division}
-          disabled={disabled || !season}
-          onChange={(event) => onDivisionChange(event.target.value)}
-        >
-          <option value="">All divisions</option>
-          {divisions.map((value) => (
-            <option key={value} value={value}>
-              {value.toUpperCase()}
-            </option>
-          ))}
-        </select>
-      </label>
-
+          <label className="flex min-w-40 flex-1 flex-col gap-1 text-sm font-semibold text-gray-300">
+            Division
+            <select
+              className={controlClass}
+              value={division}
+              disabled={disabled || !season}
+              onChange={(event) => onDivisionChange(event.target.value)}
+            >
+              <option value="">All divisions</option>
+              {divisions.map((value) => (
+                <option key={value} value={value}>
+                  {value.toUpperCase()}
+                </option>
+              ))}
+            </select>
+          </label>
+        </>
+      )}
       {entityLabel && onEntityChange && (
         <label className="flex min-w-44 flex-1 flex-col gap-1 text-sm font-semibold text-gray-300">
           {entityLabel}

@@ -27,6 +27,7 @@ from player_dashboard_stats import (
 )
 from player_display_names import _display_names_for_players
 from sqlalchemy import func, select
+from tournament_analytics import scope_labels
 
 EVEN_MARGIN = 5
 BLOWOUT_MARGIN = 20
@@ -43,7 +44,11 @@ def _team_name(display_name, clan_tag, canonical_name):
 
 
 def _load_rows(session, scope, team_id=None, track_id=None):
-    if team_id is not None and (scope.season_id is None or scope.division_id is None):
+    if (
+        team_id is not None
+        and not scope.tournament_id
+        and (scope.season_id is None or scope.division_id is None)
+    ):
         raise DashboardError("A team filter requires a specific season and division.")
     if (
         team_id is not None
@@ -85,8 +90,7 @@ def _load_rows(session, scope, team_id=None, track_id=None):
             Match.match_id,
             Match.match_number,
             Match.match_label,
-            Season.season_code,
-            Division.division_code,
+            *scope_labels(session),
             Track.track_id,
             Track.canonical_name.label("track_name"),
             Team.team_id,
@@ -99,8 +103,8 @@ def _load_rows(session, scope, team_id=None, track_id=None):
             score.label("score"),
         )
         .join(Match, Match.match_id == Race.match_id)
-        .join(Season, Season.season_id == Match.season_id)
-        .join(Division, Division.division_id == Match.division_id)
+        .outerjoin(Season, Season.season_id == Match.season_id)
+        .outerjoin(Division, Division.division_id == Match.division_id)
         .join(Track, Track.track_id == Race.track_id)
         .join(MatchTeam, MatchTeam.match_id == Match.match_id)
         .join(
@@ -118,12 +122,13 @@ def _load_rows(session, scope, team_id=None, track_id=None):
             & (awards.c.match_team_id == MatchTeam.match_team_id),
         )
         .where(
-            Match.match_type == "regular",
             Match.result_type == "played",
             Track.league_code == scope.league_code,
             league_match_filter(scope),
         )
     )
+    if not scope.tournament_id:
+        statement = statement.where(Match.match_type == "regular")
     if track_id is not None:
         statement = statement.where(Track.track_id == track_id)
     if team_id is not None:
@@ -509,7 +514,7 @@ def get_track_analytics(
             "blowout_margin": BLOWOUT_MARGIN,
             "standout_min_races": min_plays,
             "minimum_plays": min_plays,
-            "match_set": "regular",
+            "match_set": "all" if scope.tournament_id else "regular",
         },
         "summary": {
             "races": len(races),
@@ -588,7 +593,7 @@ def get_track_dashboard(
             "even_margin": EVEN_MARGIN,
             "blowout_margin": BLOWOUT_MARGIN,
             "minimum_plays": min_plays,
-            "match_set": "regular",
+            "match_set": "all" if scope.tournament_id else "regular",
         },
         "metrics": metrics,
         "margin_buckets": buckets,

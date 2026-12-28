@@ -1,4 +1,6 @@
 import type { MatchSet } from "../config/matchSets";
+import { useLeague } from "../context/LeagueContext";
+import { AnalyticsRound } from "./AnalyticsRound";
 
 const OPTIONS: Array<{ value: MatchSet; label: string }> = [
   { value: "regular", label: "Regular season" },
@@ -15,6 +17,7 @@ export function MatchSetToggle({
   onChange: (value: MatchSet) => void;
   disabled?: boolean;
 }) {
+  if (useLeague().tournament) return <AnalyticsRound />;
   return (
     <div>
       <span className="mb-1 block text-sm font-semibold text-gray-200">Match set</span>

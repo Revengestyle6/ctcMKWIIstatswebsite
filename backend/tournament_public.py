@@ -175,6 +175,7 @@ def overview(session, event):
     teams = [
         dict(
             id=t.team_season_entry_id,
+            team_id=t.team_id,
             name=t.display_name,
             tag=t.clan_tag,
             logo=badge(event, t.logo_ref),

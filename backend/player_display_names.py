@@ -2,9 +2,13 @@ from models import Match, PlayerAlias, Season
 from sqlalchemy import func, select
 
 
-def league_alias_filter(league_code):
+def league_alias_filter(league_code, *, session=None):
     """Keep unscoped catalog names, and rank observed aliases only in their league."""
-    observations = select(Match.match_id).join(Season).where(Season.league_code == league_code)
+    observations = select(Match.match_id)
+    if session is not None and "analytics_matches" in session.info:
+        observations = observations.where(Match.match_id.in_(session.info["analytics_matches"]))
+    else:
+        observations = observations.join(Season).where(Season.league_code == league_code)
     return PlayerAlias.last_seen_match_id.is_(None) | PlayerAlias.last_seen_match_id.in_(
         observations
     )
@@ -23,7 +27,7 @@ def _ranked_alias_values(session, player_ids, alias_type, rank_by, league_code):
             func.max(PlayerAlias.player_alias_id).label("alias_id"),
         )
         .where(
-            league_alias_filter(league_code),
+            league_alias_filter(league_code, session=session),
             PlayerAlias.player_id.in_(player_ids),
             PlayerAlias.alias_type == alias_type,
             PlayerAlias.alias_value.is_not(None),

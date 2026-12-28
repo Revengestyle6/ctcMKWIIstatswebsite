@@ -11,6 +11,7 @@ from mkc_registry import lookup_mkc_player
 from models import TeamLogo
 from standings_audit import get_standings_audit
 from standings_service import get_division_standings
+from tournament_analytics import analytics_session, tournament_analytics
 from track_analytics import get_track_analytics, get_track_dashboard
 
 from routes.common import (
@@ -525,7 +526,7 @@ def api_tracks():
 @public_api.get("/api/track-analytics")
 def api_track_analytics():
     try:
-        with stats.SessionLocal() as session:
+        with analytics_session(stats.SessionLocal) as session:
             return jsonify(
                 get_track_analytics(
                     session,
@@ -544,7 +545,7 @@ def api_track_analytics():
 @public_api.get("/api/tracks/<int:track_id>/analytics")
 def api_track_dashboard(track_id):
     try:
-        with stats.SessionLocal() as session:
+        with analytics_session(stats.SessionLocal) as session:
             return jsonify(
                 get_track_dashboard(
                     session,
@@ -748,3 +749,52 @@ def public_tournament_audit(host, slug):
             return jsonify(audit_entry(session, event, pid, entry, selected, stage))
     except ValueError as error:
         return jsonify(error=str(error)), 400
+
+
+# Only these read-only metrics can execute in a published competition.
+_EVENT_ANALYTICS = {
+    "player": player_stats,
+    "player-avg": player_avg,
+    "players": api_players,
+    "player-directory": api_player_directory,
+    "team-scopes": api_team_scopes,
+    "top-team-players": api_top_team_players,
+    "teams": api_teams,
+    "top-team-tracks": api_top_team_tracks,
+    "tracks": api_tracks,
+    "track-analytics": api_track_analytics,
+    "top-tracks": api_top_tracks,
+    "top-teams-on-track": api_top_teams_on_track,
+}
+_EVENT_DETAILS = {
+    ("players", "overview"): api_player_dashboard_overview,
+    ("players", "performance"): api_player_dashboard_performance,
+    ("players", "tracks"): api_player_dashboard_tracks,
+    ("teams", "overview"): api_team_dashboard_overview,
+    ("teams", "roster"): api_team_dashboard_roster,
+    ("teams", "tracks"): api_team_dashboard_tracks,
+    ("tracks", "analytics"): api_track_dashboard,
+}
+
+
+@public_api.get("/api/tournaments/<host>/<slug>/analytics/<metric>")
+@public_api.get("/api/tournaments/<host>/<slug>/analytics/<entity>/<int:item_id>/<metric>")
+def tournament_metrics(host, slug, metric, entity=None, item_id=None):
+    from tournament_public import overview, published, round_games
+
+    reader = _EVENT_DETAILS.get((entity, metric)) if entity else _EVENT_ANALYTICS.get(metric)
+    if not reader:
+        return jsonify(error="Unknown analytics page."), 404
+    if "match_set" in request.args or len(request.args.getlist("round")) > 1:
+        return jsonify(error="Select a single tournament round."), 400
+    try:
+        with stats.SessionLocal() as session:
+            event = published(session, host, slug)
+            if event is None:
+                return jsonify(error="Competition unavailable."), 404
+            stage = request.args.get("round", "total")
+            games = round_games(overview(session, event), stage)
+            with tournament_analytics(session, event, stage, games):
+                return reader(item_id) if entity else reader()
+    except ValueError as error:
+        return error_response(error)

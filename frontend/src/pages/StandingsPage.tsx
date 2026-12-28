@@ -1130,7 +1130,7 @@ async function eventStandings(e: EventView, round: string): Promise<StandingsRes
   );
   const teams = new Map(e.teams.map((t) => [t.id, t]));
   const info = (id: number) => ({
-    team_id: id,
+    team_id: teams.get(id)?.team_id ?? id,
     team_season_entry_id: id,
     name: teams.get(id)?.name ?? "TBD",
     tag: teams.get(id)?.tag ?? "",
@@ -1192,7 +1192,7 @@ async function eventStandings(e: EventView, round: string): Promise<StandingsRes
     label: nameOf(e, s.key),
     best_of: e.rounds[s.round].best_of,
     status: s.winner ? ("complete" as const) : ("in_progress" as const),
-    winner_team_id: s.winner,
+    winner_team_id: s.winner ? info(s.winner).team_id : null,
     winner_team_season_entry_id: s.winner,
     participants: s.teams.map((id, i) => ({ ...info(id ?? -i - 1), wins: s.wins[i] })),
     matches: e.matches

@@ -80,10 +80,14 @@ def explicit_league_arg():
 
 
 def league_arg():
+    if request.endpoint and request.endpoint.endswith(".tournament_metrics"):
+        return request.view_args["host"]
     return str(request.args.get("league") or "ctc").strip().lower()
 
 
 def match_set_arg():
+    if request.endpoint and request.endpoint.endswith(".tournament_metrics"):
+        return "all"
     return normalize_match_set(request.args.get("match_set"))
 
 

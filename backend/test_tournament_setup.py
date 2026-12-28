@@ -161,6 +161,7 @@ class TournamentIsolation(unittest.TestCase):
                 draft = path.replace("/admin", "")
                 self.assertEqual(client.get(draft).status_code, 404)
                 self.assertEqual(client.get(draft + "/stats").status_code, 404)
+                self.assertEqual(client.get(draft + "/analytics/track-analytics").status_code, 404)
                 self.assertEqual(client.get(draft.rsplit("/", 1)[0]).json, [])
             with db.SessionLocal.begin() as session:
                 teams = [Team(canonical_name=f"Field {n}", canonical_tag=f"T{n}") for n in range(8)]
@@ -401,17 +402,23 @@ class TournamentIsolation(unittest.TestCase):
             for config in ({"mode": "groups"}, draft["config"]):
                 revision = live_draw["revision"]
                 preview = client.post(
-                    other, headers=headers, json=dict(action="preview", revision=revision, config=config)
+                    other,
+                    headers=headers,
+                    json=dict(action="preview", revision=revision, config=config),
                 )
                 self.assertEqual(preview.status_code, 200, preview.data)
                 self.assertTrue(preview.json["draw_changed"])
                 self.assertEqual(client.get(other_public).json["calendar"], live_draw["calendar"])
                 change = dict(
-                    revision=revision, config=preview.json["config"],
-                    reason="Correct stage sequence", review=preview.json["review"],
+                    revision=revision,
+                    config=preview.json["config"],
+                    reason="Correct stage sequence",
+                    review=preview.json["review"],
                 )
                 self.assertEqual(
-                    client.post(other, headers=headers, json=dict(action="save", **change)).status_code,
+                    client.post(
+                        other, headers=headers, json=dict(action="save", **change)
+                    ).status_code,
                     400,
                 )
                 without_reason = dict(change, action="publish", reason=" ")
@@ -647,6 +654,73 @@ class TournamentIsolation(unittest.TestCase):
                     player_id=board["player_id"], team_season_entry_id=board["team_season_entry_id"]
                 )
                 self.assertEqual(client.get(other + "/audit", query_string=lookup).status_code, 400)
+                metrics = scope + "/analytics/"
+                for resource in (
+                    "teams",
+                    "player-directory",
+                    "team-scopes",
+                    "tracks",
+                    "track-analytics",
+                    f"players/{board['player_id']}/overview",
+                    f"players/{board['player_id']}/performance",
+                    f"players/{board['player_id']}/tracks",
+                ):
+                    response = client.get(metrics + resource)
+                    self.assertEqual(response.status_code, 200, (resource, response.data[:250]))
+                    self.assertTrue(response.json, resource)
+                player_url = metrics + f"players/{board['player_id']}/overview"
+                profile = client.get(player_url).json
+                self.assertIsNone(profile["identity"]["primary_friend_code"])
+                self.assertEqual(profile["identity"]["friend_codes"], [])
+                self.assertEqual(profile["metrics"]["races"], board["team_races"])
+                self.assertEqual(
+                    client.get(player_url + "?role=bagger").json["metrics"]["races"], 0
+                )
+                self.assertEqual(
+                    client.get(player_url + "?round=playoffs").json["metrics"]["races"], 0
+                )
+                analysis = client.get(metrics + "track-analytics").json
+                self.assertEqual(analysis["summary"]["races"], 336 if scope == public else 12)
+                self.assertEqual(
+                    client.get(metrics + "track-analytics?round=playoffs").json["summary"]["races"],
+                    0,
+                )
+                self.assertEqual(client.get(metrics + "track-analytics?round=bad").status_code, 400)
+                who = client.get(metrics + "player-directory").json[0]["name"]
+                entry = client.get(metrics + "team-scopes").json[0]
+                tid = entry["team_id"]
+                course = analysis["tracks"][0]["track_id"]
+                for invalid in (
+                    "season=s1",
+                    "division=d1",
+                    "round=total&round=playoffs",
+                    "match_set=regular",
+                ):
+                    self.assertEqual(client.get(metrics + "tracks?" + invalid).status_code, 400)
+                self.assertEqual(client.get(metrics + "matches").status_code, 404)
+                self.assertEqual(
+                    client.get(metrics + "track-analytics?round=round_robin").json["summary"],
+                    analysis["summary"],
+                )
+                self.assertEqual(client.get(metrics + "player-directory?round=playoffs").json, [])
+                self.assertEqual(client.get(scope).json["teams"][0]["team_id"], tid)
+                self.assertEqual(client.get(metrics + "teams/99999999/overview").status_code, 404)
+                self.assertEqual(client.get(metrics + "players/99999999/overview").status_code, 404)
+                for resource, params in [
+                    ("top-tracks", {"track": analysis["tracks"][0]["track_name"]}),
+                    ("top-teams-on-track", {"track": analysis["tracks"][0]["track_name"]}),
+                    ("player", {"name": who}),
+                    ("player-avg", {"name": who}),
+                    ("top-team-tracks", {"team": entry["clan_tag"]}),
+                    ("top-team-players", {"team": entry["clan_tag"]}),
+                    ("track-analytics", {"team_id": tid}),
+                    (f"tracks/{course}/analytics", {}),
+                    (f"teams/{tid}/overview", {}),
+                    (f"teams/{tid}/tracks", {}),
+                    (f"teams/{tid}/roster", {}),
+                ]:
+                    response = client.get(metrics + resource, query_string=params)
+                    self.assertEqual(response.status_code, 200, (resource, response.data[:250]))
                 mid = client.get(scope).json["matches"][0]["id"]
                 self.assertEqual(len(client.get(scope + f"/stats?match={mid}").json["races"]), 12)
                 self.assertEqual(client.get(other + f"/stats?match={mid}").status_code, 404)
@@ -971,6 +1045,20 @@ class TournamentIsolation(unittest.TestCase):
         self.assertEqual(
             client.get(public + "/audit", query_string=args | {"season": "s2"}).status_code, 400
         )
+        # Compare shared dashboard totals with the independent public scorecard projection.
+        for stage_code, expected in (
+            ("round_robin", 336),
+            (series["round"], 52),
+            ("playoffs", 52),
+            ("total", 388),
+        ):
+            request_args = {"round": stage_code}
+            track_data = client.get(
+                public + "/analytics/track-analytics", query_string=request_args
+            )
+            self.assertEqual(track_data.status_code, 200, track_data.data[:200])
+            self.assertEqual(track_data.json["summary"]["races"], expected)
+            self.assertEqual(sum(row["appearances"] for row in track_data.json["tracks"]), expected)
         self.assertEqual(len(stage["races"]), 52)
         self.assertEqual(len(client.get(public + "/stats").json["races"]), 388)
         self.assertEqual(sum(p["races"] for p in stage["players"] if p["role"] == "all"), 520)

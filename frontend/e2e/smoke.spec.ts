@@ -216,7 +216,7 @@ test("track analytics supports comparison and per-track drill-down", async ({ pa
     name: "Next team–track strengths page",
   });
   await expect(nextStrengthPage).toBeEnabled();
-  await nextStrengthPage.click();
+  await nextStrengthPage.press("Enter");
   expect(await strengths.locator("ol > li").count()).toBeLessThanOrEqual(6);
   await expect(strengths.getByText(/Page 2 of \d+/)).toBeVisible();
 
@@ -1374,7 +1374,10 @@ test("team track minimum-races control stays interactive while results refresh",
     markRefreshStarted = resolve;
   });
 
-  await page.route("**/api/teams/41/overview**", async (route) => {
+  const catalog = await page.request.get("/api/team-scopes");
+  const team = (await catalog.json()).find((entry: { league: string }) => entry.league === "ctc");
+  expect(team).toBeTruthy();
+  await page.route(`**/api/teams/${team.team_id}/overview**`, async (route) => {
     const minimumRaces = new URL(route.request().url()).searchParams.get("min_races");
     if (minimumRaces === "3") {
       markRefreshStarted();
@@ -1383,7 +1386,7 @@ test("team track minimum-races control stays interactive while results refresh",
     await route.continue();
   });
 
-  await page.goto("/teams/41?tab=tracks");
+  await page.goto(`/teams/${team.team_id}?league=ctc&tab=tracks`);
   const minimumRaces = page.getByLabel("Minimum races");
   await expect(minimumRaces).toHaveValue("2");
 
@@ -2050,7 +2053,7 @@ test("json editor supports unaccounted GP scores, collapsible entries, missing p
 
 test("unaccounted analytics inclusion is opt-in and survives navigation", async ({ page }) => {
   await page.goto("/stats?league=ctc&season=s3&division=d1");
-  const toggle = page.getByRole("checkbox", { name: /Include unaccounted matches/ });
+  const toggle = page.getByRole("checkbox", { name: /include matches without race level data/i });
   await expect(toggle).not.toBeChecked();
   await toggle.click();
   await expect(toggle).toBeChecked();

@@ -1,16 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
-  fetchJson,
   fetchPlayerDirectory,
   fetchTeamScopes,
   type PlayerDirectoryEntry,
   type TeamScope,
 } from "../api";
+import { AnalyticsRound } from "../components/AnalyticsRound";
 import { DashboardShell } from "../components/dashboard/DashboardPrimitives";
 import SeasonDivisionSelector from "../components/SeasonDivisionSelector";
 import { useLeague } from "../context/LeagueContext";
-import type { LeaderboardPlayer } from "../features/standings/leaderboard";
+import { useAnalyticsScope } from "../hooks/useAnalyticsScope";
 import { useSeasonDivision } from "../hooks/useSeasonDivision";
 
 function DirectoryTable({
@@ -56,6 +56,7 @@ function DirectoryTable({
 export function PlayerDirectory() {
   const { league, leaguePath, tournament } = useLeague();
   const scope = useSeasonDivision();
+  const analytics = useAnalyticsScope();
   const [players, setPlayers] = useState<PlayerDirectoryEntry[]>([]);
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(false);
@@ -66,20 +67,7 @@ export function PlayerDirectory() {
     let cancelled = false;
     setLoading(true);
     setError("");
-    (tournament
-      ? fetchJson<{ leaderboard: LeaderboardPlayer[] }>(
-          `/api/tournaments/${league}/${tournament.slug}/stats`,
-          { summary: 1 }
-        ).then(({ leaderboard }) =>
-          leaderboard.map((p) => ({
-            player_id: p.player_id,
-            name: p.name,
-            primary_friend_code: null,
-            teams: [{ team_id: p.team_season_entry_id, tag: p.team_tag }],
-          }))
-        )
-      : fetchPlayerDirectory(league, scope.season, scope.division)
-    )
+    fetchPlayerDirectory(league, scope.season, scope.division, analytics)
       .then((data) => {
         if (!cancelled) setPlayers(data);
       })
@@ -95,7 +83,7 @@ export function PlayerDirectory() {
     return () => {
       cancelled = true;
     };
-  }, [league, scope.season, scope.division, tournament]);
+  }, [analytics, league, scope.season, scope.division]);
 
   const filtered = players.filter(
     (player) =>
@@ -105,6 +93,7 @@ export function PlayerDirectory() {
   );
   const controls = (
     <div className="flex flex-col gap-3 md:flex-row md:items-end">
+      {tournament && <AnalyticsRound />}
       <SeasonDivisionSelector
         season={scope.season}
         division={scope.division}
@@ -189,51 +178,45 @@ export function PlayerDirectory() {
 export function TeamDirectory() {
   const { league, leaguePath, tournament } = useLeague();
   const scope = useSeasonDivision();
+  const analytics = useAnalyticsScope();
   const [allTeams, setAllTeams] = useState<TeamScope[]>([]);
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    (tournament
-      ? Promise.resolve(
-          tournament.teams.map((t) => ({
-            league,
-            season: "event",
-            division: "event",
-            team_id: t.id,
-            canonical_name: t.name,
-            canonical_tag: t.tag,
-            display_name: t.name,
-            clan_tag: t.tag,
-            team_season_entry_id: t.id,
-            competition_status: "active" as const,
-            competition_status_note: null,
-          }))
-        )
-      : fetchTeamScopes()
-    )
-      .then(setAllTeams)
-      .catch((requestError: unknown) =>
-        setError(requestError instanceof Error ? requestError.message : "Failed to load teams.")
-      )
-      .finally(() => setLoading(false));
-  }, [league, tournament]);
+    let cancelled = false;
+    setLoading(true);
+    setError("");
+    fetchTeamScopes(analytics)
+      .then((data) => {
+        if (!cancelled) setAllTeams(data);
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) setError(error instanceof Error ? error.message : "Failed to load teams.");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [analytics]);
 
   const teams = useMemo(
     () =>
       allTeams.filter(
         (team) =>
-          team.season === scope.season &&
-          team.division === scope.division &&
+          (tournament || (team.season === scope.season && team.division === scope.division)) &&
           team.league === league &&
           (team.clan_tag.toLowerCase().includes(query.toLowerCase()) ||
             team.display_name.toLowerCase().includes(query.toLowerCase()))
       ),
-    [allTeams, league, scope.season, scope.division, query]
+    [allTeams, league, scope.season, scope.division, query, tournament]
   );
   const controls = (
     <div className="flex flex-col gap-3 md:flex-row md:items-end">
+      {tournament && <AnalyticsRound />}
       <SeasonDivisionSelector
         season={scope.season}
         division={scope.division}

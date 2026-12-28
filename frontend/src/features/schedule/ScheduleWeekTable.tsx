@@ -61,7 +61,7 @@ export default function ScheduleWeekTable({
               <tr>
                 <th
                   scope="col"
-                  className={`px-2 py-1 font-medium ${publicCard ? "w-[max(30%,13.5rem)]" : "w-36 sm:w-40"}`}
+                  className={`px-2 py-1 font-medium ${publicCard ? "w-[32%]" : "w-36 sm:w-40"}`}
                 >
                   Match
                 </th>
@@ -79,7 +79,7 @@ export default function ScheduleWeekTable({
                 </th>
                 <th
                   scope="col"
-                  className={`px-2 py-1 text-right font-medium ${publicCard ? "w-[max(30%,13.5rem)]" : "w-28 sm:w-32"}`}
+                  className={`px-2 py-1 text-right font-medium ${publicCard ? "w-[32%]" : "w-28 sm:w-32"}`}
                 >
                   Result
                 </th>

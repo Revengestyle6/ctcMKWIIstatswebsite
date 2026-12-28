@@ -602,10 +602,63 @@ test("published events reuse home, standings and schedule across mobile navigati
     status: "in progress",
   };
   const root = "/api/tournaments/ctc";
+  const analytics = `${root}/islands/analytics`;
+  await page.route(`**${analytics}/teams/80/overview?*`, (route) =>
+    route.fulfill({
+      json: {
+        identity: {
+          name: "Island East",
+          display_name: "Island East",
+          tag: "East",
+          current_entries: [],
+          appearances: [],
+          logo_url: "/images/team-placeholder.svg",
+        },
+        scope: { match_set: "all" },
+        record: { wins: 1, losses: 0, ties: 0 },
+        metrics: {
+          matches: 1,
+          races: 12,
+          win_rate: 100,
+          average_final_score: 400,
+          average_differential: 68,
+          best_win: 68,
+          total_penalties: 0,
+          penalties_per_match: 0,
+        },
+        score_trend: [],
+        recent_matches: [
+          {
+            match_id: 44,
+            match_team_id: 22,
+            label: "Island East vs Island West",
+            team_tag: "East",
+            season: "Island Cup",
+            division: "total",
+            score: 400,
+            opponent_score: 332,
+            differential: 68,
+            result: "win",
+            opponents: [{ team_id: 90, tag: "West" }],
+          },
+        ],
+      },
+    })
+  );
   const teams = [
-    { id: 8, name: "Island East", tag: "East" },
-    { id: 9, name: "Island West", tag: "West" },
+    { id: 8, team_id: 80, name: "Island East", tag: "East" },
+    { id: 9, team_id: 90, name: "Island West", tag: "West" },
   ];
+  await page.route(`**${analytics}/team-scopes?*`, (route) =>
+    route.fulfill({
+      json: teams.map((t) => ({
+        team_id: t.team_id,
+        league: "ctc",
+        canonical_name: t.name,
+        clan_tag: t.tag,
+      })),
+    })
+  );
   const matches = [
     {
       key: "G",
@@ -867,8 +920,8 @@ test("published events reuse home, standings and schedule across mobile navigati
   await expect(page.getByRole("combobox", { name: "Round", exact: true })).toHaveValue("total");
 
   await page.getByRole("link", { name: "Island East" }).first().click();
-  await expect(page).toHaveURL(/teams\/8.*tournament=islands/);
-  await expect(page.getByRole("link", { name: /400.*332/ })).toHaveAttribute(
+  await expect(page).toHaveURL(/teams\/80.*tournament=islands/);
+  await expect(page.getByRole("link", { name: "Island East vs Island West" })).toHaveAttribute(
     "href",
     /tournament=islands/
   );
@@ -891,13 +944,17 @@ test("published events reuse home, standings and schedule across mobile navigati
       const [, home, away] = card.querySelectorAll("thead th");
       const center = (element: Element) =>
         element.getBoundingClientRect().left + element.getBoundingClientRect().width / 2;
-      return Math.abs((center(home) + center(away)) / 2 - center(card));
+      // Phones scroll within the table; desktop tables fill the card.
+      const table = card.querySelector("table");
+      if (!table) throw new Error("Missing schedule table");
+      return Math.abs((center(home) + center(away)) / 2 - center(table));
     })
   ).toBeLessThan(1);
   await expect(kickoff).toBeVisible();
   expect(
     await kickoff.evaluate((time) => {
-      const cell = time.closest("th")!;
+      const cell = time.closest("th");
+      if (!cell) return false;
       const range = document.createRange();
       range.selectNodeContents(cell);
       const lines = Array.from(range.getClientRects());
@@ -927,7 +984,8 @@ test("published events reuse home, standings and schedule across mobile navigati
     return bounds(away).left - bounds(home).right;
   });
   expect(gap).toBeGreaterThanOrEqual(39);
-  const viewport = page.viewportSize()!;
+  const viewport = page.viewportSize();
+  if (!viewport) throw new Error("Missing browser viewport");
   for (const width of [1440, 1372, 1280, 1024, 768]) {
     await page.setViewportSize({ width, height: viewport.height });
     const overflow = await page.locator("section:has(table)").evaluateAll((cards) =>
@@ -935,7 +993,7 @@ test("published events reuse home, standings and schedule across mobile navigati
         .flatMap((card) => [
           card,
           ...card.querySelectorAll("table, td, th, table > *"),
-          card.querySelector("table")!.parentElement!,
+          ...card.querySelectorAll("div:has(> table)"),
         ])
         .filter(
           (element) =>
@@ -961,6 +1019,70 @@ test("published events reuse home, standings and schedule across mobile navigati
   await expect(page).toHaveURL(/\/?\?league=ctc$/);
   await page.goBack();
   await expect(page.getByRole("link", { name: "Exit tournament mode" })).toBeVisible();
+
+  const rounds: string[] = [];
+  await page.route(`**${analytics}/track-analytics?*`, (route) => {
+    const args = new URL(route.request().url()).searchParams;
+    expect(args.has("season") || args.has("division") || args.has("match_set")).toBe(false);
+    const round = args.get("round") ?? "";
+    rounds.push(round);
+    return route.fulfill({
+      json: {
+        scope: { team_name: null },
+        definitions: { even_margin: 5, blowout_margin: 20, standout_min_races: 3 },
+        summary: {
+          races: round === "total" ? 12 : 0,
+          tracks: 0,
+          teams: 0,
+          most_played: null,
+          widest_average: null,
+          closest_average: null,
+        },
+        standouts: { strengths: [], struggles: [] },
+        tracks: [],
+      },
+    });
+  });
+  await page.goto("/tracks?league=ctc&tournament=islands");
+  await expect(page.getByText("Races analyzed", { exact: true })).toBeVisible();
+  await expect(page.getByText("No races are available for this scope.")).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Season" })).toHaveCount(0);
+  await expect(page.getByRole("combobox", { name: "Division" })).toHaveCount(0);
+  await page.getByRole("combobox", { name: "Round", exact: true }).selectOption("SF");
+  await expect.poll(() => rounds.at(-1)).toBe("SF");
+  await expect(page).toHaveURL(/tournament=islands/);
+  await page.route(`**${analytics}/player-directory?*`, (route) =>
+    route.fulfill({ json: [{ player_id: 99, name: "Coral", teams: [] }] })
+  );
+  await page.goto("/stats?league=ctc&tournament=islands&round=SF");
+  await expect(page.getByRole("option", { name: "Coral" })).toBeAttached();
+  await expect(page.getByRole("combobox", { name: "Round" })).toHaveValue("SF");
+  await expect(page.getByRole("group", { name: "Match set" })).toHaveCount(0);
+  await expect(page.getByRole("checkbox", { name: /race level data/i })).toBeVisible();
+  await page.route(`**${analytics}/teams?*`, (route) => route.fulfill({ json: ["East", "West"] }));
+  await page.route(`**${analytics}/top-team-tracks?*`, (route) =>
+    route.fulfill({ json: [{ track: "Island Circuit", average: 9, races: 12 }] })
+  );
+  await page.route(`**${analytics}/top-team-players?*`, (route) => route.fulfill({ json: [] }));
+  await page.goto("/top-team-players?league=ctc&tournament=islands&round=SF");
+  await expect(page.getByRole("link", { name: /Open team roster dashboard/ })).toHaveAttribute(
+    "href",
+    /tournament=islands.*round=SF/
+  );
+  await expect(page.getByText("Island Circuit", { exact: true })).toBeVisible();
+  await page.goto("/best-matchups?league=ctc&tournament=islands&round=SF");
+  await expect(page.getByRole("combobox", { name: "Round", exact: true })).toHaveValue("SF");
+  await expect(page.getByRole("option", { name: "East", exact: true })).toHaveCount(2);
+  await page.goto("/teams?league=ctc&tournament=islands&round=SF");
+  await expect(page.locator('main a[href^="/teams/80?"]').first()).toHaveAttribute(
+    "href",
+    /tournament=islands.*round=SF/
+  );
+  await page.goto("/players?league=ctc&tournament=islands&round=SF");
+  await expect(page.locator('main a[href^="/players/99?"]').first()).toHaveAttribute(
+    "href",
+    /tournament=islands.*round=SF/
+  );
 });
 
 test("unpublished events and mixed selections recover without falling back to league results", async ({

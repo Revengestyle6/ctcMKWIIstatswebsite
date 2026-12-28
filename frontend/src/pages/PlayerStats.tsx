@@ -6,7 +6,6 @@ import {
   type PlayerDirectoryEntry,
   prefetchMatchSetVariants,
 } from "../api";
-import { ResultMetrics } from "../components/dashboard/ResultMetrics";
 import { LegacyStatHeader } from "../components/LegacyStatHeader";
 import { MatchSetToggle } from "../components/MatchSetToggle";
 import { RoleModeToggle } from "../components/RoleModeToggle";
@@ -20,6 +19,7 @@ import type {
   PlayerRoleMode,
   PlayerTrackRow,
 } from "../dashboardApi";
+import { useAnalyticsScope } from "../hooks/useAnalyticsScope";
 import { useSeasonDivision } from "../hooks/useSeasonDivision";
 
 function value(value: number | null, suffix = ""): string {
@@ -27,11 +27,8 @@ function value(value: number | null, suffix = ""): string {
 }
 
 export default function PlayerStats() {
-  const { tournament } = useLeague();
-  return tournament ? <ResultMetrics event={tournament} /> : <LeaguePlayerStats />;
-}
-function LeaguePlayerStats() {
-  const { league, leaguePath } = useLeague();
+  const analytics = useAnalyticsScope();
+  const { tournament, league, leaguePath } = useLeague();
   const { seasons, divisions, season, division, loadingScope, scopeError, setSeason, setDivision } =
     useSeasonDivision();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -76,7 +73,7 @@ function LeaguePlayerStats() {
     setStats(null);
     setLoading(false);
     setError("");
-    fetchPlayerDirectory(league, season, division)
+    fetchPlayerDirectory(league, season, division, analytics)
       .then((directory) => {
         if (cancelled) return;
         const sorted = [...directory].sort((a, b) =>
@@ -93,7 +90,7 @@ function LeaguePlayerStats() {
     return () => {
       cancelled = true;
     };
-  }, [league, season, division]);
+  }, [analytics, league, season, division]);
 
   useEffect(() => {
     let cancelled = false;
@@ -106,7 +103,7 @@ function LeaguePlayerStats() {
     setError("");
     Promise.all([
       fetchCachedJson<LegacyPlayerTracksResponse>("/api/player", {
-        league,
+        ...analytics,
         name: selectedPlayer,
         season,
         division,
@@ -114,7 +111,7 @@ function LeaguePlayerStats() {
         match_set: matchSet,
       }),
       fetchCachedJson<LegacyPlayerAverageResponse>("/api/player-avg", {
-        league,
+        ...analytics,
         name: selectedPlayer,
         season,
         division,
@@ -125,7 +122,7 @@ function LeaguePlayerStats() {
     ])
       .then(([tracks, average]) => {
         if (!cancelled) setStats({ key: queryKey, tracks, average });
-        const params = { league, name: selectedPlayer, season, division, role };
+        const params = { ...analytics, name: selectedPlayer, season, division, role };
         prefetchMatchSetVariants("/api/player", params, matchSet);
         prefetchMatchSetVariants("/api/player-avg", params, matchSet);
       })
@@ -143,7 +140,7 @@ function LeaguePlayerStats() {
     return () => {
       cancelled = true;
     };
-  }, [league, selectedPlayer, season, division, role, matchSet, includeUnaccounted, queryKey]);
+  }, [analytics, selectedPlayer, season, division, role, matchSet, includeUnaccounted, queryKey]);
 
   function updateRole(nextRole: PlayerRoleMode) {
     const next = new URLSearchParams(searchParams);
@@ -188,7 +185,9 @@ function LeaguePlayerStats() {
       <div className="mx-auto max-w-5xl pt-24">
         <div className="mb-6 rounded-xl border border-white/15 bg-black/45 p-5 shadow-lg backdrop-blur-sm">
           <p className="mb-4 text-sm text-gray-300">
-            Choose a season and division, then search for a player by name.
+            {tournament
+              ? "Search for a player by name."
+              : "Choose a season and division, then search for a player by name."}
           </p>
           <div className="flex flex-col flex-wrap gap-4 md:flex-row md:items-end">
             <SeasonDivisionSelector

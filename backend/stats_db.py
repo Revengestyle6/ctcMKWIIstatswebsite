@@ -39,6 +39,7 @@ from stats_queries import (
     normalize_season_code,
     search_tracks,
 )
+from tournament_analytics import analytics_session
 
 __all__ = [
     "AmbiguousPlayerError",
@@ -79,7 +80,7 @@ def findplayeravg(
 ):
     role = normalize_role(role)
     match_set = normalize_match_set(match_set)
-    with SessionLocal() as session:
+    with analytics_session(SessionLocal) as session:
         scope = _get_scope(session, season=season, division=division, league_code=league)
         player_row = _resolve_player(session, player, scope)
         team_row = None
@@ -135,7 +136,7 @@ def findplayeravg(
 
 
 def findteamavg(team, track, division=None, season=None, match_set="regular", league="ctc"):
-    with SessionLocal() as session:
+    with analytics_session(SessionLocal) as session:
         scope = _get_scope(session, season=season, division=division, league_code=league)
         team_row = _resolve_team(session, team, scope)
         track_row = _resolve_track(session, track, scope, match_set, league_code=league)
@@ -172,7 +173,7 @@ def top_player_tracks(
     league="ctc",
 ):
     role = normalize_role(role)
-    with SessionLocal() as session:
+    with analytics_session(SessionLocal) as session:
         scope = _get_scope(session, season=season, division=division, league_code=league)
         player_row = _resolve_player(session, player, scope)
         kwargs = {
@@ -192,7 +193,7 @@ def top_player_tracks(
 def top_team_tracks(
     team, min_races=2, division=None, season=None, match_set="regular", league="ctc"
 ):
-    with SessionLocal() as session:
+    with analytics_session(SessionLocal) as session:
         scope = _get_scope(session, season=season, division=division, league_code=league)
         team_row = _resolve_team(session, team, scope)
         statement = (
@@ -240,7 +241,7 @@ def top_team_players(
     include_unaccounted=False,
 ):
     role = normalize_role(role)
-    with SessionLocal() as session:
+    with analytics_session(SessionLocal) as session:
         scope = _get_scope(session, season=season, division=division, league_code=league)
         team_row = _resolve_team(session, team, scope)
         players = dashboards.get_team_roster(
@@ -268,7 +269,7 @@ def top_track_players(
     league="ctc",
 ):
     role = normalize_role(role)
-    with SessionLocal() as session:
+    with analytics_session(SessionLocal) as session:
         scope = _get_scope(session, season=season, division=division, league_code=league)
         track_row = _resolve_track(session, track, scope, match_set, league_code=league)
         players = dashboards.get_track_player_rankings(
@@ -307,7 +308,7 @@ def top_track_players(
 def top_track_teams(
     track, min_races=2, division=None, season=None, match_set="regular", league="ctc"
 ):
-    with SessionLocal() as session:
+    with analytics_session(SessionLocal) as session:
         scope = _get_scope(session, season=season, division=division, league_code=league)
         track_row = _resolve_track(session, track, scope, match_set, league_code=league)
         statement = (

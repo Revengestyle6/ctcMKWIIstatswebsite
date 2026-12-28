@@ -7,7 +7,7 @@ import type {
   Team,
 } from "../../components/admin/construction/types";
 import type { Card } from "./Cards";
-export type TeamInfo = Team & { logo: string | null };
+export type TeamInfo = Team & { team_id?: number; logo: string | null };
 export type Match = {
   id: number;
   key: string;

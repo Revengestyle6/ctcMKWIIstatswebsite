@@ -45,6 +45,16 @@ function apiUrl(path: string, params?: Record<string, QueryValue>): URL {
       url.searchParams.set(key, String(value));
     }
   }
+  const tournament = url.searchParams.get("analyticsEvent");
+  if (tournament) {
+    const host = url.searchParams.get("league");
+    if (!host || !/^\w+$/.test(host) || !/^[a-z0-9-]+$/.test(tournament)) {
+      throw new Error("Invalid tournament scope.");
+    }
+    url.pathname = `/api/tournaments/${host}/${tournament}/analytics/${url.pathname.slice("/api/".length)}`;
+    for (const key of ["analyticsEvent", "league", "season", "division", "match_set", "all_scopes"])
+      url.searchParams.delete(key);
+  }
   return url;
 }
 
@@ -104,6 +114,7 @@ export function prefetchMatchSetVariants(
   params: Record<string, QueryValue>,
   selected: MatchSet
 ): void {
+  if (params.analyticsEvent) return;
   for (const matchSet of MATCH_SETS) {
     if (matchSet !== selected) {
       void fetchCachedJson(path, { ...params, match_set: matchSet });
@@ -213,9 +224,11 @@ export function fetchPlayerDirectory(
   league: string,
   season: string,
   division: string,
-  options: { allScopes?: boolean } = {}
+  options: { allScopes?: boolean; analyticsEvent?: string; round?: string } = {}
 ): Promise<PlayerDirectoryEntry[]> {
   return fetchJson("/api/player-directory", {
+    analyticsEvent: options.analyticsEvent,
+    round: options.round,
     league,
     season,
     division,
@@ -309,8 +322,12 @@ export interface TeamScope {
   competition_status_note: string | null;
 }
 
-export function fetchTeamScopes(): Promise<TeamScope[]> {
-  return fetchJson("/api/team-scopes");
+export function fetchTeamScopes(scope?: {
+  league: string;
+  analyticsEvent?: string;
+  round?: string;
+}): Promise<TeamScope[]> {
+  return fetchJson("/api/team-scopes", scope?.analyticsEvent ? scope : undefined);
 }
 
 export interface TeamRosterPlayer {

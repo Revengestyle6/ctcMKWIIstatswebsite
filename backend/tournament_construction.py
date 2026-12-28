@@ -348,6 +348,8 @@ def build(session, host, slug, data=None, *, before_slot=None):
             view = project(params, {})
         elif published and structure and not reason.strip():
             raise ValueError("Enter a reason to publish format, pairing or bracket changes.")
+        if action == "save" and published and view["config"] == previous:
+            raise ValueError("There are no calendar changes to save.")
         if action == "publish" and published and not changes:
             raise ValueError("There are no reviewed changes to publish.")
         event.revision += 1

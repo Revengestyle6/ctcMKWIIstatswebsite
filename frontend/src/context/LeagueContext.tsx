@@ -203,6 +203,13 @@ export function LeagueProvider({ children }: { children: ReactNode }) {
         url.searchParams.delete(editor ? "tournament" : "event");
         url.searchParams.set(editor ? "event" : "tournament", activeSlug);
         const current = new URLSearchParams(location.search);
+        const round = current.get("round");
+        if (
+          /^\/(players|teams|tracks|stats|best-matchups|top-team-players)(\/|$)/.test(url.pathname)
+        ) {
+          url.searchParams.delete("match_set");
+          if (round && !url.searchParams.has("round")) url.searchParams.set("round", round);
+        }
         for (const key of ["prior_season", "prior_division"]) {
           const previous = current.get(key);
           if (previous) url.searchParams.set(key, previous);
