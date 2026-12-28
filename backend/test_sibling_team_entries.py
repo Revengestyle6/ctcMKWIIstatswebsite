@@ -95,9 +95,10 @@ class SiblingTeamEntryTests(unittest.TestCase):
 
     def test_registration_requires_distinct_tags_and_rejects_duplicate_identity(self):
         with self.assertRaisesRegex(ValueError, "already registered"):
-            self.register("jx.a", "jinx alpha")
+            self.register("Jx.A", "jinx alpha")
         with self.assertRaisesRegex(ValueError, "already used"):
-            self.register("jx.a", "Different name")
+            self.register("Jx.A", "Different name")
+        self.register("jx.a", "jinx alpha")
         # Names may coincide; distinct tags still unambiguously identify match sides.
         third = self.register("Jx.C", "Jinx Alpha")
         self.assertEqual(third.team_id, self.team.team_id)

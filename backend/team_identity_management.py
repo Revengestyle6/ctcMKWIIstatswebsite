@@ -469,7 +469,7 @@ def team_merge_comparison(session, source_team_id, target_team_id):
             select(
                 TeamSeasonEntry.season_id,
                 TeamSeasonEntry.division_id,
-                func.lower(TeamSeasonEntry.clan_tag),
+                TeamSeasonEntry.clan_tag,
             ).where(TeamSeasonEntry.team_id == source_team_id)
         ).all()
     )
@@ -478,7 +478,7 @@ def team_merge_comparison(session, source_team_id, target_team_id):
             select(
                 TeamSeasonEntry.season_id,
                 TeamSeasonEntry.division_id,
-                func.lower(TeamSeasonEntry.clan_tag),
+                TeamSeasonEntry.clan_tag,
             ).where(TeamSeasonEntry.team_id == target_team_id)
         ).all()
     )
@@ -630,7 +630,7 @@ def merge_team(session, source_team_id, payload):
         select(TeamLeagueIdentity).where(TeamLeagueIdentity.team_id == source_team_id)
     ).all()
     target_league_keys = {
-        (database_text_key(session, identity.league_code), database_text_key(session, identity.tag))
+        (database_text_key(session, identity.league_code), identity.tag)
         for identity in session.scalars(
             select(TeamLeagueIdentity).where(TeamLeagueIdentity.team_id == target_team_id)
         ).all()
@@ -639,7 +639,7 @@ def merge_team(session, source_team_id, payload):
     for identity in source_league_identities:
         key = (
             database_text_key(session, identity.league_code),
-            database_text_key(session, identity.tag),
+            identity.tag,
         )
         if key in target_league_keys:
             session.delete(identity)
@@ -649,7 +649,7 @@ def merge_team(session, source_team_id, payload):
             target_league_keys.add(key)
 
     target_entries = {
-        (entry.season_id, entry.division_id, database_text_key(session, entry.clan_tag)): entry
+        (entry.season_id, entry.division_id, entry.clan_tag): entry
         for entry in session.scalars(
             select(TeamSeasonEntry).where(TeamSeasonEntry.team_id == target_team_id)
         ).all()
@@ -674,14 +674,10 @@ def merge_team(session, source_team_id, payload):
     player_memberships_consolidated = 0
     match_appearances_updated = 0
     for entry in source_entries:
-        target_entry = target_entries.get(
-            (entry.season_id, entry.division_id, database_text_key(session, entry.clan_tag))
-        )
+        target_entry = target_entries.get((entry.season_id, entry.division_id, entry.clan_tag))
         if target_entry is None:
             entry.team_id = target_team_id
-            target_entries[
-                (entry.season_id, entry.division_id, database_text_key(session, entry.clan_tag))
-            ] = entry
+            target_entries[(entry.season_id, entry.division_id, entry.clan_tag)] = entry
             continue
         session.execute(
             update(PlayoffSeriesParticipant)
