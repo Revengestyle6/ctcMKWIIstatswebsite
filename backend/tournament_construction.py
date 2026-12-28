@@ -388,7 +388,6 @@ def build(session, host, slug, data=None, *, before_slot=None):
                 revision=event.revision,
                 settings={
                     "version": 2,
-                    "eligibility": settings.get("eligibility", {}),
                     "draft": snapshot(session, event),
                     "construction": view["config"],
                     "calendar": view["calendar"],
@@ -413,7 +412,7 @@ def build(session, host, slug, data=None, *, before_slot=None):
         revision=event.revision,
         status=event.status,
         published_revision=event.published_revision,
-        approved_registration=settings.get("operation") == "confirm"
+        confirmed_revision=settings.get("operation") == "confirm"
         and event.published_revision == event.revision - 1,
         confirmed=event.confirmed_seeds,
         standings_revision=event.standings_revision,

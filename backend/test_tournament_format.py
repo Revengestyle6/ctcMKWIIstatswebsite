@@ -271,23 +271,14 @@ class ConstructionTests(unittest.TestCase):
 
 
 class EntryTests(unittest.TestCase):
-    def test_dated_roster_change_includes_start_and_excludes_end(self):
+    def test_editor_includes_inactive_roster_suggestions(self):
         from tournament_entry import editor_roster
 
         member = SimpleNamespace(
             team_season_entry_id=1, player_season_entry_id=2, player_id=3, roster_active=False
         )
-        change = dict(
-            start="2027-01-01T12:00:00+00:00", end="2027-01-01T13:00:00+00:00", active=True
-        )
-
-        def roster_at(start):
-            return editor_roster([(member, "FC", "Driver")], {"2": [change]}, [1, 4], start)
-
-        self.assertEqual(len(roster_at("2027-01-01T07:00:00-05:00")), 1)
-        self.assertEqual(roster_at("2027-01-01T08:00:00-05:00"), [])
-        with self.assertRaisesRegex(ValueError, "match date"):
-            roster_at(None)
+        roster = editor_roster([(member, "FC", "Driver")], [1, 4])
+        self.assertEqual(roster[0]["code"], "FC")
 
     def test_official_series(self):
         from tournament_format import entry_slots, validate_entry
@@ -301,9 +292,9 @@ class EntryTests(unittest.TestCase):
         slot = entry_slots(view)[0]
         key = slot["key"]
         identity = dict(key=key, pairing_id=7, revision=3, round=slot["round"], number=1)
-        for count in (12, 16, 20, 24):
+        for count in (1, 7, 12, 14, 16, 20, 24):
             validate_entry(view, identity, slot["teams"], count, [120, 121])
-        for count, score in [(14, [1, 2]), (16, [100, 100])]:
+        for count, score in [(0, [1, 2]), (16, [100, 100])]:
             with self.assertRaises(ValueError):
                 validate_entry(view, identity, slot["teams"], count, score)
         for change in ({"revision": 2}, {"number": 2}, {"pairing_id": 8}):

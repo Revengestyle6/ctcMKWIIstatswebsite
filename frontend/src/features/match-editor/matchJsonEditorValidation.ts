@@ -423,7 +423,7 @@ export function validation(
   playoffContext: PlayoffSeriesResponse | null = null,
   playoffContextLoaded = true,
   compiledMatch: MatchJson = match,
-  event?: { host: string; round: string; roster?: { entry: number; code: string }[] }
+  event?: { host: string; round: string }
 ): Issue[] {
   const issues: Issue[] = [];
   const scrimmage = isScrimmageMatch(match);
@@ -468,13 +468,8 @@ export function validation(
   if (event) {
     if (match.format !== "5v5" || isSpecial || match.score_source === "unaccounted")
       issues.push({ level: "error", message: "Tournament matches require full 5v5 race results." });
-    if (event.round === "round_robin" && races.length !== 12)
-      issues.push({ level: "error", message: "Group matches require exactly 12 races." });
-    else if (races.length < 12 || races.length % 4 !== 0)
-      issues.push({
-        level: "error",
-        message: "Enter at least 12 races in complete four-race GPs.",
-      });
+    if (races.length === 0)
+      issues.push({ level: "error", message: "Include at least one played race." });
     if (Object.keys(match.teams ?? {}).length !== 2)
       issues.push({ level: "error", message: "Enter two teams." });
     for (const [key, team] of Object.entries(match.teams ?? {})) {
@@ -483,7 +478,6 @@ export function validation(
       if (!tag) continue;
       if (!side) {
         issues.push({ level: "error", message: `${tag} is not registered in this tournament.` });
-        continue;
       }
     }
   }
@@ -614,17 +608,7 @@ export function validation(
   }
   if (match.score_source === "unaccounted")
     issues.push(...aggregateIssues(match).map((message) => ({ level: "error" as const, message })));
-  if (
-    !isSpecial &&
-    match.score_source !== "unaccounted" &&
-    races.length !== 12 &&
-    !(
-      match.tournament &&
-      (match.tournament as { round: string }).round !== "round_robin" &&
-      races.length > 12 &&
-      races.length % 4 === 0
-    )
-  )
+  if (!event && !isSpecial && match.score_source !== "unaccounted" && races.length !== 12)
     issues.push({
       level: "warning",
       message: `This match contains ${races.length} races instead of the usual 12.`,

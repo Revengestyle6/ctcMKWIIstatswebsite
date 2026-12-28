@@ -18,7 +18,6 @@ from models import (
     PlayerSeasonEntry,
     PlayoffSeries,
     SourceFile,
-    TeamSeasonEntry,
 )
 from sqlalchemy import select
 from tournament_construction import build
@@ -37,15 +36,7 @@ def roster(session, event):
     ).all()
 
 
-def eligible_roster(members, intervals, sides, start):
-    for member, code, name in members:
-        if member.team_season_entry_id in sides and eligible(
-            member, intervals.get(str(member.player_season_entry_id), []), start
-        ):
-            yield member, code, name
-
-
-def editor_roster(members, intervals, sides, start):
+def editor_roster(members, sides):
     return [
         dict(
             code=code,
@@ -54,7 +45,8 @@ def editor_roster(members, intervals, sides, start):
             player_id=member.player_id,
             registration_id=member.player_season_entry_id,
         )
-        for member, code, name in eligible_roster(members, intervals, sides, start)
+        for member, code, name in members
+        if member.team_season_entry_id in sides
     ]
 
 
@@ -66,9 +58,7 @@ def correction_slot(session, event, identity):
     view = build(session, identity["host"], identity["event"], before_slot=original_slot(identity))
     slot = next(row for row in entry_slots(view) if row["key"] == identity["key"])
     slot["start"] = fixture_time(view, identity)
-    slot["roster"] = editor_roster(
-        roster(session, event), windows(session, event), slot["teams"], slot["start"]
-    )
+    slot["roster"] = editor_roster(roster(session, event), slot["teams"])
     return slot
 
 
@@ -129,8 +119,6 @@ def checked(session, route, data, replacement=None):
         raise ValueError("Supply registered teams and a track list.")
     if type(data.get("races_played")) is not int or data.get("races_played") != len(data["tracks"]):
         raise ValueError("Supply every race.")
-    if not 12 <= len(data["tracks"]) or (len(data["tracks"]) % 4):
-        raise ValueError("Supply complete four-race GPs.")
     if not all(isinstance(t, str) and 0 < len(t.strip()) <= 512 for t in data["tracks"]) or not all(
         find_track_by_name(session, t, host) for t in set(data["tracks"])
     ):
@@ -156,7 +144,6 @@ def checked(session, route, data, replacement=None):
     validate_race_payload(data)
     entries = {e.clan_tag: e for e in registrations(session, event)}
     view = build(session, host, slug, before_slot=before)
-    intervals = windows(session, event)
     if identity.get("key") not in view["ids"]:
         raise ValueError("Unknown pairing.")
     scheduled = next((row for row in entry_slots(view) if row["key"] == identity["key"]), None)
@@ -164,9 +151,8 @@ def checked(session, route, data, replacement=None):
         raise ValueError(scheduled["blocked"] if scheduled else "Select a published pairing.")
     slot = {k: v for k, v in identity.items() if k not in ("host", "event", "id")}
     sides = scheduled["teams"]
-    start = fixture_time(view, identity)
     members = {
-        member.player_id: member
+        (member.player_id, member.team_season_entry_id): member
         for member in session.scalars(
             select(PlayerSeasonEntry).where(PlayerSeasonEntry.tournament_id == event.tournament_id)
         )
@@ -188,7 +174,7 @@ def checked(session, route, data, replacement=None):
         raise ValueError("Select two scheduled teams.")
     for tag, team in data["teams"].items():
         if team.get("missing_player_results") or team.get("missing_player_scores"):
-            raise ValueError("Account for all five registered racers.")
+            raise ValueError("Account for all five racers.")
         if tag not in entries:
             raise ValueError("Unknown tournament team.")
         entry = entries[tag]
@@ -197,16 +183,9 @@ def checked(session, route, data, replacement=None):
         gross = 0
         for code, player in team["players"].items():
             pid = known.get(code)
-            member = members.get(pid)
-            if member and (
-                member.team_season_entry_id != entry.team_season_entry_id
-                or not eligible(
-                    member, intervals.get(str(member.player_season_entry_id), []), start
-                )
-            ):
-                raise ValueError("Player is not eligible for this team at match time.")
+            member = members.get((pid, entry.team_season_entry_id))
             if pid is not None and pid in seen:
-                raise ValueError("Use unique registered players on their scheduled team.")
+                raise ValueError("Use each racer only once.")
             seen.add(pid)
             players[code] = member
             if len(player["race_positions"]) != count or len(player["race_scores"]) != count:
@@ -471,123 +450,6 @@ def fixture_time(view, slot):
     return window["games"].get(str(slot["number"]), window["start"])
 
 
-def eligible(member, changes, start):
-    """A dated change starts inclusively. Unscheduled slots require an explicit all-date choice."""
-    active = member.roster_active is not False
-    if start and changes:
-        start = datetime.fromisoformat(start).astimezone(timezone.utc).isoformat()
-    for change in changes:
-        if not start and (change["start"] or change["end"]):
-            raise ValueError("Set the match date to check roster eligibility.")
-        if not change["start"] or change["start"] <= start:
-            if not change["end"] or start < change["end"]:
-                active = change["active"]
-    return active
-
-
-def windows(session, event):
-    from models import TournamentDefinition
-
-    return session.get(TournamentDefinition, (event.tournament_id, event.revision)).settings.get(
-        "eligibility", {}
-    )
-
-
-def adjust_member(session, event, form):
-    from models import Match, MatchPlayer, MatchTeam, TournamentDefinition
-    from tournament_setup import snapshot
-
-    def instant(value):
-        if value is None or value == "":
-            return None
-        if not isinstance(value, str):
-            raise ValueError("Choose a dated timestamp with a time zone offset.")
-        stamp = datetime.fromisoformat(value)
-        if not stamp.tzinfo:
-            raise ValueError("Include the time zone offset.")
-        return stamp.astimezone(timezone.utc).isoformat()
-
-    previous = session.get(TournamentDefinition, (event.tournament_id, event.revision))
-    if (
-        not event.published_revision
-        or (
-            event.revision != event.published_revision
-            and previous.settings.get("operation") != "confirm"
-        )
-        or event.revision != form["revision"]
-    ):
-        raise ValueError("Reload the published registration list.")
-    if (
-        type(form["entry_id"]) is not int
-        or type(form["active"]) is not bool
-        or not str(form.get("reason", "")).strip()
-    ):
-        raise ValueError("Record the eligibility decision and reason.")
-    if not isinstance(form.get("reason"), str) or len(form["reason"]) > 1200:
-        raise ValueError("Keep the reason under 1200 characters.")
-    start = instant(form.get("start"))
-    end = instant(form.get("end"))
-    if start and end and start >= end:
-        raise ValueError("End must follow start.")
-    entry = session.get(TeamSeasonEntry, form["entry_id"])
-    player = session.scalar(
-        select(PlayerFriendCode).where(PlayerFriendCode.friend_code == form["code"])
-    )
-    if not entry or entry.tournament_id != event.tournament_id or not player:
-        raise ValueError("Choose an event entry and known friend code.")
-    member = session.scalar(
-        select(PlayerSeasonEntry).where(
-            PlayerSeasonEntry.player_id == player.player_id,
-            PlayerSeasonEntry.tournament_id == event.tournament_id,
-        )
-    )
-    if member and member.team_season_entry_id != entry.team_season_entry_id:
-        raise ValueError("Resolve the other registration before adding this player.")
-    if not member and form.get("apply") is not True:
-        build(session, event.host, event.slug)
-        return dict(conflicts=[], revision=event.revision, applied=False)
-    if not member:
-        member = PlayerSeasonEntry(
-            tournament_id=event.tournament_id,
-            player_id=player.player_id,
-            team_season_entry_id=entry.team_season_entry_id,
-            roster_active=False,
-        )
-        session.add(member)
-        session.flush()
-    changes = windows(session, event).copy()
-    key = str(member.player_season_entry_id)
-    changes[key] = [
-        *changes.get(key, []),
-        dict(start=start, end=end, active=form["active"], reason=form["reason"]),
-    ]
-    draw = build(session, event.host, event.slug)
-    conflicts = []
-    for match in session.scalars(
-        select(Match)
-        .join(MatchTeam)
-        .join(MatchPlayer)
-        .where(MatchPlayer.player_season_entry_id == member.player_season_entry_id)
-    ).unique():
-        slot = json.loads(match.raw_json)["tournament"]
-        if not eligible(member, changes[key], fixture_time(draw, slot)):
-            conflicts.append(match.match_id)
-    if conflicts or form.get("apply") is not True:
-        return dict(conflicts=conflicts, revision=event.revision, applied=False)
-    event.revision += 1
-    settings = previous.settings | dict(
-        eligibility=changes, operation="registration", draft=snapshot(session, event)
-    )
-    session.add(
-        TournamentDefinition(
-            tournament_id=event.tournament_id, revision=event.revision, settings=settings
-        )
-    )
-    session.flush()
-    event.published_revision = event.revision
-    return dict(conflicts=[], revision=event.revision, applied=True)
-
-
 def withdraw_last(session, actor, route, match_id, expected, reason):
     """Remove only an accepted leaf. The immutable source stays in the archive."""
     from admin_auth import record_audit
@@ -598,7 +460,7 @@ def withdraw_last(session, actor, route, match_id, expected, reason):
     match, source = correction_target(session, route, match_id, expected, reason)
     event = resolve(session, *route, lock=True)
     if event.revision != event.published_revision and not build(session, *route).get(
-        "approved_registration"
+        "confirmed_revision"
     ):
         raise ValueError("Publish pending changes before withdrawing results.")
     slot = json.loads(match.raw_json)["tournament"]
