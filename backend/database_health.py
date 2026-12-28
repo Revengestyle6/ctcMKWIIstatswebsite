@@ -159,7 +159,7 @@ def _team_identity_issues(session):
         .join(
             TeamLeagueIdentity,
             (func.lower(TeamLeagueIdentity.league_code) == func.lower(Season.league_code))
-            & (func.lower(TeamLeagueIdentity.tag) == func.lower(TeamSeasonEntry.clan_tag))
+            & (TeamLeagueIdentity.tag == TeamSeasonEntry.clan_tag)
             & (TeamLeagueIdentity.team_id != TeamSeasonEntry.team_id),
         )
         .join(registered_team, registered_team.team_id == TeamSeasonEntry.team_id)

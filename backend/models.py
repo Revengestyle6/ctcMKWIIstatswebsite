@@ -350,7 +350,7 @@ class TeamLeagueIdentity(Base):
         Index(
             "uq_team_league_identity_code_tag_ci",
             func.lower(league_code),
-            func.lower(tag),
+            tag,
             unique=True,
         ),
     )
@@ -410,7 +410,7 @@ class TeamSeasonEntry(Base):
         UniqueConstraint("tournament_id", "team_id"),
         UniqueConstraint("tournament_id", "starting_order"),
         Index(
-            "uq_event_tag", "tournament_id", text("lower(TRIM(BOTH FROM clan_tag))"), unique=True
+            "uq_event_tag", "tournament_id", text("TRIM(BOTH FROM clan_tag)"), unique=True
         ),
         ForeignKeyConstraint(
             ["season_id", "division_id"], ["divisions.season_id", "divisions.division_id"]

@@ -246,7 +246,7 @@ def add_league_identity(session, team_id, payload):
     existing = session.scalar(
         select(TeamLeagueIdentity).where(
             func.lower(TeamLeagueIdentity.league_code) == league_code,
-            func.lower(TeamLeagueIdentity.tag) == func.lower(tag),
+            TeamLeagueIdentity.tag == tag,
         )
     )
     if existing is not None:
@@ -287,7 +287,7 @@ def update_season_identity(session, team_id, entry_id, payload):
             TeamSeasonEntry.team_season_entry_id != entry_id,
             TeamSeasonEntry.season_id == entry.season_id,
             TeamSeasonEntry.division_id == entry.division_id,
-            func.lower(TeamSeasonEntry.clan_tag) == func.lower(clan_tag),
+            TeamSeasonEntry.clan_tag == clan_tag,
         )
     )
     if conflicting_entry is not None:

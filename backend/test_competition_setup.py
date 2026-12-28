@@ -136,6 +136,19 @@ class CompetitionSetupTests(unittest.TestCase):
                         1,
                     )
 
+    def test_league_tags_are_case_sensitive(self):
+        with self.SessionLocal.begin() as session:
+            lotus = create_team(
+                session, {"league": "ctc", "canonical_name": "Lotus", "canonical_tag": "fr"}
+            )
+            payload = {"league": "ctc", "canonical_name": "France", "canonical_tag": "FR"}
+            france = create_team(session, payload)
+            self.assertNotEqual(lotus.team_id, france.team_id)
+            self.assertEqual(get_or_create_team(session, "ctc", "FR").team_id, france.team_id)
+            self.assertEqual(get_or_create_team(session, "ctc", "fr").team_id, lotus.team_id)
+            with self.assertRaisesRegex(ValueError, "already linked"):
+                create_team(session, payload)
+
     def test_final_sigma_registration_checks_existing_entries_and_ownership(self):
         with self.SessionLocal.begin() as session:
             season = get_or_create_season(session, "gsc", "s16")
