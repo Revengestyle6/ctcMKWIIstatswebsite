@@ -1189,6 +1189,12 @@ test("league schedule keeps regular weeks and fills semifinal seeds only when al
   await expect(semifinal.getByTitle("If necessary")).toHaveCount(2);
   done = true;
   await page.reload();
+  const home = semifinal.locator("tbody tr td:first-of-type");
+  await expect(home).toHaveText(["T0", "T3", "T0", "T1", "T2", "T1"]);
+  await page
+    .locator("label")
+    .filter({ hasText: /^names$/i })
+    .click();
   await expect(semifinal.getByText("Seeded Club 4")).toHaveCount(3);
   await expect(
     page
@@ -1202,7 +1208,8 @@ test("league schedule keeps regular weeks and fills semifinal seeds only when al
   await page.reload();
   await expect(semifinal.locator("tbody tr")).toHaveCount(7);
   await expect(semifinal.getByText(/M5\*/)).toBeVisible();
-  await expect(semifinal.getByRole("link", { name: "401–331" })).toHaveCount(4);
+  await expect(semifinal.getByRole("link", { name: "401–331" })).toHaveCount(3);
+  await expect(semifinal.getByRole("link", { name: "331–401" })).toHaveCount(1);
   await expect(semifinal.getByTitle("If necessary")).toHaveCount(2);
 
   const fixtures = schedule.schedule.weeks[0].fixtures;

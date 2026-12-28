@@ -1,5 +1,5 @@
 import type { PlayoffSeries, StandingsResponse } from "../../pages/StandingsPage";
-import type { ScheduleDetails, ScheduleWeek } from "../schedule/scheduleTypes";
+import { playoffSides, type ScheduleDetails, type ScheduleWeek } from "../schedule/scheduleTypes";
 export function appendPlayoffs(calendar: ScheduleDetails, data: StandingsResponse) {
   return projectPlayoffs(calendar, data, "matches");
 }
@@ -19,6 +19,9 @@ function projectPlayoffs(
   const teams = calendar.teams.slice();
   const results = calendar.results;
   const weeks: ScheduleWeek[] = [];
+  const seeds = new Map(
+    data.playoff_qualification.seeds.map((team) => [team.team_season_entry_id, team.seed])
+  );
   const slots =
     data.playoff_qualification.semifinals ??
     (count === 4
@@ -83,11 +86,13 @@ function projectPlayoffs(
         return Array.from({ length }, (_, index) => {
           const number = index + 1;
           const match = matches.find((m) => m.series_match_number === number);
-          const scores = entries.map(
+          const sides = playoffSides(entries, seeds, bestOf, number);
+          const scores = sides.teams.map(
             (entry) => match?.teams.find((t) => t.team_season_entry_id === entry)?.score
           );
           return {
             ...base,
+            ...sides,
             id: `${id}:${number}`,
             number,
             ifNecessary: number > guaranteed,

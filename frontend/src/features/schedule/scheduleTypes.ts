@@ -40,6 +40,22 @@ export function scheduleTeamLabel(team: ScheduleTeam, labels: ScheduleTeamLabels
   return labels === "tags" ? team.tag || team.name : team.name || team.tag;
 }
 
+export function playoffSides(
+  teams: [number, number],
+  seeds: Map<number, number>,
+  bestOf: number,
+  number: number
+): Pick<Fixture, "teams" | "sides_known"> {
+  const [first, second] = teams;
+  const a = seeds.get(first);
+  const b = seeds.get(second);
+  if (bestOf !== 3 || a === undefined || b === undefined || a === b)
+    return { teams, sides_known: false };
+
+  const firstHosts = number === 2 ? a > b : a < b;
+  return { teams: firstHosts ? teams : [second, first], sides_known: true };
+}
+
 export type FixtureResult = {
   id: number;
   type: "played" | "free_win" | "mutual_tie";

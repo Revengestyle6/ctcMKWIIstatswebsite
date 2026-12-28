@@ -10,6 +10,7 @@ import ScheduleWeekTable from "../features/schedule/ScheduleWeekTable";
 import {
   type FixtureResult,
   type PublicSchedule,
+  playoffSides,
   type ScheduleTeamLabels,
   type ScheduleWeek,
   schedulePath,
@@ -186,7 +187,7 @@ export default function DivisionSchedulePage() {
   const [filter, setFilter] = useState<number | null>(null);
   const [round, setRound] = useState<number | null>(null);
   const [paginate, setPaginate] = useState(true);
-  const [teamLabels, setTeamLabels] = useState<ScheduleTeamLabels>("names");
+  const [teamLabels, setTeamLabels] = useState<ScheduleTeamLabels>("tags");
   const current = schedule?.key === scopeKey ? schedule : undefined;
   const calendar = current?.data?.schedule;
   const hasConditionalMatches = calendar?.weeks.some((week) =>
@@ -414,6 +415,7 @@ function eventCalendar(event: EventView): PublicSchedule {
             Date.parse(event.calendar[b.id.split(":")[0]]?.start ?? "")
         ),
     });
+  const seeds = new Map(event.seeds.map((entry, index) => [entry, index + 1]));
   for (const [id, round] of Object.entries(event.rounds)) {
     const fixtures = event.series
       .filter((s) => s.round === id)
@@ -435,6 +437,7 @@ function eventCalendar(event: EventView): PublicSchedule {
         const guaranteed = played + winsNeeded - Math.max(...s.wins);
         return Array.from({ length: played + s.remaining }, (_, n) => ({
           ...fixture(s.key, n + 1, ids),
+          ...playoffSides(ids, seeds, round.best_of, n + 1),
           series: nameOf(event, s.key),
           ifNecessary: n + 1 > guaranteed,
         }));
