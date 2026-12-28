@@ -192,15 +192,22 @@ class UnicodeTeamIdentityTests(unittest.TestCase):
 
     def test_duplicate_uppercase_sigma_is_a_validation_error_not_database_failure(self):
         team, _ = self.register("ZΣ")
+        with self.assertRaisesRegex(ValueError, "already linked to this team"):
+            add_league_identity(self.session, team.team_id, {"league": "gsc", "tag": "ZΣ"})
+        self.assertEqual(self.session.query(TeamLeagueIdentity).count(), 1)
         for requested in ("ZΣ", "zσ"):
             with self.subTest(requested=requested):
-                with self.assertRaisesRegex(ValueError, "already linked to this team"):
-                    add_league_identity(
-                        self.session, team.team_id, {"league": "gsc", "tag": requested}
-                    )
                 with self.assertRaisesRegex(ValueError, "already this team's canonical tag"):
                     add_alias(self.session, "teams", team.team_id, {"value": requested})
-        self.assertEqual(self.session.query(TeamLeagueIdentity).count(), 1)
+
+    def test_sigma_tags_resolve_to_distinct_registered_teams(self):
+        tags = ("ZΣ", "zσ", "Zς")
+        teams = {tag: self.register(tag, "Team " + tag)[0] for tag in tags}
+        aliases = load_database_team_aliases(self.session)
+        for tag, team in teams.items():
+            alias = resolve_team_alias(aliases, "gsc", "s16", "d2", "", tag, session=self.session)
+            self.assertEqual(alias["team_id"], team.team_id)
+        self.assertEqual(len({team.team_id for team in teams.values()}), 3)
 
     def test_alias_promotion_and_season_collision_use_database_keys(self):
         team, entry = self.register("ZE")
@@ -252,6 +259,8 @@ class UnicodeTeamIdentityTests(unittest.TestCase):
     def test_merge_preserves_distinct_sigma_entries_consistent_with_comparison(self):
         source, _ = self.register("ZΣ", "Upper Sigma")
         target, _ = self.register("Zς", "Final Sigma")
+        lower, _ = self.register("zσ", "Lower Sigma")
+        merge_team(self.session, lower.team_id, {"target_team_id": target.team_id})
         comparison = team_merge_comparison(self.session, source.team_id, target.team_id)
         self.assertEqual(comparison["impact"]["overlapping_season_entries"], 0)
         merge_team(self.session, source.team_id, {"target_team_id": target.team_id})
@@ -259,11 +268,11 @@ class UnicodeTeamIdentityTests(unittest.TestCase):
         entries = self.session.scalars(
             select(TeamSeasonEntry).where(TeamSeasonEntry.team_id == target.team_id)
         ).all()
-        self.assertEqual({entry.clan_tag for entry in entries}, {"ZΣ", "Zς"})
+        self.assertEqual({entry.clan_tag for entry in entries}, {"ZΣ", "Zς", "zσ"})
         identities = self.session.scalars(
             select(TeamLeagueIdentity).where(TeamLeagueIdentity.team_id == target.team_id)
         ).all()
-        self.assertEqual({identity.tag for identity in identities}, {"ZΣ", "Zς"})
+        self.assertEqual({identity.tag for identity in identities}, {"ZΣ", "Zς", "zσ"})
 
 
 if __name__ == "__main__":

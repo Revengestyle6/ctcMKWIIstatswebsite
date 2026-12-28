@@ -334,7 +334,7 @@ def get_or_create_team(
             .join(TeamLeagueIdentity, TeamLeagueIdentity.team_id == Team.team_id)
             .where(
                 func.lower(TeamLeagueIdentity.league_code) == func.lower(league_code),
-                func.lower(TeamLeagueIdentity.tag) == func.lower(canonical_tag),
+                TeamLeagueIdentity.tag == canonical_tag,
             )
         )
     if team:
@@ -342,7 +342,7 @@ def get_or_create_team(
             select(TeamLeagueIdentity).where(
                 TeamLeagueIdentity.team_id == team.team_id,
                 func.lower(TeamLeagueIdentity.league_code) == func.lower(league_code),
-                func.lower(TeamLeagueIdentity.tag) == func.lower(canonical_tag),
+                TeamLeagueIdentity.tag == canonical_tag,
             )
         )
         if league_identity is None:
@@ -402,7 +402,7 @@ def get_or_create_team_entry(
             TeamSeasonEntry.team_id == team.team_id,
             TeamSeasonEntry.season_id == season.season_id,
             TeamSeasonEntry.division_id == division.division_id,
-            func.lower(TeamSeasonEntry.clan_tag) == func.lower(canonical_tag),
+            TeamSeasonEntry.clan_tag == canonical_tag,
         )
         .order_by(TeamSeasonEntry.team_season_entry_id)
         .limit(1)
@@ -1457,7 +1457,7 @@ def detect_new_entries(
                 .join(TeamLeagueIdentity, TeamLeagueIdentity.team_id == Team.team_id)
                 .where(
                     func.lower(TeamLeagueIdentity.league_code) == func.lower(league_code),
-                    func.lower(TeamLeagueIdentity.tag) == func.lower(canonical_tag),
+                    TeamLeagueIdentity.tag == canonical_tag,
                 )
             )
         cross_league_candidates = []
@@ -1467,7 +1467,7 @@ def detect_new_entries(
                     select(Team)
                     .join(TeamLeagueIdentity, TeamLeagueIdentity.team_id == Team.team_id)
                     .where(
-                        func.lower(TeamLeagueIdentity.tag) == func.lower(canonical_tag),
+                        TeamLeagueIdentity.tag == canonical_tag,
                         func.lower(TeamLeagueIdentity.league_code) != league_code.casefold(),
                     )
                     .order_by(Team.team_id)
@@ -1502,7 +1502,7 @@ def detect_new_entries(
                     TeamSeasonEntry.team_id == team.team_id,
                     TeamSeasonEntry.season_id == season.season_id,
                     TeamSeasonEntry.division_id == division.division_id,
-                    func.lower(TeamSeasonEntry.clan_tag) == func.lower(canonical_tag),
+                    TeamSeasonEntry.clan_tag == canonical_tag,
                 )
             )
         if team_entry is not None:

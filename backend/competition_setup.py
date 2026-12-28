@@ -482,12 +482,10 @@ def create_team(session, payload):
     league = _league_code(payload.get("league"))
     name = _required_text(payload, "canonical_name", "Canonical team name")
     tag = _required_text(payload, "canonical_tag", "Canonical team tag", 64)
-    # Normalize both sides in SQL to match the unique index. Python's lower()
-    # uses a different final-sigma conversion (ZΣ -> zς rather than zσ).
     existing_identity = session.scalar(
         select(TeamLeagueIdentity).where(
             func.lower(TeamLeagueIdentity.league_code) == league,
-            func.lower(TeamLeagueIdentity.tag) == func.lower(tag),
+            TeamLeagueIdentity.tag == tag,
         )
     )
     if existing_identity is not None:
@@ -523,7 +521,7 @@ def create_team_season_entry(session, payload):
             TeamSeasonEntry.team_id == team_id,
             TeamSeasonEntry.season_id == season_id,
             func.lower(TeamSeasonEntry.display_name) == func.lower(display_name),
-            func.lower(TeamSeasonEntry.clan_tag) == func.lower(clan_tag),
+            TeamSeasonEntry.clan_tag == clan_tag,
         )
     )
     if existing_season_identity is not None:
@@ -552,7 +550,7 @@ def create_team_season_entry(session, payload):
         select(TeamSeasonEntry).where(
             TeamSeasonEntry.season_id == season_id,
             TeamSeasonEntry.division_id == division_id,
-            func.lower(TeamSeasonEntry.clan_tag) == func.lower(clan_tag),
+            TeamSeasonEntry.clan_tag == clan_tag,
         )
     )
     if conflicting_tag is not None:
@@ -560,7 +558,7 @@ def create_team_season_entry(session, payload):
     identity = session.scalar(
         select(TeamLeagueIdentity).where(
             func.lower(TeamLeagueIdentity.league_code) == season.league_code.casefold(),
-            func.lower(TeamLeagueIdentity.tag) == func.lower(clan_tag),
+            TeamLeagueIdentity.tag == clan_tag,
         )
     )
     if identity is not None and identity.team_id != team_id:

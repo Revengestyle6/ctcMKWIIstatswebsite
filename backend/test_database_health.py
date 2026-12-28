@@ -86,7 +86,7 @@ class DatabaseHealthTests(unittest.TestCase):
         repaired = build_database_health(self.session, include_archive=False)
         self.assertFalse(any(issue["category"] == "teams" for issue in repaired["issues"]))
 
-    def test_team_tag_conflicts_use_database_case_rules_and_stay_within_league(self):
+    def test_team_tag_conflicts_require_exact_case_and_stay_within_league(self):
         season = Season(
             league_code="gsc", season_code="s16", season_number=16, name="GSC Season 16"
         )
@@ -118,6 +118,10 @@ class DatabaseHealthTests(unittest.TestCase):
         self.session.query(TeamLeagueIdentity).filter_by(
             league_code="gsc"
         ).one().team_id = other.team_id
+        self.session.commit()
+        report = build_database_health(self.session, include_archive=False)
+        self.assertFalse(any(issue["category"] == "teams" for issue in report["issues"]))
+        self.session.query(TeamLeagueIdentity).filter_by(league_code="gsc").one().tag = "ZΣ"
         self.session.commit()
         report = build_database_health(self.session, include_archive=False)
         conflicts = [issue for issue in report["issues"] if issue["category"] == "teams"]
