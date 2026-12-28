@@ -49,6 +49,8 @@ class Tournament(Base):
         ForeignKeyConstraint(
             ["tournament_id", "published_revision"],
             ["tournament_definitions.tournament_id", "tournament_definitions.revision"],
+            name="tournaments_tournament_id_published_revision_fkey",
+            use_alter=True,
         ),
         UniqueConstraint("host", "slug"),
         CheckConstraint("host IN ('ctc','gsc') AND field_size >= 2"),

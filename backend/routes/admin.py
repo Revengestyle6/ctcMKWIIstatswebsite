@@ -1427,7 +1427,9 @@ def api_admin_match_edit(match_id):
         except Exception as archive_error:
             with stats.SessionLocal.begin() as session:
                 source = session.scalar(
-                    select(SourceFile).join(Match).where(Match.match_id == match_id)
+                    select(SourceFile)
+                    .join(Match, Match.source_file_id == SourceFile.source_file_id)
+                    .where(Match.match_id == match_id)
                 )
                 source.archive_status = "repair_required"
                 source.archive_attempts += 1
@@ -1452,7 +1454,9 @@ def api_admin_match_edit(match_id):
             )
         with stats.SessionLocal.begin() as session:
             source = session.scalar(
-                select(SourceFile).join(Match).where(Match.match_id == match_id)
+                select(SourceFile)
+                .join(Match, Match.source_file_id == SourceFile.source_file_id)
+                .where(Match.match_id == match_id)
             )
             source.archive_status = "complete"
             source.storage_generation = stored.generation

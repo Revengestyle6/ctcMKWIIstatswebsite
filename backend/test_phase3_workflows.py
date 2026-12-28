@@ -257,7 +257,9 @@ class Phase3WorkflowTests(unittest.TestCase):
         player["mii_name"] = f"{player['mii_name']} edited"
         with self.SessionLocal.begin() as session:
             source = session.scalar(
-                select(SourceFile).join(Match).where(Match.match_id == match_id)
+                select(SourceFile)
+                .join(Match, Match.source_file_id == SourceFile.source_file_id)
+                .where(Match.match_id == match_id)
             )
             original_created_at = session.get(Match, match_id).created_at
             original_match_index = session.get(Match, match_id).match_index_in_source
@@ -311,7 +313,9 @@ class Phase3WorkflowTests(unittest.TestCase):
         edited["review_notes"] = "Administrator confirmed the corrected source table."
         with self.SessionLocal.begin() as session:
             source = session.scalar(
-                select(SourceFile).join(Match).where(Match.match_id == match_id)
+                select(SourceFile)
+                .join(Match, Match.source_file_id == SourceFile.source_file_id)
+                .where(Match.match_id == match_id)
             )
             original_path = source.original_source_path
             exclusion = (
@@ -487,7 +491,9 @@ class Phase3WorkflowTests(unittest.TestCase):
             manual_code_id = manual_code.player_friend_code_id
             manual_alias_id = manual_alias.player_alias_id
             source = session.scalar(
-                select(SourceFile).join(Match).where(Match.match_id == match_id)
+                select(SourceFile)
+                .join(Match, Match.source_file_id == SourceFile.source_file_id)
+                .where(Match.match_id == match_id)
             )
             match_management.replace_match(
                 session,

@@ -51,7 +51,10 @@ def _memberships(session, team, player_ids):
     memberships = {}
     rows = session.execute(
         select(PlayerSeasonEntry, TeamSeasonEntry)
-        .join(TeamSeasonEntry)
+        .join(
+            TeamSeasonEntry,
+            PlayerSeasonEntry.team_season_entry_id == TeamSeasonEntry.team_season_entry_id,
+        )
         .where(
             PlayerSeasonEntry.division_id == team.division_id,
             PlayerSeasonEntry.season_id == team.season_id,

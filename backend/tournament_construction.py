@@ -5,7 +5,14 @@ from collections import defaultdict
 from datetime import datetime
 from hashlib import sha256
 
-from models import Match, MatchTeam, PlayoffSeries, ReviewSubmission, TournamentDefinition, TournamentPairing
+from models import (
+    Match,
+    MatchTeam,
+    PlayoffSeries,
+    ReviewSubmission,
+    TournamentDefinition,
+    TournamentPairing,
+)
 from sqlalchemy import null, select
 from tournament_format import GROUP, fields, plan, seed_order
 from tournament_setup import registrations, resolve, snapshot
@@ -291,22 +298,29 @@ def build(session, host, slug, data=None, *, before_slot=None):
     )
     changes = differences(prior, view["config"])
     structure = {
-        key for key, value in view["config"].items()
+        key
+        for key, value in view["config"].items()
         if previous and key != "times" and value != previous[key]
     }
     playoff_started = any(row.stage != GROUP and pairing_key(row) in played for row in pairs)
     if published and structure:
         if action == "save":
-            raise ValueError("Preview and publish draw changes together. Calendar edits can be saved separately.")
+            raise ValueError(
+                "Preview and publish draw changes together. Calendar edits can be saved separately."
+            )
         if settings.get("operation") == "save":
             raise ValueError("Publish saved calendar changes before changing the draw.")
         if playoff_started or (played and structure - {"rounds", "slots"}):
-            raise ValueError("Recorded results protect this draw. Only unstarted playoffs can be changed.")
+            raise ValueError(
+                "Recorded results protect this draw. Only unstarted playoffs can be changed."
+            )
         submissions = session.scalars(
             select(ReviewSubmission).where(ReviewSubmission.tournament_id == event.tournament_id)
         ).all()
         if any(row.status in ("pending", "in_review") for row in submissions):
-            raise ValueError("Finish reviewing pending tournament submissions before changing the draw.")
+            raise ValueError(
+                "Finish reviewing pending tournament submissions before changing the draw."
+            )
         removed = {ids[key] for key in ids.keys() - view["calendar"].keys()}
         if any(row.pairing_id in removed for row in submissions):
             raise ValueError("A reviewed submission references a pairing this change would remove.")
@@ -326,7 +340,9 @@ def build(session, host, slug, data=None, *, before_slot=None):
         if played:
             for code in played:
                 if view["calendar"][code] != settings["calendar"][code]:
-                    raise ValueError(f"Match {code} already has a result and cannot be rescheduled.")
+                    raise ValueError(
+                        f"Match {code} already has a result and cannot be rescheduled."
+                    )
         if action in ("publish", "confirm") and data.get("review") != review:
             raise ValueError("Preview this revision and the latest results before proceeding.")
         if action in ("publish", "confirm") and view["missing"]:
@@ -334,7 +350,7 @@ def build(session, host, slug, data=None, *, before_slot=None):
         if action == "confirm":
             if (
                 not published
-                or settings.get("operation")=="save"
+                or settings.get("operation") == "save"
                 or view["config"] != previous
                 or event.confirmed_seeds
                 or params["mode"] != "both"

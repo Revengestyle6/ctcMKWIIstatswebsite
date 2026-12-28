@@ -118,7 +118,9 @@ def list_review_submissions(host=None, slug=None):
         payloads = []
         for row in session.scalars(query).all():
             document = None
-            if (host and row.status in ("pending","in_review")) or (not host and not row.match_label):
+            if (host and row.status in ("pending", "in_review")) or (
+                not host and not row.match_label
+            ):
                 try:
                     document = json.loads(storage.read(row.queue_object_key))
                 except Exception:
@@ -145,7 +147,7 @@ def get_review_submission(submission_id, host=None, slug=None):
         submission = session.get(ReviewSubmission, submission_id)
         if submission is None:
             return jsonify({"error": "Review submission was not found."}), 404
-        if host and submission.status not in ("pending","in_review"):
+        if host and submission.status not in ("pending", "in_review"):
             return jsonify(admin_submission(submission))
         document = json.loads(storage.read(submission.queue_object_key))
         return jsonify(admin_submission(submission, include_document=document))
