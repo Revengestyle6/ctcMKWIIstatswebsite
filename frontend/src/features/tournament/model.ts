@@ -1,12 +1,5 @@
-import type {
-  Game,
-  Rule,
-  Series,
-  Slot,
-  Standing,
-  Team,
-} from "../../components/admin/construction/types";
 import type { Card } from "./Cards";
+import type { Game, Rule, Series, Slot, Standing, Team } from "./types";
 export type TeamInfo = Team & { team_id?: number; logo: string | null };
 export type Match = {
   id: number;
@@ -28,39 +21,21 @@ export interface EventView extends Card {
   zone: string;
   champion: number | null;
   seeds: number[];
-
   byes: number[];
   qualifiers: number;
   table: (Standing & { points_for: number; points_against: number })[];
 }
-export interface Rider {
-  id: number;
-  team: number;
-  name: string;
-  points: number;
-  role: string;
-}
-export interface Stats {
-  players: (Rider & { races: number; teamRaces: number; eligible: boolean; average: number })[];
-  races: {
-    match: number;
-    track: string;
-    trackId: number;
-    number: number;
-    players: (Rider & { position: number })[];
-  }[];
-}
-export type CloseLink = (path: string, filters?: Record<string, string>) => string;
 export const group = "round_robin";
-export function scopes(event: EventView) {
+export function tournamentRounds(event: EventView): Record<string, string> {
   return {
     ...(event.fixtures.length ? { [group]: "Group stage" } : {}),
     ...Object.fromEntries(Object.entries(event.rounds).map(([k, r]) => [k, r.name])),
+    ...(event.series.length ? { playoffs: "Playoffs" } : {}),
     total: "Total",
   };
 }
 export function leaderboardRounds(event: EventView | null, stages: string[]) {
-  if (event) return scopes(event);
+  if (event) return tournamentRounds(event);
   return {
     regular: "Regular season",
     ...Object.fromEntries(

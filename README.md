@@ -1,7 +1,8 @@
 # Mario Kart Wii statistics
 
 A React and Flask application for CTC and GSC match history, standings, and player,
-team, and track analytics. The JSON editor prepares and validates matches; public
+team, and track analytics. Each league can also host tournaments with their own
+registrations, published schedules, results, and round filters. The JSON editor prepares and validates matches; public
 submissions enter an administrator review queue. PostgreSQL holds operational
 state and accepted JSON provides durable audit/rebuild evidence.
 

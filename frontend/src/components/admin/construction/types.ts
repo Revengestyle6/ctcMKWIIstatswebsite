@@ -1,22 +1,22 @@
-export type Team = { id: number; name: string; tag: string };
-export type Meeting = { home: number; away: number; meeting: number; wave: number };
-export type Game = Meeting & { key: string };
-export type Series = {
-  key: string;
-  round: string;
-  position: number;
-  sources: string[];
-  pool: string[];
-  teams: (number | null)[];
-  seeds: (number | null)[];
-  winner: number | null;
-  can_reseed: boolean;
-  locked: boolean;
-  wins: number[];
-  remaining: number;
-};
-export type Rule = { name: string; best_of: number; reseed: boolean };
-export type Slot = { start?: string; end?: string; games?: Record<string, string> };
+import type {
+  Game,
+  Meeting,
+  Rule,
+  Series,
+  Slot,
+  Standing,
+  Team,
+} from "../../../features/tournament/types";
+
+export type {
+  Game,
+  Meeting,
+  Rule,
+  Series,
+  Slot,
+  Standing,
+  Team,
+} from "../../../features/tournament/types";
 export type Config = {
   mode: "groups" | "playoffs" | "both";
   meetings: number;
@@ -28,20 +28,6 @@ export type Config = {
   rounds: Record<string, Rule>;
   slots: Record<string, string[]>;
   times: Record<string, Slot>;
-};
-export type Standing = {
-  team_season_entry_id: number;
-  name: string;
-  rank: number;
-  shared: boolean;
-  played: number;
-  wins: number;
-  ties: number;
-  losses: number;
-  point_differential: number;
-  standings_points: number;
-  bonus_points: number;
-  tiebreak?: { points: number; differential: number };
 };
 export type View = {
   config: Config;

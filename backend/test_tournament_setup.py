@@ -167,21 +167,19 @@ class TournamentIsolation(unittest.TestCase):
                 teams = [Team(canonical_name=f"Field {n}", canonical_tag=f"T{n}") for n in range(8)]
                 session.add_all(teams)
             event_path = paths[0] + "-draw"
-            cup = save(
-                event_path,
-                data
-                | {
-                    "entries": [
-                        dict(
-                            team_id=t.team_id,
-                            tag=t.canonical_tag,
-                            name=t.canonical_name,
-                            players=[],
-                        )
-                        for t in teams
-                    ]
-                },
-            )
+            field = [
+                dict(team_id=t.team_id, tag=t.canonical_tag, name=t.canonical_name, players=[])
+                for t in teams
+            ]
+            cup = save(event_path, data | {"entries": field})
+            # A valid user tag can match a former temporary tag used during swaps.
+            tag_path = event_path + "-tags"
+            entries = save(tag_path, data | {"entries": field[:2]})["entries"]
+            entries[0]["tag"] = f"__draft_{entries[1]['entry_id']}"
+            save(tag_path, data | {"revision": 1, "entries": entries})
+            entries[0]["tag"], entries[1]["tag"] = entries[1]["tag"], entries[0]["tag"]
+            swapped = save(tag_path, data | {"revision": 2, "entries": entries})
+            self.assertEqual(swapped["entries"], entries)
             url = event_path + "/construction"
             self.assertEqual(client.get(url).status_code, 401)
 

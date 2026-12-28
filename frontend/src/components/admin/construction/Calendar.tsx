@@ -574,11 +574,7 @@ export default function Calendar({
                       <span className="text-gray-300">M{game.meeting}</span>
                     </div>
                     {!locked && (
-                      <button
-                        type="button"
-                        className="text-red-300"
-                        onClick={() => remove(game)}
-                      >
+                      <button type="button" className="text-red-300" onClick={() => remove(game)}>
                         Remove
                       </button>
                     )}

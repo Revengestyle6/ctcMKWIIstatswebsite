@@ -249,7 +249,7 @@ test("track analytics supports comparison and per-track drill-down", async ({ pa
 });
 
 test("standings renders the synchronized competition sections", async ({ page }) => {
-  await page.goto("/standings?league=gsc&season=s15&division=d1");
+  await page.goto("/standings?league=ctc&season=s3&division=d1");
   await expect(page.getByRole("heading", { name: "League Table" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Player GP Average" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Head-to-Head Results" })).toBeVisible();
@@ -283,7 +283,7 @@ test("standings renders the synchronized competition sections", async ({ page })
     .locator("thead th")
     .first()
     .evaluate((header) => header.getBoundingClientRect().width);
-  expect(teamColumnWidth).toBeCloseTo(208, 0);
+  expect(teamColumnWidth).toBeCloseTo(272, 0);
 
   const viewport = page.viewportSize();
   if (viewport && viewport.width >= 1024) {
@@ -1430,6 +1430,8 @@ test("authorized JSON editor users can upload directly or submit to the review q
   await page
     .locator('input[type="file"]')
     .setInputFiles("../backend/JSON/ctc/s3/d2/W11 [M11] sts 366 - 356 CS.json");
+  // The imported archive already contains M11. Preview a new match for this pair.
+  await page.getByRole("spinbutton", { name: "Match number" }).fill("99");
 
   await page.getByRole("button", { name: "Review & Upload", exact: true }).first().click();
 
@@ -1578,7 +1580,7 @@ test("json editor flags missing required metadata before review", async ({ page 
   await expect(page.getByText("Season is missing.")).toBeVisible();
   await expect(page.getByText("Division is missing.")).toBeVisible();
   await expect(
-    page.getByText("Match number is required and must be a positive whole number.")
+    page.getByText("Match number is required and must be a positive whole number.", { exact: true })
   ).toBeVisible();
   await expect(
     page.getByText("This match contains 2 races instead of the usual 12.")
@@ -2112,7 +2114,7 @@ test("unaccounted match history shows GP or total scores without race charts", a
       })),
     })
   );
-  await page.route(/\/api\/matches\/90000[12]$/, (route) => {
+  await page.route(/\/api\/matches\/90000[12](?:\?.*)?$/, (route) => {
     const matchId = Number(new URL(route.request().url()).pathname.split("/").at(-1));
     return route.fulfill({ json: details.find((detail) => detail.match_id === matchId) });
   });

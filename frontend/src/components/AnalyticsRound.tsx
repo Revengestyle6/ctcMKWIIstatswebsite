@@ -1,15 +1,12 @@
 import { useSearchParams } from "react-router-dom";
 import { useLeague } from "../context/LeagueContext";
-import { scopes } from "../features/tournament/model";
+import { tournamentRounds } from "../features/tournament/model";
 
 export function AnalyticsRound() {
   const { tournament } = useLeague();
   const [params, setParams] = useSearchParams();
   if (!tournament) return null;
-  const options = {
-    ...scopes(tournament),
-    ...(tournament.series.length ? { playoffs: "Playoffs" } : {}),
-  };
+  const options = tournamentRounds(tournament);
   return (
     <label className="flex min-w-40 flex-col gap-1 text-sm font-semibold text-gray-300">
       Round

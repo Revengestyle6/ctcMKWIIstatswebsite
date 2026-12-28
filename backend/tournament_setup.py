@@ -195,7 +195,8 @@ def save(session, host, slug, data):
     # Release unique tags and positions before swapping slots. Drafts have no results.
     for row in existing.values():
         row.starting_order = None
-        row.clan_tag = f"__draft_{row.team_season_entry_id}"
+        # Keep temporary tags outside the 24-character input limit.
+        row.clan_tag = f"__temporary_tournament_tag_{row.team_season_entry_id}"
     session.flush()
     members = {
         (row.team_season_entry_id, row.player_id): row

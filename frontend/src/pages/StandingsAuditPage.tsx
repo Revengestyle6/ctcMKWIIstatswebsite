@@ -43,7 +43,6 @@ export default function StandingsAuditPage() {
   const round = params.get("round") ?? initialRound(tournament);
   const [stages, setStages] = useState<string[]>([]);
   const options: Record<string, string> = leaderboardRounds(tournament, stages);
-  if (tournament?.series.length) options.playoffs = "Playoffs";
   const endpoint = tournament ? `/api/tournaments/${league}/${tournament.slug}` : "/api/standings";
   const scopeKey = `${endpoint}:${league}:${scope.season}:${scope.division}:${round}`;
   const currentPlayers = players?.key === scopeKey ? players.rows : null;

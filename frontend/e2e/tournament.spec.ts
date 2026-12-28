@@ -869,7 +869,7 @@ test("published events reuse home, standings and schedule across mobile navigati
   await expect(
     page.getByText("5 for a win · 3 for a tie · 2 for a loss by 15 or fewer")
   ).toBeVisible();
-  await expect(page.getByText("Playoffs", { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("paragraph").filter({ hasText: /^Playoffs$/ })).toBeVisible();
   await expect(page.getByText(/Seed 1 · Group Table/i)).toBeVisible();
   await expect(page.getByText(/League Table/i)).toHaveCount(0);
   for (const round of ["Quarterfinals", "Semifinals"]) {

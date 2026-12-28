@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 from import_json_to_db import find_track_by_name, import_match
@@ -31,6 +32,14 @@ def roster(session, event):
     ).all()
 
 
+def eligible_roster(members, intervals, sides, start):
+    for member, code, name in members:
+        if member.team_season_entry_id in sides and eligible(
+            member, intervals.get(str(member.player_season_entry_id), []), start
+        ):
+            yield member, code, name
+
+
 def editor_roster(members, intervals, sides, start):
     return [
         dict(
@@ -40,9 +49,7 @@ def editor_roster(members, intervals, sides, start):
             player_id=member.player_id,
             registration_id=member.player_season_entry_id,
         )
-        for member, code, name in members
-        if member.team_season_entry_id in sides
-        and eligible(member, intervals.get(str(member.player_season_entry_id), []), start)
+        for member, code, name in eligible_roster(members, intervals, sides, start)
     ]
 
 
@@ -104,8 +111,6 @@ def checked(session, route, data, replacement=None):
         )
     ):
         raise ValueError("Remove conflicting competition metadata.")
-    if type(identity.get("number")) is not int or not isinstance(identity.get("key"), str):
-        raise ValueError("Choose a valid tournament match.")
     if data.get("format") != "5v5" or data.get("result_type", "played") != "played":
         raise ValueError("Enter a played 5v5 result.")
     if (
@@ -143,8 +148,6 @@ def checked(session, route, data, replacement=None):
         for player in team["players"].values()
     ):
         raise ValueError("Use an array of race roles.")
-    if any(not isinstance(t.get("penalties", 0), int) for t in data["teams"].values()):
-        raise ValueError("Use integer penalty points.")
     validate_race_payload(data)
     entries = {e.clan_tag: e for e in registrations(session, event)}
     view = build(session, host, slug, before_slot=before)
@@ -159,9 +162,7 @@ def checked(session, route, data, replacement=None):
     start = fixture_time(view, identity)
     members = {
         (p.team_season_entry_id, code): p
-        for p, code, _ in roster(session, event)
-        if p.team_season_entry_id in sides
-        and eligible(p, intervals.get(str(p.player_season_entry_id), []), start)
+        for p, code, _ in eligible_roster(roster(session, event), intervals, sides, start)
     }
     participants = {}
     players = {}
@@ -283,7 +284,6 @@ def store_result(session, route, data, document, participants, players, metadata
 
 def accept_result(storage, actor, route, data, fingerprint, submission_id=None, correction=None):
     import uuid
-    from datetime import datetime, timezone
 
     import stats_db as stats
     from acceptance_service import finish_archive
@@ -430,15 +430,13 @@ def fixture_time(view, slot):
 def eligible(member, changes, start):
     """A dated change starts inclusively. Unscheduled slots require an explicit all-date choice."""
     active = member.roster_active is not False
+    if start and changes:
+        start = datetime.fromisoformat(start).astimezone(timezone.utc).isoformat()
     for change in changes:
         if not start and (change["start"] or change["end"]):
             raise ValueError("Set the match date to check roster eligibility.")
-        if start:
-            from datetime import datetime, timezone
-
-            start = datetime.fromisoformat(start).astimezone(timezone.utc).isoformat()
         if not change["start"] or change["start"] <= start:
-            if not change["end"] or not start or start < change["end"]:
+            if not change["end"] or start < change["end"]:
                 active = change["active"]
     return active
 
@@ -452,8 +450,6 @@ def windows(session, event):
 
 
 def adjust_member(session, event, form):
-    from datetime import datetime, timezone
-
     from models import Match, MatchPlayer, MatchTeam, TournamentDefinition
     from tournament_setup import snapshot
 

@@ -15,6 +15,7 @@ from models import (
     PlayerFriendCode,
     PlayerSeasonEntry,
     PlayoffSeries,
+    ReviewSubmission,
     SourceFile,
     Team,
     TeamSeasonEntry,
@@ -24,7 +25,7 @@ from models import (
     Track,
     TrackAlias,
 )
-from sqlalchemy import select, text
+from sqlalchemy import null, select, text
 from tournament_construction import build
 from tournament_entry import checked, store_result
 from tournament_format import GROUP
@@ -81,46 +82,28 @@ def export_event(session, host, slug, storage, media):
             key = f"tournament-logos/{host}/{ref.split('/')[-1]}.webp"
             logos[key] = base64.b64encode(media.read(key).content).decode()
     documents = []
-    for source, match in session.execute(
-        select(SourceFile, Match)
-        .join(Match, Match.source_file_id == SourceFile.source_file_id)
+    originals = []
+    sources = session.execute(
+        select(SourceFile, Match.match_id)
+        .outerjoin(Match, Match.source_file_id == SourceFile.source_file_id)
         .where(SourceFile.tournament_id == owner)
-        .order_by(Match.match_id)
-    ):
+        .order_by(Match.match_id, SourceFile.source_file_id)
+    )
+    for source, match_id in sources:
         if source.archive_status != "complete" or not source.storage_object_key:
             raise ValueError("Repair the event archive before exporting.")
         body = storage.read(source.storage_object_key)
         if hashlib.sha256(body).hexdigest() != source.file_sha256:
-            raise ValueError("Accepted archive fingerprint mismatch.")
-        documents.append(
-            dict(
-                key=source.storage_object_key,
-                sha256=source.file_sha256,
-                body=base64.b64encode(body).decode(),
-                match_id=match.match_id,
-            )
+            raise ValueError("Event archive fingerprint mismatch.")
+        record = dict(
+            key=source.storage_object_key,
+            sha256=source.file_sha256,
+            body=base64.b64encode(body).decode(),
         )
-    originals = []
-    for source in session.scalars(
-        select(SourceFile).where(
-            SourceFile.tournament_id == owner,
-            ~SourceFile.source_file_id.in_(select(Match.source_file_id)),
-        )
-    ):
-        if source.archive_status != "complete" or not source.storage_object_key:
-            raise ValueError("Resolve superseded archive metadata before export.")
-        content = storage.read(source.storage_object_key)
-        if hashlib.sha256(content).hexdigest() != source.file_sha256:
-            raise ValueError("Superseded archive digest mismatch.")
-        originals.append(
-            dict(
-                key=source.storage_object_key,
-                sha256=source.file_sha256,
-                body=base64.b64encode(content).decode(),
-            )
-        )
-    from models import ReviewSubmission
-
+        if match_id is None:
+            originals.append(record)
+        else:
+            documents.append(record | {"match_id": match_id})
     reviews = rows(session, ReviewSubmission, ReviewSubmission.tournament_id == owner)
     receipts = [row["submission_id"] for row in reviews]
     decisions = rows(
@@ -193,8 +176,6 @@ def restore_event(session, route, bundle, storage, media):
             if model in EVENT and row["tournament_id"] != owner:
                 raise ValueError("Mixed event bundle.")
             if model is Tournament:
-                from sqlalchemy import null
-
                 row = row | {"published_revision": None, "status": "draft"}
                 if row.get("confirmed_seeds") is None:
                     row = row | {"confirmed_seeds": null()}

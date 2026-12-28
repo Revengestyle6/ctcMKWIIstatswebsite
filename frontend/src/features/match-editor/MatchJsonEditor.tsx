@@ -3188,7 +3188,7 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
             <div className="contents">
               {!specialResult ? (
                 <>
-                  <label className="text-sm font-semibold text-gray-200">
+                  <div className="text-sm font-semibold text-gray-200">
                     Match data coverage
                     {isEvent ? (
                       <ReadOnlyControl label="Match data coverage" locked value="Full coverage" />
@@ -3221,7 +3221,7 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                         <option value="unaccounted">Limited coverage</option>
                       </select>
                     )}
-                  </label>
+                  </div>
                   {unaccounted ? (
                     <label className="text-sm font-semibold text-gray-200">
                       Point entry
@@ -3249,12 +3249,13 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                 </>
               ) : null}
               {!specialResult ? (
-                <label className="text-sm font-semibold text-gray-200">
+                <div className="text-sm font-semibold text-gray-200">
                   Format
                   {isEvent ? (
                     <ReadOnlyControl label="Format" locked value="5v5" />
                   ) : (
                     <select
+                      aria-label="Format"
                       value={match.format ?? "5v5"}
                       onChange={(e) => updateMatch({ format: e.target.value })}
                       className={inputClass}
@@ -3264,7 +3265,7 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                       <option>FFA</option>
                     </select>
                   )}
-                </label>
+                </div>
               ) : null}
               {!specialResult ? (
                 <label className="text-sm font-semibold text-gray-200">
