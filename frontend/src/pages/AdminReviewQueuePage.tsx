@@ -11,6 +11,7 @@ import { useAdminSession } from "../hooks/useAdminSession";
 type Submission = {
   tournament?: { round: string; number: number; key: string };
   submission_id: string;
+  fingerprint?: string;
   status: string;
   original_filename: string;
   match_label: string | null;
@@ -69,6 +70,7 @@ export default function AdminReviewQueuePage(): React.JSX.Element {
     if (!selected) return;
     const updated = await postJson<Submission>(`${queue}/${selected.submission_id}/claim`, {});
     setSelected({ ...selected, ...updated });
+    if (event) await loadSubmission(selected.submission_id);
     await loadQueue();
   };
   const reject = async () => {
@@ -76,6 +78,25 @@ export default function AdminReviewQueuePage(): React.JSX.Element {
     const note = window.prompt("Rejection reason")?.trim();
     if (!note) return;
     await postJson(`${queue}/${selected.submission_id}/reject`, { note });
+    if (event && host && selected.match && auth.session?.admin) {
+      try {
+        for (let index = sessionStorage.length - 1; index >= 0; index--) {
+          const key = sessionStorage.key(index);
+          if (!key?.startsWith('["event",')) continue;
+          const parts = JSON.parse(key);
+          if (
+            parts[1]?.host === host &&
+            parts[1]?.event === event &&
+            parts[2] === selected.submission_id &&
+            parts[4] === selected.fingerprint &&
+            parts[5] === auth.session.admin.admin_user_id
+          )
+            sessionStorage.removeItem(key);
+        }
+      } catch {
+        setError("Rejected. Could not clean up the browser draft.");
+      }
+    }
     setSelected(null);
     await loadQueue();
   };
@@ -93,10 +114,7 @@ export default function AdminReviewQueuePage(): React.JSX.Element {
         setError("Reload the event queue.");
         return;
       }
-      sessionStorage.setItem(
-        `event-review:${selected.submission_id}`,
-        JSON.stringify(selected.match)
-      );
+
       navigate(
         leaguePath(
           "/json-editor?" +
@@ -113,14 +131,19 @@ export default function AdminReviewQueuePage(): React.JSX.Element {
       .trim()
       .toLowerCase();
     const league = isLeagueCode(submittedLeague) ? submittedLeague : "ctc";
-    sessionStorage.setItem(
-      "ctc-review-draft",
-      JSON.stringify({
-        submissionId: selected.submission_id,
-        filename: selected.original_filename,
-        match: selected.match,
-      })
-    );
+    try {
+      sessionStorage.setItem(
+        "ctc-review-draft",
+        JSON.stringify({
+          submissionId: selected.submission_id,
+          filename: selected.original_filename,
+          match: selected.match,
+        })
+      );
+    } catch {
+      setError("Browser storage is unavailable. Download the submission before leaving.");
+      return;
+    }
     navigate(
       `/json-editor?review_submission=${encodeURIComponent(selected.submission_id)}&league=${league}`
     );

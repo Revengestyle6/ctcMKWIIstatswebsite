@@ -5,6 +5,7 @@ export type Match = {
   id: number;
   key: string;
   number: number;
+  result_type: "played" | "free_win" | "mutual_tie";
   scores: Record<number, number>;
   penalties: Record<number, number>;
   standings: Record<number, number>;

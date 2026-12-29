@@ -261,7 +261,7 @@ def restore_event(session, route, bundle, storage, media):
         ):
             raise ValueError("Unknown publication revision.")
         current = data | {"tournament": data["tournament"] | {"revision": event.revision}}
-        document, entries, players = checked(session, route, current)
+        document, entries, players = checked(session, route, current, replay=True)
         document = type(document)(
             content, row["sha256"], document.final_path, document.source_path, document.filename
         )

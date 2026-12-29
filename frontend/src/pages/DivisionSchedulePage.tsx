@@ -391,7 +391,13 @@ function eventCalendar(event: EventView): PublicSchedule {
   function fixture(key: string, n: number, teams: [number, number], number = n) {
     const id = `${key}:${n}`;
     const g = games(key).find((m) => m.number === n);
-    if (g) results[id] = { id: g.id, type: "played", scores: g.scores, adjusted: false };
+    if (g)
+      results[id] = {
+        id: g.id,
+        type: g.result_type ?? "played",
+        scores: g.scores,
+        adjusted: false,
+      };
     return {
       id,
       number,

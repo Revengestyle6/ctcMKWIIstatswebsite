@@ -1,5 +1,5 @@
 import type React from "react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   ApiError,
@@ -177,7 +177,7 @@ function FieldIssues({
   );
 }
 
-import { type Fixture, TournamentActions, TournamentEntry } from "./TournamentEntry";
+import { type Fixture, TournamentDraft, TournamentEntry } from "./TournamentEntry";
 export default function MatchJsonEditor(): React.JSX.Element {
   const [params] = useSearchParams();
   const { activeSlug: event } = useLeague();
@@ -300,6 +300,14 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
   const [submissionReceipt, setSubmissionReceipt] = useState<ReviewSubmissionReceipt | null>(null);
   const [warningsAcknowledged, setWarningsAcknowledged] = useState(false);
   const [reviewSubmissionId, setReviewSubmissionId] = useState<string | null>(null);
+  const [correctionReason, setCorrectionReason] = useState("");
+  const pendingReview = fixture?.review ?? reviewSubmissionId;
+  const publicApi = fixture ? `/api${fixture.path}` : "/api";
+  const adminApi = fixture ? `/api/admin${fixture.path}` : "/api/admin";
+  const correctionApi = fixture?.correction ? `${adminApi}/matches/${fixture.correction.id}` : null;
+  const matchesApi = editMatchId ? `/api/admin/matches/${editMatchId}` : `${publicApi}/matches`;
+  const entryApi = `${matchesApi}/new-entries`;
+  const sourceHash = fixture?.correction?.fingerprint ?? sourceFingerprint;
   const canSwitchMode = !fixture && !editMatchId && !reviewSubmissionId;
   const modeSwitchDisabled = previewLoading || commitLoading || identityMappingLoading;
   const [additionLogs, setAdditionLogs] = useState<DatabaseAddition[]>([]);
@@ -329,7 +337,13 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
   }, [players]);
   const compiled = useMemo(() => {
     const document = compileMatch(match, races, loadedMatchNumbers);
-    if (fixture && !fixture.slot.blocked) document.match_label = fixture.empty.match_label;
+    if (fixture) {
+      document.tournament = fixture.slot.blocked ? match.tournament : fixture.empty.tournament;
+    }
+    if (fixture && !fixture.slot.blocked) {
+      document.match_label = fixture.empty.match_label;
+      document.scheduled_start = fixture.slot.start ?? undefined;
+    }
     return document;
   }, [match, races, loadedMatchNumbers, fixture]);
   const unaccounted = match.score_source === "unaccounted";
@@ -417,20 +431,52 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
       ? openGames.find((game) => game.key === importedKey)
       : openGames[0];
   const selectedSlot = fixture && selectedGames.includes(fixture.slot);
+  const lastPlacement = useRef<string | null>(null);
   useEffect(() => {
-    if (!fixture?.choose || !nextGame || selectedSlot) return;
+    if (
+      !fixture?.choose ||
+      !nextGame ||
+      selectedSlot ||
+      commitResult ||
+      submissionReceipt ||
+      commitLoading
+    )
+      return;
     const hasResults =
+      specialResult ||
       fileName !== "New match JSON" ||
       players.length > 0 ||
       races.some((r) => r.trackName || r.placements.some(Boolean)) ||
       match.review_notes ||
       match.rxx?.some(Boolean);
+    if (hasResults && !fixture.slot.blocked) return;
+    if (!importedKey && hasResults && selectedGames.length > 1) return;
+    const attempt = JSON.stringify([fixture.draft, nextGame.key, compiled]);
+    if (lastPlacement.current === attempt) return;
+    lastPlacement.current = attempt;
     fixture.choose(nextGame.key, fixture.slot.blocked && hasResults ? compiled : undefined);
-  }, [fixture, nextGame, selectedSlot, compiled, players, races, match, fileName]);
+  }, [
+    fixture,
+    nextGame,
+    selectedSlot,
+    compiled,
+    players,
+    races,
+    match,
+    fileName,
+    specialResult,
+    selectedGames.length,
+    importedKey,
+    commitLoading,
+    commitResult,
+    submissionReceipt,
+  ]);
   const selectionMessage =
     fixture?.games && !selectedSlot
       ? assignedEntryIds.size === 2
-        ? (selectedGames[0]?.blocked ?? "These teams are not scheduled to play in this round.")
+        ? openGames.length
+          ? "Choose the scheduled meeting and game."
+          : (selectedGames[0]?.blocked ?? "These teams are not scheduled to play in this round.")
         : "Choose both teams before submitting for review."
       : fixture?.slot.blocked;
   const scheduleLeague = normalized(match.league);
@@ -613,6 +659,18 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
           round: fixture.slot.round,
         }
       ),
+      ...(selectionMessage ? [{ level: "error" as const, message: selectionMessage }] : []),
+      ...(fixture && !tracksLoaded && !specialResult
+        ? [
+            {
+              level: "error" as const,
+              message: "Loading host tracks. Reload the draw if loading fails.",
+            },
+          ]
+        : []),
+      ...(correctionApi && !correctionReason.trim()
+        ? [{ level: "error" as const, message: "Provide a correction reason before review." }]
+        : []),
       ...unusualTeamIssues,
       ...(matchNumberError
         ? [{ level: "error" as const, field: "match_number" as const, message: matchNumberError }]
@@ -637,6 +695,10 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
       playoffContextStatus,
       compiled,
       fixture,
+      selectionMessage,
+      correctionApi,
+      correctionReason,
+      specialResult,
       unusualTeamIssues,
       matchNumberError,
       previewMetadata?.submission_warnings,
@@ -736,6 +798,32 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
     return labels;
   }, [players, identityStates, playerIdentityLinks]);
 
+  const discardPreview = useCallback((): void => {
+    setTablePreview(null);
+    setPreviewMetadata(null);
+    setPreviewError(null);
+    setCommitError(null);
+    setEditSummary(null);
+    setEditSummaryOpen(false);
+  }, []);
+  const reviewInput = JSON.stringify([
+    compiled,
+    playerIdentityLinks,
+    teamIdentityResolutions,
+    approvalDecisions,
+    correctionReason,
+    sourceHash,
+  ]);
+  const priorInput = useRef(reviewInput);
+  useLayoutEffect(() => {
+    if (reviewInput === priorInput.current) return;
+    priorInput.current = reviewInput;
+    editorVersion.current++;
+    setPreviewLoading(false);
+    setWarningsAcknowledged(false);
+    discardPreview();
+  }, [reviewInput, discardPreview]);
+
   useEffect(() => {
     const currentFingerprint = issues
       .filter((issue) => issue.level === "warning")
@@ -812,8 +900,14 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
   ]);
 
   useEffect(() => {
-    if (isEvent) return;
-    const storedDraft = sessionStorage.getItem("ctc-review-draft");
+    if (fixture) return;
+    let storedDraft: string | null;
+    try {
+      storedDraft = sessionStorage.getItem("ctc-review-draft");
+    } catch {
+      setLoadError("Session storage unavailable. Download JSON before leaving.");
+      return;
+    }
     if (storedDraft) {
       try {
         const draft = JSON.parse(storedDraft) as {
@@ -833,7 +927,14 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
           setReviewSubmissionId(draft.submissionId);
         }
       } catch (error) {
-        sessionStorage.removeItem("ctc-review-draft");
+        if (!fixture) {
+          try {
+            sessionStorage.removeItem("ctc-review-draft");
+          } catch {
+            setLoadError("Could not discard the damaged review draft.");
+            return;
+          }
+        }
         setLoadError(
           error instanceof Error
             ? `The saved review draft could not be restored: ${error.message}`
@@ -848,7 +949,7 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
     setCommitResult(null);
     setNewEntries([]);
     setApprovalModalOpen(false);
-  }, [isEvent]);
+  }, [fixture]);
 
   // resetEditor intentionally is not a dependency: this load is keyed only by the requested
   // match and authenticated session, and resetEditor has no captured server state.
@@ -1775,7 +1876,13 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
     setDraggedPlayer(null);
     resetReview();
     setReviewSubmissionId(null);
-    sessionStorage.removeItem("ctc-review-draft");
+    if (!fixture) {
+      try {
+        sessionStorage.removeItem("ctc-review-draft");
+      } catch {
+        setLoadError("Could not clear the previous review draft.");
+      }
+    }
   }
   function resetReview(): void {
     setTablePreview(null);
@@ -1829,7 +1936,11 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
     if (editorVersion.current !== requestVersion) return;
     try {
       const parsed = parseMatchJson(rawJson);
-      if (parsed.tournament || fixture) {
+      if ("tournament" in parsed || fixture) {
+        if ("tournament" in parsed && !parsed.tournament)
+          throw new Error("Remove the invalid tournament identity.");
+        if (parsed.format && parsed.format !== "5v5")
+          throw new Error("Tournament JSON must use the published 5v5 format.");
         const identity = parsed.tournament as
           | {
               host: string;
@@ -1869,18 +1980,46 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                 fixture.initial.tournament,
                 Object.keys(fixture.initial.tournament as object).sort((a, b) => a.localeCompare(b))
               )) ||
-          "league" in parsed ||
-          "season" in parsed ||
-          "division" in parsed ||
-          "match_type" in parsed ||
-          "match_number" in parsed ||
-          "score_source" in parsed ||
-          "scrimmage_track_pool" in parsed ||
-          (parsed.result_type && parsed.result_type !== "played")
+          [
+            "league",
+            "season",
+            "division",
+            "match_type",
+            "match_number",
+            "score_source",
+            "submission_id",
+            "review_submission_id",
+            "scrimmage_track_pool",
+            "league_id",
+            "competition",
+            "tournament_host",
+            "tournament_pairing_id",
+            "entry_mode",
+            "season_id",
+            "division_id",
+            "playoff_format",
+            "best_of",
+            "playoff_series_id",
+            "pairing_id",
+            "week",
+            "playoff_stage",
+            "series_match_number",
+            "playoff_series_number",
+            "tournament_id",
+            "tournament_slug",
+          ].some((key) => key in parsed) ||
+          ("result_type" in parsed &&
+            !["played", "free_win", "mutual_tie"].includes(String(parsed.result_type)))
         )
           throw new Error("Open the matching tournament slot first.");
         if (!identity && !fixture.choose)
           throw new Error("Keep the tournament identity for this review or correction.");
+        if (!identity && (fixture.slot.blocked || !fixture.slot.key) && !parsed.teams)
+          throw new Error("Select a game before importing unassigned race data.");
+        if (identity && Object.keys(identity).length !== 8)
+          throw new Error("Keep only the published tournament identity fields.");
+        if (identity && !fixture.slot.blocked && fixture.slot.key !== identity.key)
+          throw new Error("Reload the original scheduled game.");
         if (identity && fixture.slot.blocked) {
           const game = fixture.games?.find((row) => row.key === identity.key);
           const teams = new Set(
@@ -1892,7 +2031,42 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
           if (!game || teams.size !== 2 || !game.teams.every((id) => teams.has(id)))
             throw new Error("The document teams do not match the tournament match.");
         }
-        resetEditor({ ...parsed, tournament: identity ?? fixture.initial.tournament }, sourceName);
+        if (
+          (parsed.result_type === "free_win" || parsed.result_type === "mutual_tie") &&
+          (parsed.tracks?.length ||
+            parsed.races_played !== 0 ||
+            parsed.rxx?.length ||
+            Object.values(parsed.teams ?? {}).some(
+              (t) =>
+                Object.keys(t.players ?? {}).length ||
+                t.penalties ||
+                t.missing_player_scores?.length ||
+                t.missing_player_results?.length ||
+                t.aggregate_awards?.length
+            ))
+        )
+          throw new Error(
+            "Remove race facts and penalties from the awarded result before importing."
+          );
+        if (
+          !fixture.slot.blocked &&
+          (fixture.restored ||
+            !!fixture.review ||
+            !!fixture.correction ||
+            JSON.stringify(compiled) !==
+              JSON.stringify(compileMatch(fixture.empty, racesFromMatch(fixture.empty)))) &&
+          !window.confirm(`Replace the open game draft with ${sourceName} and its results?`)
+        )
+          return;
+        resetEditor(
+          {
+            ...parsed,
+            format: "5v5",
+            tournament: identity ?? fixture.empty.tournament,
+            scheduled_start: fixture.slot.start ?? undefined,
+          },
+          sourceName
+        );
         return;
       }
       const isScrimmageFile = isScrimmageMatch(parsed);
@@ -1939,9 +2113,19 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
 
     editorVersion.current += 1;
     if (fixture) {
-      if (fixture.choose && fixture.slot.key) {
-        sessionStorage.removeItem(fixture.draft);
-        fixture.choose("");
+      if (fixture.review || fixture.correction) {
+        resetEditor(clone(fixture.submitted ?? fixture.empty), "Original match JSON");
+        return;
+      }
+      if (fixture.choose && (fixture.slot.key || fixture.slot.blocked)) {
+        try {
+          sessionStorage.removeItem(fixture.draft);
+        } catch {
+          setLoadError("Could not remove this draft. Download JSON before leaving.");
+          return;
+        }
+        if (fixture.slot.key) fixture.choose("");
+        else resetEditor(clone(fixture.empty), "New match JSON");
         return;
       }
       resetEditor(clone(fixture.empty), "New match JSON");
@@ -1988,15 +2172,21 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
     }
   }
   function downloadEditReport(): void {
-    if (!editSummary || !editMatchId) return;
+    const reportId = fixture?.correction?.id ?? editMatchId;
+    if (!editSummary || !reportId) return;
     const report = {
       schema_version: 1,
       report_type: "match_edit_review",
       generated_at: new Date().toISOString(),
       match: {
-        match_id: editMatchId,
+        match_id: reportId,
         label: compiled.match_label ?? fileName,
         source_name: fileName,
+        ...(fixture?.correction && {
+          reason: correctionReason,
+          accepted_source: fixture.correction.fingerprint,
+          original_match_json: fixture.correction.match,
+        }),
       },
       operation: {
         description: "Transactionally replace match-owned records while retaining the match ID.",
@@ -2021,7 +2211,7 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
     );
     const link = document.createElement("a");
     link.href = url;
-    link.download = `match-${editMatchId}-edit-review.json`;
+    link.download = `match-${reportId}-edit-review.json`;
     link.click();
     URL.revokeObjectURL(url);
   }
@@ -2034,22 +2224,20 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
     setPreviewError(null);
     setCommitError(null);
     try {
-      const response = await postJson<PreviewResponse>(
-        editMatchId ? `/api/admin/matches/${editMatchId}/preview` : "/api/matches/preview",
-        {
-          match: compiled,
-          player_identity_links: playerIdentityLinks,
-          team_identity_resolutions: teamIdentityResolutions,
-          approved_new_entries: entries
-            .filter((entry) => approvalDecisions[entry.key] === "approved")
-            .map((entry) => entry.key),
-          expected_source_fingerprint: sourceFingerprint,
-        }
-      );
+      const response = await postJson<PreviewResponse>(`${correctionApi ?? matchesApi}/preview`, {
+        match: compiled,
+        player_identity_links: playerIdentityLinks,
+        team_identity_resolutions: teamIdentityResolutions,
+        approved_new_entries: entries
+          .filter((entry) => approvalDecisions[entry.key] === "approved")
+          .map((entry) => entry.key),
+        expected_source_fingerprint: sourceHash,
+        ...(correctionApi && { reason: correctionReason }),
+      });
       if (editorVersion.current !== requestVersion) return;
       setTablePreview(response.match);
       setPreviewMetadata(response.preview);
-      if (editMatchId && response.preview.edit_summary) {
+      if ((editMatchId || correctionApi) && response.preview.edit_summary) {
         setEditSummary(response.preview.edit_summary);
         setEditSummaryOpen(true);
       }
@@ -2067,6 +2255,8 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
     return (
       scrimmage ||
       !previewMetadata ||
+      !!commitResult ||
+      !!submissionReceipt ||
       commitLoading ||
       issues.some((issue) => issue.level === "error") ||
       (issues.some((issue) => issue.level === "warning") && !warningsAcknowledged)
@@ -2074,27 +2264,24 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
   }
   async function submitForReview(): Promise<void> {
     if (finalSubmissionBlocked()) return;
+    if (correctionApi || pendingReview) return;
     if (!window.confirm("Confirm that you want to submit this match for administrator review?")) {
       return;
     }
-    const requestVersion = editorVersion.current;
     setCommitLoading(true);
     setCommitAction("review");
     setCommitError(null);
     try {
-      const endpoint = auth.session?.authenticated
-        ? "/api/admin/review-submissions"
-        : "/api/review-submissions";
+      const endpoint = `${auth.session?.authenticated ? adminApi : publicApi}/review-submissions`;
       const receipt = await postJson<ReviewSubmissionReceipt>(endpoint, {
         match: compiled,
+        expected_preview_fingerprint: previewMetadata?.fingerprint,
         original_filename: fileName,
         warnings_acknowledged: warningsAcknowledged,
       });
-      if (editorVersion.current !== requestVersion) return;
       setSubmissionReceipt(receipt);
       setResultsImport(undefined);
     } catch (error) {
-      if (editorVersion.current !== requestVersion) return;
       if (
         error instanceof ApiError &&
         error.status === 409 &&
@@ -2114,10 +2301,8 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
         error instanceof Error ? error.message : "Could not submit this match for review."
       );
     } finally {
-      if (editorVersion.current === requestVersion) {
-        setCommitLoading(false);
-        setCommitAction(null);
-      }
+      setCommitLoading(false);
+      setCommitAction(null);
     }
   }
   async function confirmUpload(): Promise<void> {
@@ -2127,22 +2312,23 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
     }
     if (
       !window.confirm(
-        editMatchId
+        editMatchId || correctionApi
           ? "Apply the reviewed changes to this match? The match-owned records will be replaced."
           : "Confirm that you want to upload this match?"
       )
     )
       return;
-    const requestVersion = editorVersion.current;
     setCommitLoading(true);
     setCommitAction("upload");
     setCommitError(null);
     try {
-      const endpoint = reviewSubmissionId
-        ? `/api/admin/review-submissions/${reviewSubmissionId}/accept`
-        : editMatchId
-          ? `/api/admin/matches/${editMatchId}`
-          : "/api/matches/commit";
+      const endpoint =
+        correctionApi ??
+        (pendingReview
+          ? `${adminApi}/review-submissions/${pendingReview}/accept`
+          : editMatchId
+            ? matchesApi
+            : `${fixture ? adminApi : publicApi}/matches/commit`);
       const body = {
         match: compiled,
         player_identity_links: playerIdentityLinks,
@@ -2152,16 +2338,25 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
           .filter((entry) => approvalDecisions[entry.key] === "approved")
           .map((entry) => entry.key),
         expected_preview_fingerprint: previewFingerprint,
-        expected_source_fingerprint: sourceFingerprint,
+        submitted_fingerprint: fixture?.source,
+        expected_source_fingerprint: sourceHash,
+        ...(correctionApi && { reason: correctionReason }),
       };
-      const result = editMatchId
-        ? await patchJson<CommitResult>(endpoint, body)
-        : await postJson<CommitResult>(endpoint, body);
-      if (editorVersion.current !== requestVersion) return;
+      const result =
+        editMatchId || correctionApi
+          ? await patchJson<CommitResult>(endpoint, body)
+          : await postJson<CommitResult>(endpoint, body);
       setCommitResult(result);
       setResultsImport(undefined);
-      if (reviewSubmissionId) sessionStorage.removeItem("ctc-review-draft");
+      if (reviewSubmissionId && !fixture) {
+        try {
+          sessionStorage.removeItem("ctc-review-draft");
+        } catch {
+          setLoadError("Accepted. Could not remove the review draft.");
+        }
+      }
       if (result.match) setTablePreview(result.match);
+      if (fixture) return;
       fetchMatchScopes()
         .then((scopes) => {
           setMatchScopes(scopes);
@@ -2202,22 +2397,11 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
           .slice(0, 100);
       });
     } catch (error) {
-      if (editorVersion.current !== requestVersion) return;
       setCommitError(error instanceof Error ? error.message : "Could not upload this match.");
     } finally {
-      if (editorVersion.current === requestVersion) {
-        setCommitLoading(false);
-        setCommitAction(null);
-      }
+      setCommitLoading(false);
+      setCommitAction(null);
     }
-  }
-  function discardPreview(): void {
-    setTablePreview(null);
-    setPreviewMetadata(null);
-    setPreviewError(null);
-    setCommitError(null);
-    setEditSummary(null);
-    setEditSummaryOpen(false);
   }
   async function requestTablePreview(): Promise<void> {
     if (
@@ -2232,14 +2416,11 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
     setPreviewLoading(true);
     setPreviewError(null);
     try {
-      const result = await postJson<{ new_entries: NewEntry[] }>(
-        editMatchId ? `/api/admin/matches/${editMatchId}/new-entries` : "/api/matches/new-entries",
-        {
-          match: compiled,
-          player_identity_links: playerIdentityLinks,
-          team_identity_resolutions: teamIdentityResolutions,
-        }
-      );
+      const result = await postJson<{ new_entries: NewEntry[] }>(entryApi, {
+        match: compiled,
+        player_identity_links: playerIdentityLinks,
+        team_identity_resolutions: teamIdentityResolutions,
+      });
       if (editorVersion.current !== requestVersion) return;
       setNewEntries(result.new_entries);
       if (
@@ -2276,12 +2457,14 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
 
     setIdentityMappingLoading(true);
     setIdentityMappingError(null);
+    const version = editorVersion.current;
     try {
-      const result = await postJson<{ new_entries: NewEntry[] }>("/api/matches/new-entries", {
+      const result = await postJson<{ new_entries: NewEntry[] }>(entryApi, {
         match: compiled,
         player_identity_links: nextLinks,
         team_identity_resolutions: teamIdentityResolutions,
       });
+      if (editorVersion.current !== version) return;
       const replacedKeys = new Set(
         newEntries
           .filter(
@@ -2336,6 +2519,11 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
   }
   const errorCount = issues.filter((issue) => issue.level === "error").length;
   const displayedErrorCount = displayedIssues.filter((issue) => issue.level === "error").length;
+  const eventBlocked =
+    isEvent &&
+    ((!tracksLoaded && !specialResult) ||
+      !!selectionMessage ||
+      (!!correctionApi && !correctionReason.trim()));
   const reviewButtonClass = `rounded-md bg-emerald-500 px-4 py-2 font-bold text-black hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40 ${scrimmage ? "disabled:bg-zinc-700 disabled:text-gray-300" : ""}`;
   const reviewButtonLabel = commitResult
     ? editMatchId
@@ -2508,19 +2696,18 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
             </button>
             {!(editMatchId && commitResult) ? (
               <button
-                type={fixture ? "submit" : "button"}
-                form={fixture ? "event-preview" : undefined}
+                type="button"
                 disabled={
                   scrimmage ||
                   previewLoading ||
                   (Boolean(editMatchId) && !sourceFingerprint) ||
                   identityChecksPending ||
                   membershipStatus === "loading" ||
-                  (isEvent && (!tracksLoaded || !!selectionMessage)) ||
+                  eventBlocked ||
                   errorCount > 0 ||
                   Boolean(commitResult)
                 }
-                onClick={fixture ? undefined : requestTablePreview}
+                onClick={requestTablePreview}
                 className={reviewButtonClass}
               >
                 {reviewButtonLabel}
@@ -2611,10 +2798,17 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
               <h2 id="edit-summary-title" className="text-2xl font-bold">
                 Review every match change
               </h2>
+              {fixture?.correction && (
+                <p className="text-sm">
+                  Replacement reason: {correctionReason}. Source {fixture.correction.fingerprint}.
+                  The report includes draw and seed changes. Existing results with conflicting
+                  participants block replacement.
+                </p>
+              )}
               <p className="mt-2 text-gray-300">
                 Saving will transactionally replace this match&apos;s owned rows while retaining
-                match ID {editMatchId}. Shared teams, players, tracks, memberships, and playoff
-                setup are preserved.
+                match ID {fixture?.correction?.id ?? editMatchId}. Shared teams, players, tracks,
+                memberships, and playoff setup are preserved.
               </p>
               <div className="mt-4 grid gap-4 sm:grid-cols-2">
                 {Object.keys(editSummary.records_before).map((recordType) => (
@@ -2712,6 +2906,55 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
         ) : null}
         <section className="mb-5 rounded-lg border border-white/10 bg-zinc-950/85 p-4 shadow-2xl">
           <h2 className="mb-3 text-xl font-bold">Additional Metadata</h2>
+          {fixture?.review && fixture.submitted && (
+            <div className="mb-4 rounded bg-zinc-900 p-4">
+              <strong>
+                {fixture.restored ? "Restored administrator draft" : "Submitted JSON"} ·{" "}
+                {fixture.source}
+              </strong>
+              <button
+                type="button"
+                className="ml-3 underline"
+                onClick={() => {
+                  if (
+                    fixture.submitted &&
+                    window.confirm("Discard these edits and reload submitted JSON?")
+                  )
+                    resetEditor(clone(fixture.submitted), "Submitted JSON");
+                }}
+              >
+                Reload submitted JSON
+              </button>
+              <details>
+                <summary>Compare submitted JSON and current edits</summary>
+                <div className="grid gap-3 lg:grid-cols-2">
+                  {[fixture.submitted, compiled].map((doc, index) => (
+                    <pre className="max-h-96 overflow-auto" key={index}>
+                      {JSON.stringify(doc, null, 2)}
+                    </pre>
+                  ))}
+                </div>
+              </details>
+            </div>
+          )}
+          {fixture?.correction && (
+            <button
+              type="button"
+              className="underline"
+              onClick={() => {
+                if (window.confirm("Discard correction edits and reload the accepted source?")) {
+                  try {
+                    sessionStorage.removeItem(fixture.draft);
+                    window.location.reload();
+                  } catch {
+                    setLoadError("Could not clear this correction draft.");
+                  }
+                }
+              }}
+            >
+              Discard changes and reload accepted source
+            </button>
+          )}
           {selectionMessage &&
             selectionMessage !== "Choose both teams before submitting for review." && (
               <p role="status" className="mb-3 text-sm text-gray-300">
@@ -2737,16 +2980,23 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                 )}
                 <div className="text-sm font-semibold text-gray-200">
                   <span>Match number</span>
-                  {openGames.length > 1 && fixture.choose ? (
+                  {(openGames.length > 1 || (fixture.slot.blocked && openGames.length > 0)) &&
+                  fixture.choose ? (
                     <select
                       aria-label="Match number"
                       className={inputClass}
-                      value={fixture.slot.key}
-                      onChange={(e) => fixture.choose?.(e.target.value)}
+                      value={fixture.slot.blocked ? "" : fixture.slot.key}
+                      onChange={(e) =>
+                        fixture.choose?.(
+                          e.target.value,
+                          fixture.slot.blocked ? compiled : undefined
+                        )
+                      }
                     >
+                      {fixture.slot.blocked && <option value="">Select scheduled game</option>}
                       {openGames.map((game) => (
                         <option key={game.key} value={game.key}>
-                          {game.number}
+                          {game.number} · {game.key}
                         </option>
                       ))}
                     </select>
@@ -2959,230 +3209,228 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                     )}
                   </select>
                 </label>
-                {!scrimmage && (match.match_type ?? "regular") === "regular" ? (
-                  <label className="text-sm font-semibold text-gray-200">
-                    Result entry
-                    <select
-                      value={match.result_type ?? "played"}
-                      onChange={(event) => {
-                        const resultType = event.target.value as
-                          | "played"
-                          | "free_win"
-                          | "mutual_tie";
-                        const firstTeam = Object.keys(match.teams ?? {})[0];
-                        const nextMatch: MatchJson = {
-                          ...match,
-                          result_type: resultType,
-                          free_win_winner:
-                            match.free_win_winner ??
-                            (resultType === "free_win" ? firstTeam : undefined),
-                        };
-                        if (resultType === "played" && specialResult) {
-                          if (nextMatch.score_source !== "unaccounted") {
-                            const nextRaces = races.length
-                              ? races
-                              : racesFromMatch({ ...nextMatch, races_played: 12 });
-                            nextMatch.races_played = nextRaces.length;
-                            nextMatch.tracks = nextRaces.map((race) => race.trackName);
-                            setRaces(nextRaces);
-                            setActiveRace(0);
-                          }
-                        }
-                        setMatch(nextMatch);
-                      }}
-                      className={inputClass}
-                    >
-                      <option value="played">Played match</option>
-                      <option value="free_win">Free win (150–0)</option>
-                      <option value="mutual_tie">Mutual tie (0–0)</option>
-                    </select>
+              </>
+            )}
+            {!scrimmage && (fixture || (match.match_type ?? "regular") === "regular") ? (
+              <label className="text-sm font-semibold text-gray-200">
+                Result entry
+                <select
+                  value={match.result_type ?? "played"}
+                  onChange={(event) => {
+                    const resultType = event.target.value as "played" | "free_win" | "mutual_tie";
+                    const firstTeam = Object.keys(match.teams ?? {})[0];
+                    const nextMatch: MatchJson = {
+                      ...match,
+                      result_type: resultType,
+                      free_win_winner:
+                        match.free_win_winner ??
+                        (resultType === "free_win" ? firstTeam : undefined),
+                    };
+                    if (resultType === "played" && specialResult) {
+                      if (nextMatch.score_source !== "unaccounted") {
+                        const nextRaces = races.length
+                          ? races
+                          : racesFromMatch({ ...nextMatch, races_played: 12 });
+                        nextMatch.races_played = nextRaces.length;
+                        nextMatch.tracks = nextRaces.map((race) => race.trackName);
+                        setRaces(nextRaces);
+                        setActiveRace(0);
+                      }
+                    }
+                    setMatch(nextMatch);
+                  }}
+                  className={inputClass}
+                >
+                  <option value="played">Played match</option>
+                  <option value="free_win">Free win (150–0)</option>
+                  <option value="mutual_tie">Mutual tie (0–0)</option>
+                </select>
+              </label>
+            ) : null}
+            {match.result_type === "free_win" ? (
+              <label className="text-sm font-semibold text-gray-200">
+                Free-win recipient
+                <select
+                  value={match.free_win_winner ?? ""}
+                  onChange={(event) => updateMatch({ free_win_winner: event.target.value })}
+                  className={inputClass}
+                >
+                  <option value="">Select a team</option>
+                  {Object.entries(match.teams ?? {}).map(([teamKey, team]) => (
+                    <option key={teamKey} value={teamKey}>
+                      {teamTag(teamKey, team)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+            {!fixture &&
+              ((match.match_type ?? "regular") === "regular" ? (
+                <div className="text-sm font-semibold text-gray-200">
+                  <label>
+                    Match number
+                    {scrimmage ? <span className="text-gray-400"> (optional)</span> : null}
+                    {!scrimmage && numberValue(match.match_number) === "" && (
+                      <>
+                        <span
+                          aria-hidden="true"
+                          className="ml-1 text-red-400"
+                          data-required-marker="true"
+                        >
+                          *
+                        </span>
+                        <span className="sr-only"> required</span>
+                      </>
+                    )}
+                    <input
+                      type="number"
+                      min={1}
+                      step={1}
+                      value={numberValue(match.match_number)}
+                      disabled={previewLoading || commitLoading}
+                      onChange={(e) =>
+                        updateMatch({
+                          match_number: e.target.value ? Number(e.target.value) : undefined,
+                        })
+                      }
+                      required={!scrimmage}
+                      aria-required={scrimmage ? undefined : true}
+                      aria-invalid={fieldHasError(issues, "match_number") || undefined}
+                      className={`${inputClass} ${fieldHasError(issues, "match_number") ? "border-red-400/70" : ""}`}
+                    />
                   </label>
-                ) : null}
-                {match.result_type === "free_win" ? (
-                  <label className="text-sm font-semibold text-gray-200">
-                    Free-win recipient
-                    <select
-                      value={match.free_win_winner ?? ""}
-                      onChange={(event) => updateMatch({ free_win_winner: event.target.value })}
-                      className={inputClass}
-                    >
-                      <option value="">Select a team</option>
-                      {Object.entries(match.teams ?? {}).map(([teamKey, team]) => (
-                        <option key={teamKey} value={teamKey}>
-                          {teamTag(teamKey, team)}
-                        </option>
+                  <FieldIssues field="match_number" issues={issues} />
+                  {fixtureOptions.length ? (
+                    <div className="mt-1 flex flex-wrap items-center gap-1 text-xs font-normal text-gray-300">
+                      {fixtureOptions.map(({ number, context }) => (
+                        <button
+                          key={number}
+                          type="button"
+                          disabled={previewLoading || commitLoading}
+                          className={`rounded border border-white/20 px-1.5 py-0.5 ${match.match_number === number ? "league-accent-text" : "hover:bg-white/10"}`}
+                          aria-pressed={match.match_number === number}
+                          onClick={() => updateMatch({ match_number: number })}
+                        >
+                          M{number}
+                          {context}
+                        </button>
                       ))}
-                    </select>
-                  </label>
-                ) : null}
-                {(match.match_type ?? "regular") === "regular" ? (
+                    </div>
+                  ) : null}
+                </div>
+              ) : (
+                <>
                   <div className="text-sm font-semibold text-gray-200">
-                    <label>
-                      Match number
-                      {scrimmage ? <span className="text-gray-400"> (optional)</span> : null}
-                      {!scrimmage && numberValue(match.match_number) === "" && (
-                        <>
-                          <span
-                            aria-hidden="true"
-                            className="ml-1 text-red-400"
-                            data-required-marker="true"
-                          >
-                            *
-                          </span>
-                          <span className="sr-only"> required</span>
-                        </>
-                      )}
+                    <span>Playoff format</span>
+                    {playoffContext?.format ? (
+                      <ReadOnlyControl
+                        invalid={fieldHasError(issues, "playoff_format")}
+                        label="Playoff format"
+                        locked
+                        value={
+                          playoffContext.format.code === "three_team"
+                            ? "3 teams (one semifinal)"
+                            : "4 teams (two semifinals)"
+                        }
+                      />
+                    ) : playoffContextStatus === "loading" ? (
+                      <ReadOnlyControl label="Playoff format" locked value="Loading…" />
+                    ) : (
+                      <div className="mt-2 rounded border border-amber-400/40 bg-amber-950/25 px-3 py-2 text-sm font-normal text-amber-100">
+                        Configure this division’s playoff format in Database Management before
+                        adding playoff matches.
+                      </div>
+                    )}
+                    <FieldIssues field="playoff_format" issues={issues} />
+                  </div>
+                  <div className="text-sm font-semibold text-gray-200">
+                    <span>Playoff stage</span>
+                    <select
+                      aria-label="Playoff stage"
+                      value={match.playoff_stage ?? "semifinals"}
+                      onChange={(event) =>
+                        updateMatch({
+                          playoff_stage: event.target.value as "semifinals" | "finals",
+                          playoff_series_number:
+                            event.target.value === "finals"
+                              ? 1
+                              : (match.playoff_series_number ?? 1),
+                        })
+                      }
+                      aria-invalid={fieldHasError(issues, "playoff_stage") || undefined}
+                      className={`${inputClass} ${fieldHasError(issues, "playoff_stage") ? "border-red-400/70" : ""}`}
+                    >
+                      <option value="semifinals">Semifinals</option>
+                      <option value="finals">Finals</option>
+                    </select>
+                    <FieldIssues field="playoff_stage" issues={issues} />
+                  </div>
+                  <div className="text-sm font-semibold text-gray-200">
+                    <span>Series number</span>
+                    {playoffSeriesNumberLocked ? (
+                      <ReadOnlyControl label="Series number" locked value={1} />
+                    ) : (
                       <input
+                        id="playoff-series-number"
+                        aria-label="Series number"
                         type="number"
                         min={1}
+                        max={match.playoff_format === "four_team" ? 2 : 1}
                         step={1}
-                        value={numberValue(match.match_number)}
-                        disabled={previewLoading || commitLoading}
-                        onChange={(e) =>
-                          updateMatch({
-                            match_number: e.target.value ? Number(e.target.value) : undefined,
-                          })
-                        }
-                        required={!scrimmage}
-                        aria-required={scrimmage ? undefined : true}
-                        aria-invalid={fieldHasError(issues, "match_number") || undefined}
-                        className={`${inputClass} ${fieldHasError(issues, "match_number") ? "border-red-400/70" : ""}`}
-                      />
-                    </label>
-                    <FieldIssues field="match_number" issues={issues} />
-                    {fixtureOptions.length ? (
-                      <div className="mt-1 flex flex-wrap items-center gap-1 text-xs font-normal text-gray-300">
-                        {fixtureOptions.map(({ number, context }) => (
-                          <button
-                            key={number}
-                            type="button"
-                            disabled={previewLoading || commitLoading}
-                            className={`rounded border border-white/20 px-1.5 py-0.5 ${match.match_number === number ? "league-accent-text" : "hover:bg-white/10"}`}
-                            aria-pressed={match.match_number === number}
-                            onClick={() => updateMatch({ match_number: number })}
-                          >
-                            M{number}
-                            {context}
-                          </button>
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-                ) : (
-                  <>
-                    <div className="text-sm font-semibold text-gray-200">
-                      <span>Playoff format</span>
-                      {playoffContext?.format ? (
-                        <ReadOnlyControl
-                          invalid={fieldHasError(issues, "playoff_format")}
-                          label="Playoff format"
-                          locked
-                          value={
-                            playoffContext.format.code === "three_team"
-                              ? "3 teams (one semifinal)"
-                              : "4 teams (two semifinals)"
-                          }
-                        />
-                      ) : playoffContextStatus === "loading" ? (
-                        <ReadOnlyControl label="Playoff format" locked value="Loading…" />
-                      ) : (
-                        <div className="mt-2 rounded border border-amber-400/40 bg-amber-950/25 px-3 py-2 text-sm font-normal text-amber-100">
-                          Configure this division’s playoff format in Database Management before
-                          adding playoff matches.
-                        </div>
-                      )}
-                      <FieldIssues field="playoff_format" issues={issues} />
-                    </div>
-                    <div className="text-sm font-semibold text-gray-200">
-                      <span>Playoff stage</span>
-                      <select
-                        aria-label="Playoff stage"
-                        value={match.playoff_stage ?? "semifinals"}
+                        value={numberValue(match.playoff_series_number ?? 1)}
                         onChange={(event) =>
-                          updateMatch({
-                            playoff_stage: event.target.value as "semifinals" | "finals",
-                            playoff_series_number:
-                              event.target.value === "finals"
-                                ? 1
-                                : (match.playoff_series_number ?? 1),
-                          })
+                          updateMatch({ playoff_series_number: Number(event.target.value) })
                         }
-                        aria-invalid={fieldHasError(issues, "playoff_stage") || undefined}
-                        className={`${inputClass} ${fieldHasError(issues, "playoff_stage") ? "border-red-400/70" : ""}`}
-                      >
-                        <option value="semifinals">Semifinals</option>
-                        <option value="finals">Finals</option>
-                      </select>
-                      <FieldIssues field="playoff_stage" issues={issues} />
-                    </div>
-                    <div className="text-sm font-semibold text-gray-200">
-                      <span>Series number</span>
-                      {playoffSeriesNumberLocked ? (
-                        <ReadOnlyControl label="Series number" locked value={1} />
-                      ) : (
-                        <input
-                          id="playoff-series-number"
-                          aria-label="Series number"
-                          type="number"
-                          min={1}
-                          max={match.playoff_format === "four_team" ? 2 : 1}
-                          step={1}
-                          value={numberValue(match.playoff_series_number ?? 1)}
-                          onChange={(event) =>
-                            updateMatch({ playoff_series_number: Number(event.target.value) })
-                          }
-                          aria-invalid={fieldHasError(issues, "playoff_series_number") || undefined}
-                          className={`${inputClass} ${fieldHasError(issues, "playoff_series_number") ? "border-red-400/70" : ""}`}
-                        />
-                      )}
-                      <FieldIssues field="playoff_series_number" issues={issues} />
-                    </div>
-                    <div className="text-sm font-semibold text-gray-200">
-                      <span>Match in series</span>
-                      {selectedPlayoffSeries ? (
-                        <ReadOnlyControl
-                          invalid={fieldHasError(issues, "series_match_number")}
-                          label="Match in series"
-                          locked
-                          value={deterministicSeriesMatchNumber}
-                        />
-                      ) : (
-                        <ReadOnlyControl
-                          invalid={fieldHasError(issues, "series_match_number")}
-                          label="Match in series"
-                          value={1}
-                        />
-                      )}
-                      <FieldIssues field="series_match_number" issues={issues} />
-                    </div>
-                    <div className="text-sm font-semibold text-gray-200">
-                      <span>Best of</span>
-                      {selectedPlayoffSeries ? (
-                        <ReadOnlyControl
-                          invalid={fieldHasError(issues, "best_of")}
-                          label="Best of"
-                          locked
-                          value={selectedPlayoffSeries.best_of}
-                        />
-                      ) : (
-                        <input
-                          id="playoff-best-of"
-                          aria-label="Best of"
-                          type="number"
-                          min={1}
-                          step={2}
-                          value={numberValue(match.best_of ?? 3)}
-                          onChange={(event) => updateMatch({ best_of: Number(event.target.value) })}
-                          aria-invalid={fieldHasError(issues, "best_of") || undefined}
-                          className={`${inputClass} ${fieldHasError(issues, "best_of") ? "border-red-400/70" : ""}`}
-                        />
-                      )}
-                      <FieldIssues field="best_of" issues={issues} />
-                    </div>
-                  </>
-                )}
-              </>
-            )}{" "}
+                        aria-invalid={fieldHasError(issues, "playoff_series_number") || undefined}
+                        className={`${inputClass} ${fieldHasError(issues, "playoff_series_number") ? "border-red-400/70" : ""}`}
+                      />
+                    )}
+                    <FieldIssues field="playoff_series_number" issues={issues} />
+                  </div>
+                  <div className="text-sm font-semibold text-gray-200">
+                    <span>Match in series</span>
+                    {selectedPlayoffSeries ? (
+                      <ReadOnlyControl
+                        invalid={fieldHasError(issues, "series_match_number")}
+                        label="Match in series"
+                        locked
+                        value={deterministicSeriesMatchNumber}
+                      />
+                    ) : (
+                      <ReadOnlyControl
+                        invalid={fieldHasError(issues, "series_match_number")}
+                        label="Match in series"
+                        value={1}
+                      />
+                    )}
+                    <FieldIssues field="series_match_number" issues={issues} />
+                  </div>
+                  <div className="text-sm font-semibold text-gray-200">
+                    <span>Best of</span>
+                    {selectedPlayoffSeries ? (
+                      <ReadOnlyControl
+                        invalid={fieldHasError(issues, "best_of")}
+                        label="Best of"
+                        locked
+                        value={selectedPlayoffSeries.best_of}
+                      />
+                    ) : (
+                      <input
+                        id="playoff-best-of"
+                        aria-label="Best of"
+                        type="number"
+                        min={1}
+                        step={2}
+                        value={numberValue(match.best_of ?? 3)}
+                        onChange={(event) => updateMatch({ best_of: Number(event.target.value) })}
+                        aria-invalid={fieldHasError(issues, "best_of") || undefined}
+                        className={`${inputClass} ${fieldHasError(issues, "best_of") ? "border-red-400/70" : ""}`}
+                      />
+                    )}
+                    <FieldIssues field="best_of" issues={issues} />
+                  </div>
+                </>
+              ))}{" "}
             <div className="contents">
               {!specialResult ? (
                 <>
@@ -4284,20 +4532,19 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                 </div>
                 {!(editMatchId && commitResult) ? (
                   <button
-                    type={fixture ? "submit" : "button"}
-                    form={fixture ? "event-preview" : undefined}
+                    type="button"
                     disabled={
                       scrimmage ||
                       previewLoading ||
                       (Boolean(editMatchId) && !sourceFingerprint) ||
-                      (isEvent && (!tracksLoaded || !!selectionMessage)) ||
+                      eventBlocked ||
                       identityChecksPending ||
                       membershipStatus === "loading" ||
                       playoffContextStatus === "loading" ||
                       errorCount > 0 ||
                       Boolean(commitResult)
                     }
-                    onClick={fixture ? undefined : requestTablePreview}
+                    onClick={requestTablePreview}
                     className={reviewButtonClass}
                   >
                     {reviewButtonLabel}
@@ -4339,14 +4586,20 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
             </details>
           </section>
           {fixture && !selectionMessage && (
-            <TournamentActions
+            <TournamentDraft
               fixture={fixture}
               match={compiled}
-              admin={!!auth.session?.authenticated}
-              blocked={errorCount > 0 || identityChecksPending || !tracksLoaded}
+              done={!!commitResult || !!submissionReceipt}
+              reason={correctionReason}
+              onReasonChange={(value) => {
+                editorVersion.current += 1;
+                setPreviewLoading(false);
+                discardPreview();
+                setCorrectionReason(value);
+              }}
             />
           )}
-          {!fixture && !scrimmage && (tablePreview || previewError) && (
+          {!scrimmage && (tablePreview || previewError) && (
             <section
               ref={previewSection}
               className="mt-5 scroll-mt-4 rounded-lg border border-white/10 bg-zinc-950/85 p-4 shadow-2xl"
@@ -4394,6 +4647,29 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                   <p className="font-bold">{commitResult.message}</p>
                   <p className="mt-1 text-sm">
                     Match ID {commitResult.match_id} · {commitResult.archive_path}
+                    {fixture && (
+                      <>
+                        <a className="block underline" href={leaguePath("/json-editor")}>
+                          Reload draw and select next game
+                        </a>
+                        {commitResult.archive_status === "complete" && (
+                          <a
+                            className="block underline"
+                            href={leaguePath(
+                              `/json-editor?correct_result=${commitResult.match_id}`
+                            )}
+                          >
+                            Edit this match again
+                          </a>
+                        )}
+                        {auth.session?.authenticated &&
+                          commitResult.additions?.map((row) => (
+                            <span key={row.id} className="block">
+                              {row.summary}
+                            </span>
+                          ))}
+                      </>
+                    )}
                   </p>
                   {editMatchId ? (
                     <div className="mt-3 flex flex-wrap gap-2">
@@ -4431,9 +4707,9 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                     </p>
                     <p className="text-sm text-gray-400">
                       {auth.session?.authenticated
-                        ? editMatchId
+                        ? editMatchId || correctionApi
                           ? "Saving reruns validation, replaces only match-owned records in one transaction, and archives the previous source."
-                          : reviewSubmissionId
+                          : pendingReview
                             ? "Confirming reruns validation and commits the database before promoting the accepted archive object."
                             : "Upload this match now, or submit it to the review queue without changing analytics."
                         : "You can submit this cleaned JSON to the administrator review queue; it will not change analytics yet."}
@@ -4458,7 +4734,10 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                     >
                       Discard preview
                     </button>
-                    {auth.session?.authenticated && !reviewSubmissionId && !editMatchId ? (
+                    {auth.session?.authenticated &&
+                    !pendingReview &&
+                    !editMatchId &&
+                    !correctionApi ? (
                       <button
                         type="button"
                         disabled={
@@ -4490,9 +4769,9 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                           ? "Submitting..."
                           : "Uploading..."
                         : auth.session?.authenticated
-                          ? editMatchId
+                          ? editMatchId || correctionApi
                             ? "Save match changes"
-                            : reviewSubmissionId
+                            : pendingReview
                               ? "Accept reviewed match"
                               : "Confirm upload"
                           : "Submit for admin review"}
@@ -4562,7 +4841,7 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                 )}
               </div>
             </section>
-          ) : !fixture && !scrimmage ? (
+          ) : !scrimmage && (!fixture || !auth.session?.authenticated) ? (
             <section className="mt-5 border border-white/10 bg-zinc-950/85 p-4 text-sm text-gray-300">
               Public submissions enter the review queue only. Administrator sign-in is required to
               import matches or view database addition details.{" "}

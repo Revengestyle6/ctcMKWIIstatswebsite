@@ -1,4 +1,5 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
+import { draftMatchScorecard } from "../src/features/match-editor/draftMatchScorecard";
 
 test.use({ timezoneId: "America/Los_Angeles", locale: "en-US" });
 
@@ -411,6 +412,8 @@ test("event editor isolates slots across navigation and history", async ({ page 
       })
     ),
   });
+  const gamePicker = page.getByRole("combobox", { name: "Match number", exact: true });
+  await gamePicker.selectOption("P1");
   await expect(page.getByLabel("Match label, locked")).toHaveValue(
     "Group stage · T1 vs T2 · Match 1"
   );
@@ -420,6 +423,39 @@ test("event editor isolates slots across navigation and history", async ({ page 
       page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.includes("second")).length)
     )
     .toBe(1);
+  await page.goto("/json-editor?league=gsc&event=second");
+  const secondImport = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Upload JSON" }).click();
+  await (await secondImport).setFiles({
+    name: "replacement.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(
+      JSON.stringify({
+        format: "5v5",
+        teams: { T1: { players: {} }, T2: { players: {} } },
+        tracks: ["Replacement"],
+      })
+    ),
+  });
+  await expect(page.getByLabel("Race 1 track", { exact: true })).toHaveValue("Replacement");
+  page.once("dialog", async (dialog) => {
+    expect(dialog.message()).toContain("Uploaded track");
+    expect(dialog.message()).toContain("Replacement");
+    await dialog.accept();
+  });
+  await gamePicker.selectOption("P1");
+  await page.reload();
+  await expect(page.getByLabel("Race 1 track", { exact: true })).toHaveValue("Replacement");
+  const result = page.getByRole("combobox", { name: "Result entry", exact: true });
+  await result.selectOption("free_win");
+  await expect(preview).toContainText('"races_played": 0');
+  await expect(preview).toContainText('"total_score": 150');
+  await expect(preview).not.toContainText("Replacement");
+  await result.selectOption("mutual_tie");
+  await expect(preview).toContainText('"result_type": "mutual_tie"');
+  await expect(preview).not.toContainText('"total_score": 150');
+  await page.reload();
+  await expect(result).toHaveValue("mutual_tie");
   await expect(page.getByText("Review queue", { exact: true })).toHaveCount(0);
   const exit = page.getByRole("link", { name: "Exit tournament mode" });
   await expect(page.locator("header").getByRole("img", { name: "second" })).toHaveAttribute(
@@ -435,7 +471,28 @@ test("event editor isolates slots across navigation and history", async ({ page 
   await expect(page.getByText("Tournament team pool")).toHaveCount(0);
 });
 
-test("review editor keeps five GPs and submits only the previewed fixture", async ({ page }) => {
+const uploadActions = ["accept", "upload", "submit"] as const;
+for (const action of uploadActions) {
+  test(`tournament editor confirms ${action} only after reviewing all five GPs`, async ({
+    page,
+  }) => {
+    await reviewFixture(page, action);
+  });
+}
+
+async function reviewFixture(page: Page, action: (typeof uploadActions)[number]) {
+  const additions =
+    action === "accept"
+      ? [
+          {
+            type: "player",
+            key: "player:debut",
+            value: "Driver 0",
+            kind: "new_player_identity",
+            friend_code: "1234-5678-0000",
+          },
+        ]
+      : [];
   const identity = {
     host: "ctc",
     event: "playoffs",
@@ -467,15 +524,30 @@ test("review editor keeps five GPs and submits only the previewed fixture", asyn
       return [tag, { players, penalties: i }];
     })
   );
+  const submitted = {
+    teams,
+    tournament: identity,
+    tracks: Array(20).fill("Sample"),
+    format: "5v5",
+    races_played: 20,
+    match_label: "Cup Quarterfinal",
+  };
   await page.addInitScript(
-    (match) => sessionStorage.setItem("event-review:pending", JSON.stringify(match)),
+    ({ match, reviewing }) => {
+      if (reviewing) return;
+      const key = JSON.stringify(["event", match.tournament, null, [3, 8]]);
+      sessionStorage.setItem(key, JSON.stringify(match));
+    },
     {
-      teams,
-      tournament: identity,
-      tracks: Array(20).fill("Sample"),
-      format: "5v5",
-      races_played: 20,
-      match_label: "Cup Quarterfinal",
+      reviewing: action === "accept",
+      match: {
+        teams,
+        tournament: identity,
+        tracks: Array(20).fill("Sample"),
+        format: "5v5",
+        races_played: 20,
+        match_label: "Cup Quarterfinal",
+      },
     }
   );
   let preview: Record<string, unknown> | null = null;
@@ -537,26 +609,82 @@ test("review editor keeps five GPs and submits only the previewed fixture", asyn
         ),
       });
     if (path.endsWith("/track-search"))
-      return route.fulfill({ json: [{ track_id: 1, name: "Sample", league: "ctc", aliases: [] }] });
+      return route.fulfill({
+        json: [{ track_id: 1, name: "Sample", league: "ctc", aliases: [] }],
+      });
+    if (path.endsWith("/matches/new-entries"))
+      return route.fulfill({ json: { new_entries: additions } });
     if (path.endsWith("/matches/preview")) {
+      expect(route.request().postDataJSON().approved_new_entries).toEqual(
+        additions.map((entry) => entry.key)
+      );
       preview = route.request().postDataJSON().match;
-      return route.fulfill({ json: { preview: { fingerprint: "fixture-hash", warnings: [] } } });
+      return route.fulfill({
+        json: {
+          match: draftMatchScorecard(route.request().postDataJSON().match),
+          preview: {
+            fingerprint: "fixture-hash",
+            archive_path: "tournaments/9/result.json",
+            new_entries: [],
+          },
+        },
+      });
     }
     if (path.endsWith("/auth/session"))
       return route.fulfill({
-        json: { authenticated: true, admin: { role: "owner", admin_user_id: 1 } },
+        json:
+          action === "submit"
+            ? { authenticated: false }
+            : { authenticated: true, admin: { role: "owner", admin_user_id: 1 } },
       });
-    if (path.endsWith("/pending/accept")) {
+    if (path.endsWith("/review-submissions/pending"))
+      return route.fulfill({
+        json: {
+          match: submitted,
+          fingerprint: "submitted-hash",
+          status: "in_review",
+          claimed_by_admin_user_id: 1,
+        },
+      });
+    if (path === "/api/tournaments/ctc/playoffs/review-submissions") {
+      accepted =
+        action === "submit" &&
+        JSON.stringify(route.request().postDataJSON().match) === JSON.stringify(preview);
+      return route.fulfill({ json: { receipt: "queued", status: "pending" } });
+    }
+    const destination =
+      action === "accept" ? "review-submissions/pending/accept" : "matches/commit";
+    if (path === `/api/admin/tournaments/ctc/playoffs/${destination}`) {
+      if (action === "accept")
+        expect(route.request().postDataJSON().submitted_fingerprint).toBe("submitted-hash");
+      expect(route.request().postDataJSON().match).toEqual(preview);
+      expect(route.request().postDataJSON().approved_new_entries).toEqual(
+        additions.map((entry) => entry.key)
+      );
       accepted = route.request().postDataJSON().expected_preview_fingerprint === "fixture-hash";
-      return route.fulfill({ json: { archive_status: "complete" } });
+      return route.fulfill({
+        json: {
+          archive_status: "complete",
+          match_id: 8,
+          message: "Match uploaded.",
+          archive_path: "tournaments/9/result.json",
+          additions: [],
+        },
+      });
     }
     return route.fulfill({ json: [] });
   });
   await page.goto(
-    "/json-editor?league=ctc&event=playoffs&round=R1&pairing=Q-A&review_submission=pending"
+    `/json-editor?league=ctc&event=playoffs&round=R1&pairing=Q-A${action === "accept" ? "&review_submission=pending" : ""}`
   );
   const validation = page.getByRole("region", { name: "Validation" });
   await expect(validation).toContainText("0 errors / 0 warnings");
+  const entry = page.getByRole("combobox", { name: "Result entry", exact: true });
+  await entry.selectOption("mutual_tie");
+  await expect(validation).toContainText("Playoffs require a winner");
+  await entry.selectOption("free_win");
+  await expect(validation).not.toContainText("Playoffs require a winner");
+  await entry.selectOption("played");
   const track = page.getByLabel("Race 1 track", { exact: true });
   await track.fill("Unknown circuit");
   await expect(validation).toContainText("missing from the host track catalog");
@@ -566,7 +694,17 @@ test("review editor keeps five GPs and submits only the previewed fixture", asyn
   await track.fill("Sample");
   await expect(validation).toContainText("0 errors / 0 warnings");
   await page.locator("header").getByRole("button", { name: "Review & Upload" }).click();
-  await expect(page.getByText("Preview validated.", { exact: true })).toBeVisible();
+  if (additions.length) {
+    const popup = page.getByRole("dialog", { name: "Review New Database Entries" });
+    const proceed = popup.getByRole("button", { name: "Continue to preview" });
+    await expect(proceed).toBeDisabled();
+    expect(preview).toBeNull();
+    await popup.getByRole("button", { name: "Create player", exact: true }).click();
+    await proceed.click();
+  }
+  await expect(page.getByRole("heading", { name: "Match Table Preview" })).toBeVisible();
+  await expect(page.getByText("tournaments/9/result.json")).toBeVisible();
+  expect(accepted).toBe(false);
   expect(preview).toMatchObject({
     tournament: identity,
     races_played: 20,
@@ -586,9 +724,47 @@ test("review editor keeps five GPs and submits only the previewed fixture", asyn
     "teams.Red.players.1234-5678-0000.gp_scores",
     Array.from({ length: 5 }, () => [15, 15, 15, 15])
   );
-  await page.getByText("Accept result", { exact: true }).click();
+  const label = {
+    accept: "Accept reviewed match",
+    upload: "Confirm upload",
+    submit: "Submit for admin review",
+  }[action];
+  if (action === "submit") {
+    await page.getByLabel("Review Notes").fill("Edited after preview");
+    await expect(page.getByRole("heading", { name: "Match Table Preview" })).toHaveCount(0);
+    await page.locator("header").getByRole("button", { name: "Review & Upload" }).click();
+    await expect(page.getByRole("heading", { name: "Match Table Preview" })).toBeVisible();
+    expect(preview).toMatchObject({ review_notes: "Edited after preview" });
+  }
+  if (action === "upload") {
+    await entry.selectOption("free_win");
+    await page.getByRole("combobox", { name: "Free-win recipient" }).selectOption("Blue");
+    await expect(page.getByRole("heading", { name: "Match Table Preview" })).toHaveCount(0);
+    await page.locator("header").getByRole("button", { name: "Review & Upload" }).click();
+    await expect(page.getByRole("heading", { name: "Match Table Preview" })).toBeVisible();
+    expect(preview).toMatchObject({
+      result_type: "free_win",
+      races_played: 0,
+      tracks: [],
+      tournament: identity,
+      teams: { Red: { players: {}, total_score: 0 }, Blue: { players: {}, total_score: 150 } },
+    });
+    expect(preview).not.toHaveProperty("match_type");
+  }
+  const accept = page.getByRole("button", { name: label, exact: true });
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await accept.click();
+  expect(accepted).toBe(false);
+  page.once("dialog", (dialog) => dialog.accept());
+  await accept.click();
   await expect.poll(() => accepted).toBe(true);
-});
+  await expect(
+    page.getByText(
+      action === "submit" ? "Submitted for administrator review." : "Match uploaded.",
+      { exact: true }
+    )
+  ).toBeVisible();
+}
 
 test("published events reuse home, standings and schedule across mobile navigation and history", async ({
   page,

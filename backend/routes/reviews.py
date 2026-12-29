@@ -45,6 +45,7 @@ def _submit_for_review(*, admin_actor=None, route=None):
                 storage,
                 match_data,
                 route=route,
+                expected_preview_fingerprint=payload.get("expected_preview_fingerprint"),
                 original_filename=str(payload.get("original_filename") or "match.json"),
                 warnings_acknowledged=payload.get("warnings_acknowledged") is True,
                 network_identifier=request.remote_addr or "unknown",
@@ -297,21 +298,62 @@ def event_document(payload):
     return payload["match"]
 
 
+@reviews_api.post("/api/admin/tournaments/<host>/<slug>/review-submissions")
+@require_admin
+def admin_event_submit(host, slug):
+    return _submit_for_review(admin_actor=g.admin_actor, route=(host, slug))
+
+
 @reviews_api.post("/api/tournaments/<host>/<slug>/review-submissions")
 def event_submit(host, slug):
     return _submit_for_review(route=(host, slug))
 
 
-@reviews_api.post("/api/tournaments/<host>/<slug>/matches/preview")
-def event_preview(host, slug):
-    from review_queue import validate_submission
+def event_approvals(payload):
+    keys = payload.get("approved_new_entries") or []
+    if not isinstance(keys, list) or not all(isinstance(key, str) for key in keys):
+        raise ValueError("Supply a list of approved entries.")
+    return dict(approved=set(keys), requested=player_identity_links_from_payload(payload))
+
+
+@reviews_api.post("/api/tournaments/<host>/<slug>/matches/new-entries")
+def event_new_entries(host, slug):
+    from import_json_to_db import detect_player_entries
+    from tournament_setup import resolve
 
     try:
-        data = event_document(request.get_json())
-        with SessionLocal.begin() as session:
-            _, fingerprint, warnings = validate_submission(session, data, route=(host, slug))
+        payload = request.get_json()
+        data = event_document(payload)
+        identity = data.get("tournament")
+        if (
+            not isinstance(identity, dict)
+            or identity.get("host") != host
+            or identity.get("event") != slug
+        ):
+            raise ValueError("Tournament document and route must match.")
+        with SessionLocal() as session:
+            event = resolve(session, host, slug)
+            if identity.get("id") != event.tournament_id:
+                raise ValueError("Tournament document and route must match.")
+            entries = detect_player_entries(
+                session, data, player_identity_links_from_payload(payload), lookup_mkc_profiles=True
+            )
+            return jsonify(new_entries=entries)
+    except (ValueError, LookupError, TypeError, AttributeError) as error:
+        return jsonify(error=str(error)), 400
+
+
+@reviews_api.post("/api/tournaments/<host>/<slug>/matches/preview")
+def event_preview(host, slug):
+    from tournament_entry import preview_result
+
+    try:
+        payload = request.get_json()
+        with SessionLocal() as session:
             return jsonify(
-                match=data, preview=dict(fingerprint=fingerprint, new_entries=[], warnings=warnings)
+                preview_result(
+                    session, (host, slug), event_document(payload), **event_approvals(payload)
+                )
             )
     except (ValueError, LookupError, TypeError, AttributeError) as error:
         return jsonify(error=str(error)), 400
@@ -332,6 +374,8 @@ def event_commit(host, slug, submission_id=None):
             event_document(payload),
             payload.get("expected_preview_fingerprint"),
             submission_id,
+            submitted_fingerprint=payload.get("submitted_fingerprint"),
+            **event_approvals(payload),
         )
         return jsonify(result), status
     except (ValueError, LookupError, TypeError, AttributeError) as error:
@@ -345,7 +389,7 @@ def event_commit(host, slug, submission_id=None):
 @require_admin
 def event_correction(host, slug, match_id):
     from models import Match, SourceFile
-    from tournament_entry import accept_result, checked, correction_slot, correction_target
+    from tournament_entry import accept_result, correction_slot, correction_target, preview_result
     from tournament_setup import resolve
 
     try:
@@ -360,6 +404,7 @@ def event_correction(host, slug, match_id):
                 event_document(payload),
                 payload.get("expected_preview_fingerprint"),
                 correction=correction,
+                **event_approvals(payload),
             )
             return jsonify(result), status
         with SessionLocal.begin() as session:
@@ -381,25 +426,11 @@ def event_correction(host, slug, match_id):
                     slot=correction_slot(session, event, data["tournament"]),
                 )
             old, _ = correction_target(session, route, *correction)
-            document, entries, players = checked(session, route, event_document(payload), old)
-            from match_management import _delete_match_rows, _detach_match_references
-            from tournament_entry import store_result
-
-            with session.begin_nested() as trial:
-                _detach_match_references(session, match_id)
-                _delete_match_rows(session, old)
-                store_result(
-                    session,
-                    route,
-                    payload["match"],
-                    document,
-                    entries,
-                    players,
-                    dict(archive_status="pending"),
-                    match_id=match_id,
+            return jsonify(
+                preview_result(
+                    session, route, event_document(payload), old=old, **event_approvals(payload)
                 )
-                trial.rollback()
-            return jsonify(preview=dict(fingerprint=document.fingerprint, warnings=[]))
+            )
     except (ValueError, LookupError, TypeError, AttributeError) as error:
         return jsonify(error=str(error)), 400
 

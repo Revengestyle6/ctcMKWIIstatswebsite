@@ -66,6 +66,10 @@ def _ids(session, column, condition):
 
 def match_inventory(session, match_id: int, *, league_code=None) -> dict:
     match = load_league_match(session, match_id, league_code=league_code)
+    return _inventory(session, match, match_id)
+
+
+def _inventory(session, match, match_id):
     if match is None:
         raise LookupError("Match was not found.")
     source = session.get(SourceFile, match.source_file_id)

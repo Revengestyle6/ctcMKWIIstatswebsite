@@ -6,7 +6,12 @@ to ingestion; it never commits. HTTP request parsing belongs in ``routes.common`
 """
 
 from database_text import database_text_key
-from import_json_to_db import CREATE_PLAYER_IDENTITY, detect_new_entries
+from import_json_to_db import (
+    CREATE_PLAYER_IDENTITY,
+    detect_new_entries,
+    detect_player_entries,
+    is_missing_player_placeholder,
+)
 from models import Match, PlayerFriendCode
 from sqlalchemy import select
 
@@ -19,13 +24,18 @@ def unapproved_entries(
     requested_team_identity_resolutions=None,
     lookup_mkc_profiles=False,
 ):
-    new_entries = detect_new_entries(
-        session,
-        match_data,
-        player_identity_links=requested_player_identity_links,
-        team_identity_resolutions=requested_team_identity_resolutions,
-        lookup_mkc_profiles=lookup_mkc_profiles,
-    )
+    if "tournament" in match_data:
+        new_entries = detect_player_entries(
+            session, match_data, requested_player_identity_links, lookup_mkc_profiles
+        )
+    else:
+        new_entries = detect_new_entries(
+            session,
+            match_data,
+            player_identity_links=requested_player_identity_links,
+            team_identity_resolutions=requested_team_identity_resolutions,
+            lookup_mkc_profiles=lookup_mkc_profiles,
+        )
     unapproved = [
         entry
         for entry in new_entries
@@ -58,7 +68,8 @@ def unapproved_entries(
     friend_codes = [
         friend_code
         for team_data in (match_data.get("teams") or {}).values()
-        for friend_code in (team_data.get("players") or {})
+        for friend_code, person in (team_data.get("players") or {}).items()
+        if not match_data.get("tournament") or not is_missing_player_placeholder(person)
     ]
     existing_links = {
         row.friend_code: row.player_id

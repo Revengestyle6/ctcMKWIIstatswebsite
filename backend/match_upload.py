@@ -128,11 +128,11 @@ def validate_committable_match(match_data: dict[str, Any]) -> None:
     validate_race_payload(match_data, errors)
 
 
-def validate_race_payload(match_data, errors=None):
+def validate_race_payload(match_data, errors=None, *, tournament=False):
     """Shared race/result checks after the caller validates competition ownership."""
     errors = [] if errors is None else errors
     try:
-        kind = validate_result_metadata(match_data)
+        kind = validate_result_metadata(match_data, tournament=tournament)
     except ValueError as error:
         errors.append(str(error))
         kind = "played"
@@ -159,12 +159,16 @@ def validate_race_payload(match_data, errors=None):
         and len(teams) != 2
     ):
         errors.append("A team-format match must contain exactly two teams.")
+    if tournament:
+        from import_json_to_db import is_missing_player_placeholder
     friend_codes = set()
     positions_by_race: list[set[int]] = [set() for _ in tracks]
     for team_tag, team_data in teams.items():
         if not str(team_tag).strip():
             errors.append("Every team needs a tag.")
         for friend_code, player_data in (team_data.get("players") or {}).items():
+            if tournament and is_missing_player_placeholder(player_data):
+                continue
             if not re.fullmatch(r"\d{4}-\d{4}-\d{4}", friend_code):
                 errors.append(f"Invalid friend code: {friend_code}.")
             if friend_code in friend_codes:

@@ -25,7 +25,7 @@ def validate_submission(session, match_data: dict, *, route=None) -> tuple[bytes
     if route:
         from tournament_entry import checked
 
-        _, _, players = checked(session, route, match_data)
+        checked(session, route, match_data)
     else:
         validate_committable_match(match_data)
     content = canonical_json_bytes(match_data)
@@ -35,12 +35,9 @@ def validate_submission(session, match_data: dict, *, route=None) -> tuple[bytes
 
     warnings = []
     if route:
-        new_entries = []
-        for tag, team in match_data["teams"].items():
-            for code in team["players"]:
-                if players[code] is None:
-                    new_entries.append(code)
-                    warnings.append(f"Accepting this match registers {code} for {tag}.")
+        from import_json_to_db import detect_player_entries
+
+        new_entries = detect_player_entries(session, match_data)
     else:
         new_entries = detect_new_entries(session, match_data, validate_regular_number=True)
     if new_entries:
@@ -106,8 +103,11 @@ def create_submission(
     network_identifier: str,
     enforce_network_rate_limit: bool = True,
     route=None,
+    expected_preview_fingerprint=None,
 ) -> ReviewSubmission:
     content, fingerprint, warnings = validate_submission(session, match_data, route=route)
+    if expected_preview_fingerprint is not None and fingerprint != expected_preview_fingerprint:
+        raise ValueError("Preview the current document before submitting for review.")
     if warnings and not warnings_acknowledged:
         raise RuntimeError(json.dumps({"warnings": warnings}, ensure_ascii=False))
     duplicate = session.scalar(

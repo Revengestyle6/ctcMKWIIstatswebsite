@@ -466,14 +466,71 @@ export function validation(
     if (!match.division) issues.push({ level: "error", message: "Division is missing." });
   }
   if (event) {
-    if (match.format !== "5v5" || isSpecial || match.score_source === "unaccounted")
-      issues.push({ level: "error", message: "Tournament matches require full 5v5 race results." });
-    if (races.length === 0)
+    if (match.format !== "5v5" || match.score_source === "unaccounted")
+      issues.push({ level: "error", message: "Use 5v5 tournament format." });
+    if (
+      Object.keys(match).some(
+        (key) =>
+          [
+            "league",
+            "season",
+            "division",
+            "match_type",
+            "match_number",
+            "playoff_format",
+            "playoff_stage",
+            "entry_mode",
+            "series_match_number",
+            "playoff_series_number",
+            "best_of",
+            "score_source",
+            "pairing_id",
+            "season_id",
+            "division_id",
+            "league_id",
+            "tournament_id",
+            "playoff_series_id",
+            "scrimmage_track_pool",
+            "week",
+          ].includes(key) && match[key] !== undefined
+      )
+    )
+      issues.push({
+        level: "error",
+        message: "Remove league, weekly and series metadata from the event document.",
+      });
+    if (
+      event.round !== "round_robin" &&
+      !isSpecial &&
+      Object.values(compiledMatch.teams ?? {}).some(
+        (team) => !Number.isSafeInteger(team.total_score)
+      )
+    )
+      issues.push({ level: "error", message: "Check playoff team totals and penalties." });
+    if (event.round !== "round_robin") {
+      const scores = Object.values(compiledMatch.teams ?? {}).map((side) => side.total_score);
+      if (match.result_type === "mutual_tie" || (scores.length === 2 && scores[0] === scores[1]))
+        issues.push({
+          level: "error",
+          field: "teams",
+          message:
+            "Playoffs require a winner. Check both team totals after penalties or select a free win.",
+        });
+    }
+    if (!isSpecial && races.length === 0)
       issues.push({ level: "error", message: "Include at least one played race." });
     if (Object.keys(match.teams ?? {}).length !== 2)
       issues.push({ level: "error", message: "Enter two teams." });
     for (const [key, team] of Object.entries(match.teams ?? {})) {
       const tag = teamTag(key, team);
+      if (
+        !isSpecial &&
+        (!Number.isSafeInteger(team.penalties ?? 0) || Number(team.penalties ?? 0) < 0)
+      )
+        issues.push({
+          level: "error",
+          message: `${tag || key}: enter a non-negative integer team penalty.`,
+        });
       const side = teamScopes.find((t) => t.clan_tag === tag);
       if (!tag) continue;
       if (!side) {
@@ -728,6 +785,14 @@ export function validation(
   });
   players.forEach(({ playerKey, friendCode, player }) => {
     const name = player.lounge_name || player.mii_name || friendCode;
+    if (
+      event &&
+      (!Number.isSafeInteger(player.penalties ?? 0) || Number(player.penalties ?? 0) < 0)
+    )
+      issues.push({
+        level: "error",
+        message: `${name}: enter a non-negative integer player penalty.`,
+      });
     const identity = scrimmage ? undefined : identities[playerKey];
     if (!scrimmage && !validFriendCode(friendCode))
       issues.push({
@@ -872,7 +937,10 @@ export function validation(
           level: "error",
           message: `${label} has ${assigned.length} placements for a ${race.roomSize}-player room. Disconnection and missing-player awards do not occupy placement slots.`,
         });
-      const keys = assigned.map((placement) => placement?.playerKey);
+      const keys = [
+        ...assigned.map((placement) => placement?.playerKey),
+        ...race.unplacedResults.map((result) => result.playerKey),
+      ];
       if (new Set(keys).size !== keys.length)
         issues.push({ level: "error", message: `${label} contains a player more than once.` });
       if (assigned.some((placement) => !placement?.role))
@@ -882,7 +950,7 @@ export function validation(
         const name = player
           ? player.player.lounge_name || player.player.mii_name || player.friendCode
           : result.playerKey;
-        if (!Number.isFinite(result.score) || result.score < 0 || result.score > 15)
+        if (!Number.isInteger(result.score) || result.score < 0 || result.score > 15)
           issues.push({
             level: "error",
             message: `${label} has an invalid disconnected-player score for ${name}.`,
@@ -902,7 +970,7 @@ export function validation(
             level: "error",
             message: `${label} assigns missing-player points to an unknown team.`,
           });
-        if (!Number.isFinite(result.score) || result.score < 0)
+        if (!Number.isSafeInteger(result.score) || result.score < 0)
           issues.push({
             level: "error",
             message: `${label} has an invalid missing-player score for ${tag}.`,

@@ -225,7 +225,7 @@ def construct(ids, params):
     return config, series, byes, missing
 
 
-def rank_groups(entries, fixtures, results, config):
+def rank_groups(entries, fixtures, results, config, kinds=None):
     records = {entry.team_season_entry_id: _empty_record(entry, None, None) for entry in entries}
     lookup = {entry.team_season_entry_id: entry for entry in entries}
     matches = []
@@ -241,7 +241,7 @@ def rank_groups(entries, fixtures, results, config):
             (lookup[a], lookup[b]),
             {a: left, b: right},
             False,
-            "played",
+            (kinds or {}).get(game["key"], "played"),
             points=(rules["win"], rules["draw"], rules["bonus"], rules["threshold"]),
         )
         matches.append(
@@ -520,12 +520,18 @@ def plan(
     recorded = recorded or {}
     fields(recorded, keys)
     results = dict(fields(results, keys))
+    kinds = {}
     for game in fixtures:
         if game["key"] in recorded and game["key"] not in results:
+            kinds[game["key"]] = getattr(recorded[game["key"]][1], "kind", "played")
             results[game["key"]] = orient(recorded[game["key"]], [game["home"], game["away"]])
         if game["key"] in results:
             validate_scores(results[game["key"]])
-    table = rank_groups(entries, fixtures, results, config) if config["mode"] != "playoffs" else []
+    table = (
+        rank_groups(entries, fixtures, results, config, kinds)
+        if config["mode"] != "playoffs"
+        else []
+    )
     complete = not missing and all(results.get(g["key"]) for g in fixtures)
     q = config["qualifiers"]
     seeds = confirmed or []
@@ -607,7 +613,7 @@ def entry_slots(view):
     return slots
 
 
-def validate_entry(view, identity, teams, race_count, final_scores):
+def validate_entry(view, identity, teams, race_count, final_scores, kind="played"):
     """Check slot identity and post-penalty totals against an official projection."""
     if (
         view.get("simulation")
@@ -634,6 +640,10 @@ def validate_entry(view, identity, teams, race_count, final_scores):
     if teams != slot["teams"] or any(type(team) is not int for team in teams):
         raise ValueError("Use the scheduled participants in draw order.")
     playoff = slot["round"] != GROUP
-    if type(race_count) is not int or race_count < 1:
+    if kind not in ("played", "free_win", "mutual_tie"):
+        raise ValueError("Choose a published result type.")
+    if kind != "played" and (type(race_count) is not int or race_count != 0):
+        raise ValueError("Use zero races for an administrative decision.")
+    if kind == "played" and (type(race_count) is not int or race_count < 1):
         raise ValueError("Include at least one played race.")
     validate_scores([final_scores], playoff=playoff)

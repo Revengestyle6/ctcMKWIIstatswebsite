@@ -26,6 +26,12 @@ def pairing_key(row):
     return row.home_source["key"]
 
 
+class RecordedScores(dict):
+    """Keep the result kind with the two entry-keyed scores during projection."""
+
+    kind = "played"
+
+
 def accepted(session, event, pairings):
     """One result read for the complete draw, in recorded participant order."""
     rows = session.execute(
@@ -43,14 +49,15 @@ def accepted(session, event, pairings):
         .order_by(Match.match_id, MatchTeam.match_team_id)
     )
     by_id = {row.pairing_id: pairing_key(row) for row in pairings}
-    grouped = defaultdict(lambda: defaultdict(dict))
+    grouped = defaultdict(lambda: defaultdict(RecordedScores))
     for pair_id, match_id, sequence, team, score, status, kind in rows:
-        if status != "imported" or kind != "played" or score is None or pair_id not in by_id:
+        if status != "imported" or score is None or pair_id not in by_id:
             raise ValueError(f"Review match {match_id} before constructing the next round.")
         key = by_id[pair_id]
         sides = grouped[key][sequence or 1]
         if team in sides:
             raise ValueError(f"Duplicate participant for {key}.")
+        sides.kind = kind
         sides[team] = score
     return grouped
 
@@ -204,9 +211,16 @@ def build(session, host, slug, data=None, *, before_slot=None):
         else:
             del played[key]
         # The full dependency graph is rechecked after writing the replacement.
+        current = next(row for row in pairs if pairing_key(row) == key)
         for row in pairs:
-            if row.stage != GROUP and row.home_source["key"] != key:
-                played.pop(row.home_source["key"], None)
+            if row.stage == GROUP or pairing_key(row) == key:
+                continue
+            if (
+                current.stage == GROUP
+                or row.round_number > current.round_number
+                or (row.stage == "placement" and current.stage != "placement")
+            ):
+                played.pop(pairing_key(row), None)
     if action == "reopen":
         if set(data) - {"revision", "action", "reason"} or len(str(data.get("reason", ""))) > 1000:
             raise ValueError("Send the current revision and a concise reason.")

@@ -713,6 +713,40 @@ class TournamentIsolation(unittest.TestCase):
                     summary["leaderboard"][0]["team_races"], 84 if scope == public else match_races
                 )
             self.assertEqual(baseline(), prior)
+            # Use the unseeded second host so the awards also exercise real group rankings.
+            outstanding = [
+                g
+                for g in client.get(other_public + "/entry").json["slots"]
+                if not g["blocked"] and g["round"] == "round_robin"
+            ]
+            for game, kind, outcome in zip(
+                outstanding, ["mutual_tie", "free_win", "free_win"], [(0, 0), (150, 0), (0, 150)]
+            ):
+                award = self.scorecard(other_catalog, game, 0)
+                award["result_type"] = kind
+                for (tag, side), score in zip(award["teams"].items(), outcome):
+                    side.update(players={}, total_score=score)
+                    if score:
+                        award["free_win_winner"] = tag
+                preview = client.post(other_public + "/matches/preview", json=dict(match=award))
+                self.assertEqual(preview.status_code, 200, preview.data)
+                response = client.post(
+                    gsc_path + "/matches/commit",
+                    headers=headers,
+                    json=dict(
+                        match=award,
+                        expected_preview_fingerprint=preview.json["preview"]["fingerprint"],
+                    ),
+                )
+                self.assertEqual(response.status_code, 200, response.data)
+                snapshot = client.get(other_public).json
+                row = next(g for g in snapshot["matches"] if g["id"] == response.json["match_id"])
+                self.assertEqual(row["result_type"], kind)
+                self.assertEqual(row["count"], 0)
+                if kind == "mutual_tie":
+                    self.assertEqual(sum(row["standings"].values()), 0)
+                self.assertEqual(len(client.get(other_public + "/stats").json["races"]), 7)
+            self.assertGreaterEqual(len(outstanding), 3)
 
         with db.SessionLocal() as session:
             self.assertIn("A", session.scalars(select(TeamSeasonEntry.clan_tag)).all())
@@ -816,8 +850,13 @@ class TournamentIsolation(unittest.TestCase):
             resolve(session, "gsc", "cup")
             self.assertEqual(session.scalar(select(Match.match_id)), game.match_id)
 
-    def exercise_entry(self, db, client, headers, event_path, folder):
+    @patch("import_json_to_db.lookup_mkc_player", return_value={"status": "not_found"})
+    def exercise_entry(self, db, client, headers, event_path, folder, _profile_lookup):
+        from copy import deepcopy
+
         from archive_storage import LocalArchiveStorage
+        from models import PlayerFriendCode
+        from tournament_setup import resolve
 
         public = event_path.replace("/admin", "")
         catalog = client.get(public + "/entry").get_json()
@@ -825,13 +864,134 @@ class TournamentIsolation(unittest.TestCase):
         doc = self.scorecard(catalog, slot, 16)
         identity = doc["tournament"]
         # Roster status is managed outside the tournament uploader.
-        from models import PlayerSeasonEntry
 
         with db.SessionLocal.begin() as session:
+            resolve(session, identity["host"], identity["event"])
             session.query(PlayerSeasonEntry).filter_by(tournament_id=identity["id"]).update(
                 {"roster_active": False}
             )
-        for overtime in (1, 7, 16, 20):
+        # Switching teams with a known friend code is not an identity addition.
+
+        switched = deepcopy(doc)
+        left, right = [team["players"] for team in switched["teams"].values()]
+        left_code, right_code = next(iter(left)), next(iter(right))
+        left[right_code] = left.pop(left_code)
+        right[left_code] = right.pop(right_code)
+        check = client.post(public + "/matches/new-entries", json=dict(match=switched))
+        self.assertEqual(check.json, {"new_entries": []})
+        trial = client.post(public + "/matches/preview", json=dict(match=switched))
+        self.assertEqual(trial.status_code, 200, trial.data)
+        self.assertEqual(len(trial.json["match"]["tracks"]), 16)
+        with db.SessionLocal() as session:
+            resolve(session, identity["host"], identity["event"])
+            self.assertEqual(
+                session.query(PlayerSeasonEntry).filter_by(tournament_id=identity["id"]).count(), 40
+            )
+        # A new code can be approved as a link to a player already on this team.
+
+        linked = deepcopy(doc)
+        side = next(iter(linked["teams"].values()))["players"]
+        alternate = "4321-9876-0001"
+        side[alternate] = side.pop(left_code)
+        driver = next(row for row in slot["roster"] if row["code"] == left_code)
+        request_body = dict(match=linked, player_identity_links={alternate: driver["player_id"]})
+        proposal = client.post(public + "/matches/new-entries", json=request_body)
+        self.assertEqual(proposal.status_code, 200, proposal.data)
+        (link,) = proposal.json["new_entries"]
+        self.assertEqual(link["kind"], "existing_player_new_friend_code")
+        request_body["approved_new_entries"] = [link["key"]]
+        trial = client.post(public + "/matches/preview", json=request_body)
+        self.assertEqual(trial.status_code, 200, trial.data)
+        with db.SessionLocal() as session:
+            self.assertIsNone(
+                session.scalar(select(PlayerFriendCode).filter_by(friend_code=alternate))
+            )
+        # A wrong total, GP or schedule must fail before importing any rows.
+        for invalid in (
+            dict(scheduled_start="2000-01-01T00:00:00Z"),
+            dict(free_win_winner="unexpected"),
+        ):
+            self.assertEqual(
+                client.post(
+                    public + "/matches/preview", json=dict(match=doc | invalid)
+                ).status_code,
+                400,
+            )
+        tied = self.scorecard(catalog, slot, 0)
+        for side in tied["teams"].values():
+            side.update(players={}, total_score=0)
+        tied["result_type"] = "mutual_tie"
+        self.assertEqual(
+            client.post(public + "/matches/preview", json=dict(match=tied)).status_code, 400
+        )
+        for winner in slot["teams"]:
+            award = self.scorecard(catalog, slot, 0)
+            for key, side in award["teams"].items():
+                side["players"] = {}
+                if next(t for t in catalog["teams"] if t["id"] == winner)["tag"] == key:
+                    side["total_score"] = 150
+                    award["free_win_winner"] = key
+            award["result_type"] = "free_win"
+            response = client.post(public + "/matches/preview", json=dict(match=award))
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertEqual(response.json["match"]["tracks"], [])
+            self.assertEqual(response.json["match"]["result_type"], "free_win")
+            bad = deepcopy(award)
+            bad["teams"][award["free_win_winner"]]["missing_player_scores"] = [3]
+            self.assertEqual(
+                client.post(public + "/matches/preview", json=dict(match=bad)).status_code, 400
+            )
+        from tournament_entry import ROOM_POINTS
+
+        partial = self.scorecard(catalog, slot, 7)
+        side = list(partial["teams"].values())[1]
+        # Named disconnect, absent substitute and team award are separate facts.
+        for team in partial["teams"].values():
+            for person in team["players"].values():
+                position = person["race_positions"][0]
+                person["race_scores"][0] = ROOM_POINTS[9][position - 1] if position < 10 else 3
+                if position == 10:
+                    person["race_positions"][0] = None
+                person["total_score"] = sum(person["race_scores"])
+            team["total_score"] = sum(person["total_score"] for person in team["players"].values())
+        side["missing_player_results"] = [dict(race_number=1, score=3, reason="short_roster")]
+        side["missing_player_scores"] = [3] + [None] * 6
+        side["total_score"] += 3
+        partial_preview = client.post(public + "/matches/preview", json=dict(match=partial))
+        self.assertEqual(partial_preview.status_code, 200, partial_preview.data)
+        for legacy_only in ("missing_player_results", "missing_player_scores"):
+            legacy = deepcopy(partial)
+            del list(legacy["teams"].values())[1][legacy_only]
+            response = client.post(public + "/matches/preview", json=dict(match=legacy))
+            self.assertEqual(response.status_code, 200, response.data)
+        # A null/null bench race is distinct from an unplaced result worth three.
+        first = next(iter(partial["teams"].values()))
+        lead = next(iter(first["players"].values()))
+        replacement = deepcopy(lead)
+        for racer, empty in ((lead, {5, 6}), (replacement, set(range(5)))):
+            for i in empty:
+                for field in ("race_scores", "race_positions", "race_roles"):
+                    racer[field][i] = None
+            racer["gp_scores"] = [racer["race_scores"][:4], racer["race_scores"][4:]]
+            racer["total_score"] = sum(s or 0 for s in racer["race_scores"])
+        with db.SessionLocal() as session:
+            resolve(session, identity["host"], identity["event"])
+            substitute = session.scalar(
+                select(PlayerFriendCode.friend_code)
+                .join(PlayerSeasonEntry, PlayerSeasonEntry.player_id == PlayerFriendCode.player_id)
+                .where(
+                    PlayerSeasonEntry.tournament_id == identity["id"],
+                    PlayerSeasonEntry.team_season_entry_id.not_in(slot["teams"]),
+                )
+            )
+        first["players"][substitute] = replacement
+        short = client.post(public + "/matches/preview", json=dict(match=partial))
+        self.assertEqual(short.status_code, 200, short.data)
+        side["total_score"] += 3
+        self.assertEqual(
+            client.post(public + "/matches/preview", json=dict(match=partial)).status_code, 400
+        )
+        for overtime in (1, 7, 12, 16, 20):
             extended = self.scorecard(catalog, slot, overtime)
             self.assertEqual(
                 client.post(public + "/matches/preview", json=dict(match=extended)).status_code, 200
@@ -887,18 +1047,46 @@ class TournamentIsolation(unittest.TestCase):
         racers[debut] = racers.pop(next(iter(racers))) | {"table_name": "Debut"}
         for number in (1, 2):
             identity["number"] = number
-            preview = client.post(public + "/matches/preview", json=dict(match=doc))
+            preflight = client.post(public + "/matches/new-entries", json=dict(match=doc))
+            self.assertEqual(preflight.status_code, 200, preflight.data)
+            additions = preflight.json["new_entries"]
+            self.assertEqual([e["friend_code"] for e in additions], [debut] if number == 1 else [])
+            if number == 1:
+                denied = client.post(public + "/matches/preview", json=dict(match=doc))
+                self.assertEqual(denied.status_code, 400)
+            payload = dict(match=doc, approved_new_entries=[e["key"] for e in additions])
+            preview = client.post(public + "/matches/preview", json=payload)
             self.assertEqual(preview.status_code, 200, preview.data)
-            self.assertEqual(debut in str(preview.json["preview"]["warnings"]), number == 1)
-            payload = dict(
-                match=doc, expected_preview_fingerprint=preview.json["preview"]["fingerprint"]
+            self.assertEqual(len(preview.json["match"]["tracks"]), 16)
+            payload["expected_preview_fingerprint"] = preview.json["preview"]["fingerprint"]
+            outdated = client.post(
+                public + "/review-submissions",
+                json=payload
+                | {
+                    "match": doc | dict(review_notes="Changed since preview"),
+                    "warnings_acknowledged": True,
+                },
             )
+            self.assertEqual(outdated.status_code, 400)
             queue = client.post(
-                public + "/review-submissions", json=dict(match=doc, warnings_acknowledged=True)
+                public + "/review-submissions",
+                json=dict(
+                    match=doc,
+                    warnings_acknowledged=True,
+                    expected_preview_fingerprint=payload["expected_preview_fingerprint"],
+                ),
             )
             self.assertEqual(queue.status_code, 202, queue.data)
             url = event_path + "/review-submissions/" + queue.json["receipt"] + "/accept"
             if number == 1:
+                stale = client.post(
+                    url, json=payload | dict(submitted_fingerprint="wrong"), headers=headers
+                )
+                self.assertEqual(stale.status_code, 400)
+                unapproved = client.post(
+                    url, json=payload | {"approved_new_entries": []}, headers=headers
+                )
+                self.assertEqual(unapproved.status_code, 400, unapproved.data)
                 from concurrent.futures import ThreadPoolExecutor
                 from threading import Barrier
 
@@ -935,6 +1123,10 @@ class TournamentIsolation(unittest.TestCase):
         )
         preview = client.post(url + "/preview", json=payload, headers=headers)
         self.assertEqual(preview.status_code, 200, preview.data)
+        self.assertEqual(
+            preview.json["preview"]["expected_source_fingerprint"], original["fingerprint"]
+        )
+        self.assertTrue(preview.json["preview"]["edit_summary"]["changes"])
         payload["expected_preview_fingerprint"] = preview.json["preview"]["fingerprint"]
         from phase3_maintenance import repair_accepted_archives
         from routes.reviews import get_archive_storage
@@ -1083,6 +1275,47 @@ class TournamentIsolation(unittest.TestCase):
             ],
             2,
         )
+        # Change a played semifinal to an award, preserving game identity and the actual winner.
+        endpoint = (
+            event_path
+            + "/matches/"
+            + str(
+                next(
+                    row["id"]
+                    for row in client.get(public).json["matches"]
+                    if row["key"] == semi["key"]
+                )
+            )
+        )
+        accepted_source = client.get(endpoint, headers=headers).json
+        replacement = self.scorecard(next_view, semi, 0)
+        replacement["result_type"] = "free_win"
+        for index, (tag, side) in enumerate(replacement["teams"].items()):
+            side.update(players={}, total_score=150 if index == 0 else 0)
+            if not index:
+                replacement["free_win_winner"] = tag
+        replacement["tournament"] = accepted_source["match"]["tournament"]
+
+        def replace(data):
+            current = client.get(endpoint, headers=headers).json
+            changes = dict(
+                match=data,
+                reason="Apply the adjudication",
+                expected_source_fingerprint=current["fingerprint"],
+            )
+            preview = client.post(endpoint + "/preview", json=changes, headers=headers)
+            self.assertEqual(preview.status_code, 200, preview.data)
+            changes["expected_preview_fingerprint"] = preview.json["preview"]["fingerprint"]
+            applied = client.patch(endpoint, json=changes, headers=headers)
+            self.assertEqual(applied.status_code, 200, applied.data)
+
+        replace(replacement)
+        self.assertEqual(client.get(endpoint, headers=headers).json["detail"]["tracks"], [])
+        self.assertEqual(
+            client.get(endpoint, headers=headers).json["detail"]["result_type"], "free_win"
+        )
+        replace(accepted_source["match"] | dict(review_notes="Reinstated races"))
+        replace(replacement | dict(review_notes="Award confirmed"))
         storage = LocalArchiveStorage(Path(folder))
         from models import MatchPlayer, RacePlayerResult
         from sqlalchemy import func
@@ -1106,8 +1339,8 @@ class TournamentIsolation(unittest.TestCase):
                 ).all()
 
         aggregate = totals(db.SessionLocal)
-        self.assertEqual(sum(row[1] for row in aggregate), (28 * 12 + 32 + 20 + 36) * 10)
-        self.assertEqual(sum(row[2] for row in aggregate), (28 * 12 + 32 + 20 + 36) * 61)
+        self.assertEqual(sum(row[1] for row in aggregate), (28 * 12 + 32 + 20 + 24) * 10)
+        self.assertEqual(sum(row[2] for row in aggregate), (28 * 12 + 32 + 20 + 24) * 61)
         with db.SessionLocal.begin() as session:
             bundle = export_event(session, *route, storage, None)
         Base.metadata.drop_all(target.engine)
@@ -1131,7 +1364,15 @@ class TournamentIsolation(unittest.TestCase):
             self.assertEqual(
                 restored["results"][slot["key"]][0], list(s["total_score"] for s in sides.values())
             )
-            self.assertEqual(len(session.scalars(select(Race)).all()), 28 * 12 + 32 + 20 + 36)
+            self.assertEqual(len(session.scalars(select(Race)).all()), 28 * 12 + 32 + 20 + 24)
+            self.assertEqual(
+                session.scalar(
+                    select(Match.result_type).where(
+                        Match.match_id == int(endpoint.rsplit("/", 1)[1])
+                    )
+                ),
+                "free_win",
+            )
             self.assertEqual(len(restored["teams"]), 8)
             from models import AdminAuditLog
 
@@ -1142,7 +1383,7 @@ class TournamentIsolation(unittest.TestCase):
                     )
                 )
             )
-            self.assertEqual(len(session.scalars(select(SourceFile)).all()), 36)
+            self.assertEqual(len(session.scalars(select(SourceFile)).all()), 39)
             self.assertFalse(session.scalar(select(Match).where(Match.season_id.is_not(None))))
 
         self.assertEqual(aggregate, totals(target.SessionLocal))

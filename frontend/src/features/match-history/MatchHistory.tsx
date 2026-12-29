@@ -95,7 +95,7 @@ export default function MatchHistory(): React.JSX.Element {
               {
                 match_id: game.id,
                 match_type: series ? "playoff" : "regular",
-                result_type: "played",
+                result_type: game.result_type ?? "played",
                 match_number:
                   tournament.fixtures.find((f) => f.key === game.key)?.meeting ?? game.number,
                 playoff_series_id: null,
