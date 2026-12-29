@@ -587,7 +587,8 @@ class Match(Base):
             "result_type IN ('played', 'free_win', 'mutual_tie')", name="ck_match_result_type"
         ),
         CheckConstraint(
-            "(result_type = 'played') OR (match_type = 'regular' AND races_played = 0)",
+            "(result_type = 'played') OR (races_played = 0 AND "
+            "(match_type = 'regular' OR (tournament_id IS NOT NULL AND result_type = 'free_win')))",
             name="ck_match_special_result",
         ),
         CheckConstraint(

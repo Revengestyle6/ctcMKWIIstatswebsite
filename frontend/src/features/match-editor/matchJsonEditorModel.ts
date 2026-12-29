@@ -323,7 +323,11 @@ export function allPlayers(
 }
 
 export function racesFromMatch(match: MatchJson): RaceDraft[] {
-  if (match.score_source === "unaccounted") return [];
+  if (
+    match.score_source === "unaccounted" ||
+    (match.tournament && (match.result_type === "free_win" || match.result_type === "mutual_tie"))
+  )
+    return [];
   const count = match.races_played ?? match.tracks?.length ?? 12;
   const players = allPlayers(match);
   const fallbackRoom = expectedRoomSize(match.format);
@@ -348,6 +352,14 @@ export function racesFromMatch(match: MatchJson): RaceDraft[] {
     players.forEach(({ playerKey, teamKey, player }) => {
       const position = player.race_positions?.[raceIndex];
       const score = player.race_scores?.[raceIndex];
+      if (
+        match.tournament &&
+        position != null &&
+        (!Number.isInteger(position) || position < 1 || position > 12 || byPosition.has(position))
+      )
+        throw new Error(
+          `Race ${raceIndex + 1}: invalid or repeated position ${position}. Check ${teamKey} ${playerKey}.`
+        );
       if (typeof position === "number" && position > 0 && !byPosition.has(position)) {
         const rawRole = player.race_roles?.[raceIndex];
         const role: RaceRole =
@@ -359,7 +371,9 @@ export function racesFromMatch(match: MatchJson): RaceDraft[] {
       if (
         (position === null || position === undefined) &&
         typeof score === "number" &&
-        score !== 0
+        (score !== 0 ||
+          (!!match.tournament &&
+            (isMissingPlayerPlaceholder(player) || player.race_roles?.[raceIndex] != null)))
       ) {
         if (isMissingPlayerPlaceholder(player)) {
           if (!missingPlayerResults.some((result) => result.teamKey === teamKey)) {
@@ -391,6 +405,7 @@ export function racesFromMatch(match: MatchJson): RaceDraft[] {
       .sort(
         (left, right) =>
           right.matches - left.matches ||
+          Math.abs(left.size - byPosition.size) - Math.abs(right.size - byPosition.size) ||
           Math.abs(left.size - fallbackRoom) - Math.abs(right.size - fallbackRoom)
       );
     const roomSize = scoredCandidates[0]?.matches
@@ -398,6 +413,14 @@ export function racesFromMatch(match: MatchJson): RaceDraft[] {
       : SCORE_TABLES[fallbackRoom]
         ? fallbackRoom
         : 10;
+    if (match.tournament && SCORE_TABLES[byPosition.size] && byPosition.size === largestPosition) {
+      for (const pair of scorePairs) {
+        if (scoreForPosition(pair.position, byPosition.size) !== pair.score)
+          throw new Error(
+            `Race ${raceIndex + 1}: ${byPosition.get(pair.position)?.playerKey} in position ${pair.position} earns ${scoreForPosition(pair.position, byPosition.size)} in a ${byPosition.size}-player room.`
+          );
+      }
+    }
     const hasCompleteExpectedRoom = byPosition.size >= fallbackRoom;
     return {
       raceNumber: raceIndex + 1,
@@ -408,7 +431,7 @@ export function racesFromMatch(match: MatchJson): RaceDraft[] {
       // that player actually raced. Only a full room for the match format proves those
       // positionless scores are substitution artifacts. A complete reduced room (for example,
       // nine finishers in a 5v5) can still have one or more genuine pre-race DC awards.
-      unplacedResults: hasCompleteExpectedRoom ? [] : unplacedResults,
+      unplacedResults: hasCompleteExpectedRoom && !match.tournament ? [] : unplacedResults,
       missingPlayerResults,
     };
   });
@@ -452,9 +475,27 @@ export function compileMatch(
     );
     return {
       ...normalizedMatch,
-      match_type: "regular",
-      score_source: "accounted",
+      playoff_series_number: undefined,
+      series_match_number: undefined,
+      playoff_stage: undefined,
+      playoff_format: undefined,
+      best_of: undefined,
+      races: undefined,
+      gp_totals: undefined,
+      race_roles: undefined,
+      had_penalties: undefined,
+      aggregate_awards: undefined,
+      players: undefined,
+      gp_scores: undefined,
+      race_positions: undefined,
+      race_scores: undefined,
+      missing_player_scores: undefined,
+      missing_player_results: undefined,
+      penalties: undefined,
+      match_type: normalizedMatch.tournament ? undefined : "regular",
+      score_source: normalizedMatch.tournament ? undefined : "accounted",
       entry_mode: undefined,
+      aggregate_scores: undefined,
       free_win_winner:
         normalizedMatch.result_type === "free_win" && normalizedMatch.free_win_winner
           ? teamTag(

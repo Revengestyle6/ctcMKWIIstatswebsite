@@ -1089,6 +1089,22 @@ def import_match(
                 )
                 if placeholder and isinstance(score, (int, float)) and position is None
             )
+            if event_entries and placeholder:
+                for number, (score, pos) in enumerate(
+                    zip(player_data["race_scores"], player_data["race_positions"]), 1
+                ):
+                    if score is not None and pos is None and number not in recorded_missing_races:
+                        session.add(
+                            RaceTeamResult(
+                                race_id=race_by_number[number].race_id,
+                                match_team_id=match_team.match_team_id,
+                                score=score,
+                                result_type="missing_player",
+                                reason="unknown",
+                            )
+                        )
+                        recorded_missing_races.add(number)
+                continue
             if event_entries:
                 player_entry = event_entries[1][friend_code]
                 player = session.get(Player, player_entry.player_id)
@@ -1370,9 +1386,6 @@ def detect_new_entries(
     if not season_code or not division_code:
         raise ValueError("League, season, and division are required.")
 
-    requested_identity_links = _validated_player_identity_links(
-        session, match_data, player_identity_links
-    )
     if team_identity_resolutions is None:
         team_identity_resolutions = {}
     if not isinstance(team_identity_resolutions, dict):
@@ -1566,9 +1579,47 @@ def detect_new_entries(
         number = match_data.get("match_number", match_data.get("week"))
         validate_regular_match_number(session, division.division_id, number, existing_entry_ids)
 
+    players = detect_player_entries(session, match_data, player_identity_links, lookup_mkc_profiles)
+    for entry in players:
+        entries[entry["key"]] = entry
+
+    for track_name in match_data.get("tracks") or []:
+        if not isinstance(track_name, str) or not track_name.strip():
+            continue
+        existing = find_track_by_name(session, track_name, league_code)
+        if existing is None:
+            conflicting_track = find_track_by_name(session, track_name)
+            if conflicting_track is not None:
+                raise ValueError(
+                    f"Track {track_name.strip()} is registered for "
+                    f"{conflicting_track.league_code.upper()} and cannot be used in a "
+                    f"{league_code.upper()} match."
+                )
+            entry = _new_entry(
+                session,
+                "track",
+                track_name.strip(),
+                league_code,
+                kind="new_track",
+                league=league_code,
+            )
+            entries[entry["key"]] = entry
+
+    return sorted(entries.values(), key=lambda entry: (entry["type"], entry["value"].casefold()))
+
+
+def detect_player_entries(
+    session, match_data, player_identity_links=None, lookup_mkc_profiles=False
+):
+    requested_identity_links = _validated_player_identity_links(
+        session, match_data, player_identity_links
+    )
+    entries = {}
     identities = load_player_identities()
     for team_data in (match_data.get("teams") or {}).values():
         for friend_code, player_data in (team_data.get("players") or {}).items():
+            if match_data.get("tournament") and is_missing_player_placeholder(player_data):
+                continue
             existing = session.scalar(
                 select(PlayerFriendCode).where(PlayerFriendCode.friend_code == friend_code)
             )
@@ -1659,29 +1710,7 @@ def detect_new_entries(
                         entry["mkc_error"] = mkc_lookup["error"]
                 entries[entry["key"]] = entry
 
-    for track_name in match_data.get("tracks") or []:
-        if not isinstance(track_name, str) or not track_name.strip():
-            continue
-        existing = find_track_by_name(session, track_name, league_code)
-        if existing is None:
-            conflicting_track = find_track_by_name(session, track_name)
-            if conflicting_track is not None:
-                raise ValueError(
-                    f"Track {track_name.strip()} is registered for "
-                    f"{conflicting_track.league_code.upper()} and cannot be used in a "
-                    f"{league_code.upper()} match."
-                )
-            entry = _new_entry(
-                session,
-                "track",
-                track_name.strip(),
-                league_code,
-                kind="new_track",
-                league=league_code,
-            )
-            entries[entry["key"]] = entry
-
-    return sorted(entries.values(), key=lambda entry: (entry["type"], entry["value"].casefold()))
+    return sorted(entries.values(), key=lambda entry: entry["value"].casefold())
 
 
 def import_file(

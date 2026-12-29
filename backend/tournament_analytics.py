@@ -20,7 +20,9 @@ def tournament_analytics(session, event, stage, games):
         raise ValueError("Select a published tournament.")
     session.info["analytics_event"] = event
     session.info["analytics_round"] = stage
-    session.info["analytics_matches"] = tuple(game["id"] for game in games)
+    session.info["analytics_matches"] = tuple(
+        game["id"] for game in games if game.get("result_type", "played") == "played"
+    )
     token = _session.set(session)
     try:
         yield

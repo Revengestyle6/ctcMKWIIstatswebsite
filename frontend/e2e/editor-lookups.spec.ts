@@ -447,7 +447,8 @@ test("review shows the database preview while race entry keeps its live table", 
 
   await page.getByLabel("Race 1 track", { exact: true }).fill(tracks[1]);
   await expect(live.getByRole("row").filter({ hasText: /R1\s*Track 2/ })).toBeVisible();
-  await expect(review.getByText("Database track", { exact: true })).toBeVisible();
+  await expect(review).toHaveCount(0);
+  await expect(submit).toHaveCount(0);
 
   const mode = page.getByRole("group", { name: "Mode", exact: true });
   await mode.getByRole("button", { name: "Scrim", exact: true }).click();

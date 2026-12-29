@@ -66,7 +66,12 @@ export default function PasteRosterPanel({
         ? {
             teams: seasonTeams,
             memberships: eventRoster
-              ? Object.fromEntries(eventRoster.map((p) => [p.code, [p.entry]]))
+              ? eventRoster.reduce<Record<string, number[]>>((all, p) => {
+                  const ids = all[p.code] ?? [];
+                  all[p.code] = ids;
+                  if (!ids.includes(p.entry)) ids.push(p.entry);
+                  return all;
+                }, {})
               : (currentLookup?.memberships ?? {}),
           }
         : undefined,

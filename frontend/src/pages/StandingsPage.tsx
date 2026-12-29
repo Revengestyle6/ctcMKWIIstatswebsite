@@ -1153,7 +1153,7 @@ async function eventStandings(e: EventView, round: string): Promise<StandingsRes
         match_id: result.id,
         match_number: f.meeting,
         label: `M${f.meeting}`,
-        result_type: "played" as const,
+        result_type: result.result_type ?? "played",
         standings_adjusted: false,
         teams: [f.home, f.away].map((id, i) => {
           const other = i ? f.home : f.away;
@@ -1199,7 +1199,7 @@ async function eventStandings(e: EventView, round: string): Promise<StandingsRes
       .filter((g) => g.key === s.key)
       .map((g) => ({
         match_id: g.id,
-        label: `M${g.number}`,
+        label: `M${g.number}${g.result_type === "free_win" ? " · Free win" : ""}`,
         teams: s.teams.map((id) => ({ ...info(id ?? 0), score: g.scores[id ?? 0] })),
       })),
   }));

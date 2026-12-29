@@ -6,6 +6,7 @@ from models import (
     Player,
     Race,
     RacePlayerResult,
+    RaceTeamResult,
     Tournament,
     TournamentDefinition,
     TournamentPairing,
@@ -61,12 +62,13 @@ def results(session, event, keys, entries, config):
     rules = config["points"]
 
     games = {}
-    for mid, pair, n, count, team, score, penalty in session.execute(
+    for mid, pair, n, count, kind, team, score, penalty in session.execute(
         select(
             Match.match_id,
             Match.pairing_id,
             Match.series_match_number,
             Match.races_played,
+            Match.result_type,
             MatchTeam.team_season_entry_id,
             MatchTeam.final_score,
             MatchTeam.team_penalty_points,
@@ -79,6 +81,7 @@ def results(session, event, keys, entries, config):
             mid,
             dict(
                 id=mid,
+                result_type=kind,
                 key=keys[pair],
                 number=n or 1,
                 scores={},
@@ -99,7 +102,7 @@ def results(session, event, keys, entries, config):
                 [lookup[t] for t in game["scores"]],
                 game["scores"],
                 False,
-                "played",
+                game["result_type"],
                 points=(rules["win"], rules["draw"], rules["bonus"], rules["threshold"]),
             )
     return list(games.values())
@@ -141,6 +144,20 @@ def race_data(session, event, match_ids):
                 points=score.score if valid_race_score(score.score) else 0,
                 position=score.position,
             )
+        )
+    for race_id, team, score, reason in session.execute(
+        select(
+            RaceTeamResult.race_id,
+            MatchTeam.team_season_entry_id,
+            RaceTeamResult.score,
+            RaceTeamResult.reason,
+        )
+        .join(MatchTeam, MatchTeam.match_team_id == RaceTeamResult.match_team_id)
+        .where(RaceTeamResult.race_id.in_(races), RaceTeamResult.result_type == "missing_player")
+        .order_by(RaceTeamResult.race_team_result_id)
+    ):
+        races[race_id].setdefault("missing", []).append(
+            dict(team=team, points=score, reason=reason)
         )
     return list(races.values())
 
@@ -226,7 +243,7 @@ def analytics(session, event, view, stage, minimum, *, match_id=None, summary=Fa
         games = [game for game in games if game["id"] == match_id]
         if not games:
             raise LookupError("No match in this tournament round.")
-    match_ids = [game["id"] for game in games]
+    match_ids = [game["id"] for game in games if game["result_type"] == "played"]
     if summary:
         from standings_service import _player_leaderboard
 
@@ -238,11 +255,14 @@ def analytics(session, event, view, stage, minimum, *, match_id=None, summary=Fa
         )
     races = race_data(session, event, match_ids)
     counts = {t["id"]: 0 for t in view["teams"]}
+    team_awards = {entry: 0 for entry in counts}
     for game in games:
         for team in game["scores"]:
             counts[team] += game["count"]
     totals = {}
     for race in races:
+        for award in race.get("missing", []):
+            team_awards[award["team"]] += award["points"]
         for player in race["players"]:
             team = player["team"]
             for role in ("all", player["role"]):
@@ -272,6 +292,7 @@ def analytics(session, event, view, stage, minimum, *, match_id=None, summary=Fa
     return dict(
         leaderboard=[],
         races=races,
+        missing_player_points=team_awards,
         players=sorted(totals.values(), key=lambda x: (-x["average"], -x["points"], x["id"])),
         minimum=str(minimum),
     )

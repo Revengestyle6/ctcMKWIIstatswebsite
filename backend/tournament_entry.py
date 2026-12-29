@@ -9,8 +9,10 @@ from import_json_to_db import (
     find_track_by_name,
     get_or_create_player,
     import_match,
+    is_missing_player_placeholder,
     load_player_identities,
 )
+from match_results import result_type
 from match_upload import UploadDocument, canonical_json_bytes, validate_race_payload
 from models import (
     Player,
@@ -25,6 +27,46 @@ from tournament_format import GROUP, entry_slots, validate_entry
 from tournament_setup import registrations, resolve
 
 POINTS = (15, 12, 10, 8, 6, 4, 3, 2, 1, 0)
+
+
+ROOM_POINTS = {
+    7: (15, 10, 7, 5, 3, 1, 0),
+    8: (15, 11, 8, 6, 4, 2, 1, 0),
+    9: (15, 11, 8, 6, 4, 3, 2, 1, 0),
+    10: POINTS,
+    11: (15, 12, 10, 9, 8, 7, 6, 5, 4, 2, 1),
+    12: (15, 12, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1),
+}
+
+
+def missing_points(team, count):
+    legacy = team.get("missing_player_scores") or []
+    explicit = team.get("missing_player_results") or []
+    if not isinstance(legacy, list) or not isinstance(explicit, list) or len(legacy) > count:
+        raise ValueError("Check missing-player award arrays.")
+    totals = [None] * count
+    for award in explicit:
+        if not isinstance(award, dict):
+            raise ValueError("Supply a race number and missing-player score.")
+        number = award.get("race_number")
+        score = award.get("score")
+        if (
+            type(number) is not int
+            or not 1 <= number <= count
+            or type(score) is not int
+            or score < 0
+            or award.get("reason", "unknown")
+            not in ("short_roster", "unreplaced_disconnect", "unknown")
+        ):
+            raise ValueError(f"Check the missing-player award for race {number}.")
+        totals[number - 1] = (totals[number - 1] or 0) + score
+    for index, score in enumerate(legacy):
+        if score is None:
+            continue
+        if type(score) is not int or score < 0 or (explicit and totals[index] != score):
+            raise ValueError(f"Check missing-player totals for race {index + 1}.")
+        totals[index] = score
+    return totals
 
 
 def roster(session, event):
@@ -62,7 +104,7 @@ def correction_slot(session, event, identity):
     return slot
 
 
-def checked(session, route, data, replacement=None):
+def checked(session, route, data, replacement=None, *, replay=False):
     if not isinstance(data, dict):
         raise ValueError("Provide one match document.")
     host, slug = route
@@ -84,6 +126,11 @@ def checked(session, route, data, replacement=None):
         raise ValueError("Tournament document and route must match.")
     if set(data).intersection(
         (
+            "league_id",
+            "competition",
+            "tournament_host",
+            "tournament_slug",
+            "tournament_pairing_id",
             "season_id",
             "division_id",
             "playoff_format",
@@ -91,6 +138,8 @@ def checked(session, route, data, replacement=None):
             "playoff_series_id",
             "pairing_id",
             "scrimmage_track_pool",
+            "review_submission_id",
+            "submission_id",
             "league",
             "season",
             "division",
@@ -100,14 +149,35 @@ def checked(session, route, data, replacement=None):
             "series_match_number",
             "playoff_series_number",
             "tournament_id",
-            "tournament_slug",
             "match_type",
             "score_source",
         )
     ):
         raise ValueError("Remove conflicting competition metadata.")
-    if data.get("format") != "5v5" or data.get("result_type", "played") != "played":
-        raise ValueError("Enter a played 5v5 result.")
+    if not isinstance(data.get("result_type", "played"), str):
+        raise ValueError("Supply an explicit result type.")
+    kind = result_type(data)
+    if "result_type" in data and data["result_type"] != kind:
+        raise ValueError("Use an explicit result type.")
+    if data.get("format") != "5v5" or "entry_mode" in data:
+        raise ValueError("Enter a 5v5 result.")
+    if (
+        not isinstance(data.get("teams"), dict)
+        or len(data["teams"]) != 2
+        or not all(
+            isinstance(t, dict) and isinstance(t.get("players", {}), dict)
+            for t in data["teams"].values()
+        )
+    ):
+        raise ValueError("Select two scheduled teams.")
+    if kind == "played" and (data.get("free_win_winner") or data.get("award")):
+        raise ValueError("Remove the award recipient for a played match.")
+    if kind != "played":
+        if data.get("races_played") != 0 or data.get("tracks", []) != []:
+            raise ValueError("Use zero races and an empty track list for an award.")
+        data.setdefault("tracks", [])
+        for team in data["teams"].values():
+            team.setdefault("players", {})
     if (
         type(identity.get("number")) is not int
         or type(identity.get("pairing_id")) is not int
@@ -115,7 +185,7 @@ def checked(session, route, data, replacement=None):
         or not isinstance(identity.get("key"), str)
     ):
         raise ValueError("Choose a match from the published draw.")
-    if not isinstance(data.get("teams"), dict) or not isinstance(data.get("tracks"), list):
+    if not isinstance(data.get("tracks"), list):
         raise ValueError("Supply registered teams and a track list.")
     if type(data.get("races_played")) is not int or data.get("races_played") != len(data["tracks"]):
         raise ValueError("Supply every race.")
@@ -124,12 +194,12 @@ def checked(session, route, data, replacement=None):
     ):
         raise ValueError("Select tracks from the host catalog.")
     if not all(
-        isinstance(side, dict)
-        and isinstance(side.get("players"), dict)
+        isinstance(side.get("players"), dict)
         and all(
             isinstance(person, dict)
             and isinstance(person.get("race_positions"), list)
             and isinstance(person.get("race_scores"), list)
+            and not person.get("aggregate_scores")
             for person in side["players"].values()
         )
         for side in data["teams"].values()
@@ -141,7 +211,7 @@ def checked(session, route, data, replacement=None):
         for player in team["players"].values()
     ):
         raise ValueError("Use an array of race roles.")
-    validate_race_payload(data)
+    validate_race_payload(data, tournament=True)
     entries = {e.clan_tag: e for e in registrations(session, event)}
     view = build(session, host, slug, before_slot=before)
     if identity.get("key") not in view["ids"]:
@@ -151,13 +221,21 @@ def checked(session, route, data, replacement=None):
         raise ValueError(scheduled["blocked"] if scheduled else "Select a published pairing.")
     slot = {k: v for k, v in identity.items() if k not in ("host", "event", "id")}
     sides = scheduled["teams"]
+    start = fixture_time(view, identity)
+    if not replay and data.get("scheduled_start", start) != start:
+        raise ValueError("Reload the published start for this pairing.")
     members = {
         (member.player_id, member.team_season_entry_id): member
         for member in session.scalars(
             select(PlayerSeasonEntry).where(PlayerSeasonEntry.tournament_id == event.tournament_id)
         )
     }
-    codes = [code for team in data["teams"].values() for code in team["players"]]
+    codes = [
+        code
+        for team in data["teams"].values()
+        for code, person in team["players"].items()
+        if not is_missing_player_placeholder(person)
+    ]
     known = dict(
         session.execute(
             select(PlayerFriendCode.friend_code, PlayerFriendCode.player_id).where(
@@ -169,25 +247,26 @@ def checked(session, route, data, replacement=None):
     players = {}
     seen = set()
     count = len(data["tracks"])
-    positions = [set() for _ in range(count)]
-    if len(data["teams"]) != 2:
-        raise ValueError("Select two scheduled teams.")
+    positions = [{} for _ in range(count)]
     for tag, team in data["teams"].items():
-        if team.get("missing_player_results") or team.get("missing_player_scores"):
-            raise ValueError("Account for all five racers.")
         if tag not in entries:
             raise ValueError("Unknown tournament team.")
         entry = entries[tag]
         participants[tag] = entry
-        totals = [0] * count
-        gross = 0
+        if kind != "played":
+            continue
+        awards = missing_points(team, count)
+        gross = sum(s or 0 for s in awards)
         for code, player in team["players"].items():
+            placeholder = is_missing_player_placeholder(player)
             pid = known.get(code)
             member = members.get((pid, entry.team_season_entry_id))
-            if pid is not None and pid in seen:
+            if not placeholder and (code in players or (pid is not None and pid in seen)):
                 raise ValueError("Use each racer only once.")
-            seen.add(pid)
-            players[code] = member
+            if not placeholder:
+                if pid is not None:
+                    seen.add(pid)
+                players[code] = member
             if len(player["race_positions"]) != count or len(player["race_scores"]) != count:
                 raise ValueError("Include every player race.")
             roles = player.get("race_roles") or []
@@ -199,19 +278,24 @@ def checked(session, route, data, replacement=None):
             for i, (pos, score) in enumerate(zip(player["race_positions"], player["race_scores"])):
                 if pos is None and score is None:
                     continue
-                if (
-                    type(pos) is not int
-                    or not 1 <= pos <= 10
-                    or type(score) is not int
-                    or score != POINTS[pos - 1]
-                ):
-                    raise ValueError("Check race positions and points.")
-                if pos in positions[i]:
-                    raise ValueError("A finish position was used twice.")
-                positions[i].add(pos)
-                totals[i] += 1
+                if type(score) is not int or score < 0 or (not placeholder and score > 15):
+                    raise ValueError(f"{tag} {code}, race {i + 1}: check points.")
+                if pos is None:
+                    if placeholder:
+                        if awards[i] is None:
+                            awards[i] = score
+                            gross += score
+                        continue
+                elif type(pos) is not int or not 1 <= pos <= 12 or placeholder:
+                    raise ValueError(f"{tag} {code}, race {i + 1}: invalid position.")
+                elif pos in positions[i]:
+                    raise ValueError(f"Race {i + 1}: finish position {pos} was used twice.")
+                else:
+                    positions[i][pos] = score
                 gross += score
                 individual += score
+            if placeholder:
+                continue
             groups = [player["race_scores"][i : i + 4] for i in range(0, count, 4)]
             if player.get("gp_scores", groups) != groups:
                 raise ValueError("GP splits must match the four-race blocks.")
@@ -225,18 +309,24 @@ def checked(session, route, data, replacement=None):
         penalty = team.get("penalties", 0)
         if (
             type(team.get("total_score")) is not int
-            or totals != [5] * count
             or type(penalty) is not int
             or penalty < 0
             or gross - penalty != team.get("total_score")
         ):
-            raise ValueError("Check five racers per side and totals after penalties.")
+            raise ValueError(f"Check {tag} totals after awards and penalties.")
+    for number, finishes in enumerate(positions, 1):
+        table = ROOM_POINTS.get(len(finishes))
+        if not table or sorted(finishes) != list(range(1, len(finishes) + 1)):
+            raise ValueError(f"Race {number}: check the room size and consecutive positions.")
+        for pos, score in finishes.items():
+            if score != table[pos - 1]:
+                raise ValueError(f"Race {number}: position {pos} earns {table[pos - 1]} points.")
     ids = [e.team_season_entry_id for e in participants.values()]
     if not all(sides) or sorted(ids) != sorted(sides):
         raise ValueError("Use the scheduled participants.")
     by_id = dict(zip(ids, [team["total_score"] for team in data["teams"].values()]))
     scores = [by_id[i] for i in sides]
-    validate_entry(view, slot, sides, count, scores)
+    validate_entry(view, slot, sides, count, scores, kind)
     data.setdefault("match_label", f"{slug} {slot['round']} {slot['key']} M{slot['number']}")
     content = canonical_json_bytes(data)
     fingerprint = hashlib.sha256(content).hexdigest()
@@ -246,25 +336,50 @@ def checked(session, route, data, replacement=None):
     return document, participants, players
 
 
-def store_result(session, route, data, document, participants, players, metadata, match_id=None):
+def store_result(
+    session,
+    route,
+    data,
+    document,
+    participants,
+    players,
+    metadata,
+    match_id=None,
+    *,
+    links=None,
+    profiles=None,
+):
     identity = data["tournament"]
-    # Only persist first appearances inside the accepted result transaction.
     if None in players.values():
         identities = load_player_identities()
         used = set()
         for tag, team in data["teams"].items():
             for code, person in team["players"].items():
+                if is_missing_player_placeholder(person):
+                    continue
                 member = players[code]
                 if member is None:
-                    player = get_or_create_player(session, code, person, identities)
-                    member = PlayerSeasonEntry(
-                        tournament_id=identity["id"],
-                        team_season_entry_id=participants[tag].team_season_entry_id,
-                        player_id=player.player_id,
-                        roster_active=True,
+                    player = get_or_create_player(
+                        session, code, person, identities, links, profiles
                     )
+                    # An approved alternate code can point to an existing team member.
+                    team_id = participants[tag].team_season_entry_id
+                    member = session.scalar(
+                        select(PlayerSeasonEntry).filter_by(
+                            tournament_id=identity["id"],
+                            team_season_entry_id=team_id,
+                            player_id=player.player_id,
+                        )
+                    )
+                    if member is None:
+                        member = PlayerSeasonEntry(
+                            tournament_id=identity["id"],
+                            team_season_entry_id=team_id,
+                            player_id=player.player_id,
+                            roster_active=True,
+                        )
+                        session.add(member)
                     players[code] = member
-                    session.add(member)
                 if member.player_id in used:
                     raise ValueError("Use each racer only once.")
                 used.add(member.player_id)
@@ -305,7 +420,99 @@ def store_result(session, route, data, document, participants, players, metadata
     return match
 
 
-def accept_result(storage, actor, route, data, fingerprint, submission_id=None, correction=None):
+def review_players(session, data, approved, requested):
+    from match_review import mkc_profiles_from_entries, unapproved_entries
+
+    entries, pending, links, _ = unapproved_entries(
+        session, data, approved, requested, lookup_mkc_profiles=True
+    )
+    if pending:
+        raise ValueError("Review and approve new player identities and friend codes first.")
+    return entries, links, mkc_profiles_from_entries(entries)
+
+
+def preview_result(session, route, data, approved, requested, old=None):
+    from match_management import _changes, _delete_match_rows, _detach_match_references, _inventory
+    from stats_queries import tournament_detail
+
+    document, participants, players = checked(session, route, data, old)
+    entries, links, profiles = review_players(session, data, approved, requested)
+    match_id = old.match_id if old else None
+    summary = None
+    before = _inventory(session, old, match_id) if old else None
+    if old:
+        prior_draw = build(session, *route)
+    with session.begin_nested() as trial:
+        if old:
+            _detach_match_references(session, match_id)
+            _delete_match_rows(session, old)
+        match = store_result(
+            session,
+            route,
+            data,
+            document,
+            participants,
+            players,
+            dict(archive_status="pending"),
+            match_id=match_id,
+            links=links,
+            profiles=profiles,
+        )
+        detail = tournament_detail(session, *route, match.match_id)
+        if before:
+            after = _inventory(session, match, match_id)
+            projected = build(session, *route)
+
+            def progression(draw):
+                return {
+                    "seeds": draw["seeds"],
+                    "champion": draw["champion"],
+                    "standings": draw["table"],
+                    "series": {
+                        g["key"]: {
+                            name: g[name] for name in ("teams", "wins", "winner", "remaining")
+                        }
+                        for g in draw["series"]
+                    },
+                }
+
+            summary = dict(
+                changes=_changes(before["original_json"], data)
+                + _changes(progression(prior_draw), progression(projected), "draw"),
+                records_before=before["records_deleted"],
+                records_after=after["records_deleted"],
+                record_ids_before=before["record_ids_deleted"],
+                references_before=before["references_updated_not_deleted"],
+                references_after=after["references_updated_not_deleted"],
+                shared_records_preserved=before["shared_records_preserved"],
+                new_entries=entries,
+            )
+        trial.rollback()
+    return dict(
+        match=detail,
+        preview=dict(
+            fingerprint=document.fingerprint,
+            archive_path=document.display_path,
+            new_entries=entries,
+            edit_summary=summary,
+            expected_source_fingerprint=before["source"]["fingerprint"] if before else None,
+        ),
+    )
+
+
+def accept_result(
+    storage,
+    actor,
+    route,
+    data,
+    fingerprint,
+    submission_id=None,
+    correction=None,
+    *,
+    approved=(),
+    requested=None,
+    submitted_fingerprint=None,
+):
     import uuid
 
     import stats_db as stats
@@ -322,6 +529,7 @@ def accept_result(storage, actor, route, data, fingerprint, submission_id=None, 
         document, entries, players = checked(session, route, data, old)
         if fingerprint != document.fingerprint:
             raise ValueError("Preview the current document before accepting.")
+        _, links, profiles = review_players(session, data, approved, requested)
         if submission_id:
             submission = session.scalar(
                 select(ReviewSubmission)
@@ -336,9 +544,18 @@ def accept_result(storage, actor, route, data, fingerprint, submission_id=None, 
                 raise ValueError("Submission unavailable or already reviewed.")
             if submission.expires_at <= datetime.now(timezone.utc):
                 raise ValueError("Submission expired.")
-            original = json.loads(storage.read(submission.queue_object_key))
             if (
-                original["tournament"] != data["tournament"]
+                submitted_fingerprint is not None
+                and submitted_fingerprint != submission.fingerprint
+            ):
+                raise ValueError("Reload the submitted original before reviewing this edit.")
+            raw = storage.read(submission.queue_object_key)
+            if hashlib.sha256(raw).hexdigest() != submission.fingerprint:
+                raise ValueError("Reload the submitted file. Its fingerprint has changed.")
+            original = json.loads(raw)
+            if (
+                submission.tournament_id != data["tournament"]["id"]
+                or original["tournament"] != data["tournament"]
                 or submission.pairing_id != data["tournament"]["pairing_id"]
             ):
                 raise ValueError("Review the original tournament slot.")
@@ -352,6 +569,9 @@ def accept_result(storage, actor, route, data, fingerprint, submission_id=None, 
             previous_id = old.match_id
             references = _detach_match_references(session, previous_id)
             _delete_match_rows(session, old)
+        from match_upload import AdditionCapture, record_addition_logs, serialize_addition_log
+
+        capture = AdditionCapture(session)
         match = store_result(
             session,
             route,
@@ -367,6 +587,8 @@ def accept_result(storage, actor, route, data, fingerprint, submission_id=None, 
                 review_submission_id=submission_id,
             ),
             match_id=previous_id,
+            links=links,
+            profiles=profiles,
         )
         if old:
             from match_management import _restore_audit_links
@@ -387,6 +609,10 @@ def accept_result(storage, actor, route, data, fingerprint, submission_id=None, 
             )
         match_id = match.match_id
         source_id = match.source_file_id
+        logs = record_addition_logs(
+            session, [row for row in capture.stop() if row is not match], match_id, actor=actor
+        )
+        additions = [serialize_addition_log(log) for log in logs]
         if submission_id:
             original_key = submission.queue_object_key
             submission.status = "accepted"
@@ -423,6 +649,14 @@ def accept_result(storage, actor, route, data, fingerprint, submission_id=None, 
             pass
     return dict(
         status="committed",
+        additions=additions,
+        message=(
+            "Result committed. Archive repair required. Do not resubmit."
+            if status != "complete"
+            else "Match changes saved."
+            if correction
+            else "Match uploaded."
+        ),
         match_id=match_id,
         archive_status=status,
         archive_path=key,
