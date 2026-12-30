@@ -1,11 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import {
-  fetchCachedJson,
-  fetchPlayerDirectory,
-  type PlayerDirectoryEntry,
-  prefetchMatchSetVariants,
-} from "../api";
+import { fetchCachedJson, fetchPlayerDirectory, type PlayerDirectoryEntry } from "../api";
 import { LegacyStatHeader } from "../components/LegacyStatHeader";
 import { MatchSetToggle } from "../components/MatchSetToggle";
 import { RoleModeToggle } from "../components/RoleModeToggle";
@@ -121,16 +116,18 @@ export default function PlayerStats() {
           tracks: LegacyPlayerTracksResponse;
           average: LegacyPlayerAverageResponse;
         }>("/api/player-report", averageParams)
-      : Promise.all([
+      : Promise.allSettled([
           fetchCachedJson<LegacyPlayerTracksResponse>("/api/player", params),
           fetchCachedJson<LegacyPlayerAverageResponse>("/api/player-avg", averageParams),
-        ]).then(([tracks, average]) => ({ tracks, average }));
+        ]).then(([tracks, average]) => {
+          // Keep the controls locked until both league requests finish, even if one fails.
+          if (tracks.status === "rejected") throw tracks.reason;
+          if (average.status === "rejected") throw average.reason;
+          return { tracks: tracks.value, average: average.value };
+        });
     report
       .then(({ tracks, average }) => {
         if (!cancelled) setStats({ key: queryKey, tracks, average });
-        if (analytics.analyticsEvent) return;
-        prefetchMatchSetVariants("/api/player", params, matchSet);
-        prefetchMatchSetVariants("/api/player-avg", params, matchSet);
       })
       .catch((requestError: unknown) => {
         if (!cancelled)
@@ -195,7 +192,11 @@ export default function PlayerStats() {
               ? "Search for a player by name."
               : "Choose a season and division, then search for a player by name."}
           </p>
-          <div className="flex flex-col flex-wrap gap-4 md:flex-row md:items-end">
+          <fieldset
+            disabled={loading}
+            aria-busy={loading}
+            className="flex min-w-0 flex-col flex-wrap gap-4 md:flex-row md:items-end"
+          >
             <SeasonDivisionSelector
               season={season}
               division={division}
@@ -249,7 +250,7 @@ export default function PlayerStats() {
             <RoleModeToggle value={role} onChange={updateRole} disabled={loading} />
             <UnaccountedToggle />
             <MatchSetToggle value={matchSet} onChange={updateMatchSet} disabled={loading} />
-          </div>
+          </fieldset>
         </div>
 
         {role === "bagger" && <BaggerDisclosure />}
@@ -257,7 +258,11 @@ export default function PlayerStats() {
         {(scopeError || error) && (
           <p className="mt-4 text-center text-red-400">{scopeError || error}</p>
         )}
-        {loading && <p className="mt-6 text-center text-gray-300">Loading player statistics...</p>}
+        {loading && (
+          <p role="status" className="mt-6 text-center text-gray-300">
+            Loading statistics for {selectedPlayer}…
+          </p>
+        )}
 
         {!loading && currentStats && metrics && (
           <>
