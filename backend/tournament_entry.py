@@ -15,6 +15,7 @@ from import_json_to_db import (
 from match_results import result_type
 from match_upload import UploadDocument, canonical_json_bytes, validate_race_payload
 from models import (
+    Match,
     Player,
     PlayerFriendCode,
     PlayerSeasonEntry,
@@ -336,6 +337,29 @@ def checked(session, route, data, replacement=None, *, replay=False):
     return document, participants, players
 
 
+def correction_archive(session, old, document):
+    """Reuse a superseded version only when no current result owns it."""
+
+    source = session.scalar(
+        select(SourceFile).where(SourceFile.file_sha256 == document.fingerprint)
+    )
+    if source is None:
+        return None
+    if source.source_file_id == old.source_file_id:
+        raise ValueError("No match changes to save. Edit the result before previewing.")
+    in_use = session.scalar(
+        select(Match.match_id).where(Match.source_file_id == source.source_file_id)
+    )
+    if (
+        source.tournament_id != old.tournament_id
+        or source.archive_status != "complete"
+        or not source.storage_object_key
+        or in_use is not None
+    ):
+        raise ValueError("That archive is unavailable for this correction.")
+    return source
+
+
 def store_result(
     session,
     route,
@@ -346,6 +370,8 @@ def store_result(
     metadata,
     match_id=None,
     *,
+    replacement=None,
+    archived_source=None,
     links=None,
     profiles=None,
 ):
@@ -384,16 +410,29 @@ def store_result(
                     raise ValueError("Use each racer only once.")
                 used.add(member.player_id)
         session.flush()
-    source = SourceFile(
-        tournament_id=identity["id"],
-        source_path=document.source_path,
-        source_filename=document.filename,
-        file_sha256=document.fingerprint,
-        json_shape="single_match",
-        **metadata,
-    )
-    session.add(source)
-    session.flush()
+    if replacement:
+        from match_management import (
+            _delete_match_rows,
+            _detach_match_references,
+            _restore_audit_links,
+        )
+
+        match_id = replacement.match_id
+        created_at = replacement.created_at
+        references = _detach_match_references(session, match_id)
+        _delete_match_rows(session, replacement)
+    source = archived_source
+    if source is None:
+        source = SourceFile(
+            tournament_id=identity["id"],
+            source_path=document.source_path,
+            source_filename=document.filename,
+            file_sha256=document.fingerprint,
+            json_shape="single_match",
+            **metadata,
+        )
+        session.add(source)
+        session.flush()
     series = None
     if identity["round"] != GROUP:
         series = session.scalars(
@@ -415,6 +454,9 @@ def store_result(
         match_id_override=match_id,
         event_entries=(participants, players, series),
     )
+    if replacement:
+        match.created_at = created_at
+        _restore_audit_links(session, match_id, *references)
     session.flush()
     build(session, *route)
     return match
@@ -432,10 +474,11 @@ def review_players(session, data, approved, requested):
 
 
 def preview_result(session, route, data, approved, requested, old=None):
-    from match_management import _changes, _delete_match_rows, _detach_match_references, _inventory
+    from match_management import _changes, _inventory
     from stats_queries import tournament_detail
 
     document, participants, players = checked(session, route, data, old)
+    archived_source = correction_archive(session, old, document) if old else None
     entries, links, profiles = review_players(session, data, approved, requested)
     match_id = old.match_id if old else None
     summary = None
@@ -443,9 +486,6 @@ def preview_result(session, route, data, approved, requested, old=None):
     if old:
         prior_draw = build(session, *route)
     with session.begin_nested() as trial:
-        if old:
-            _detach_match_references(session, match_id)
-            _delete_match_rows(session, old)
         match = store_result(
             session,
             route,
@@ -454,7 +494,8 @@ def preview_result(session, route, data, approved, requested, old=None):
             participants,
             players,
             dict(archive_status="pending"),
-            match_id=match_id,
+            replacement=old,
+            archived_source=archived_source,
             links=links,
             profiles=profiles,
         )
@@ -516,10 +557,11 @@ def accept_result(
     import uuid
 
     import stats_db as stats
-    from acceptance_service import finish_archive
+    from acceptance_service import finish_archive, match_save_message
     from admin_auth import record_audit
     from archive_storage import accepted_object_key
     from models import ReviewSubmission
+    from stats_queries import tournament_detail
 
     temporary = f"queue/admin/{uuid.uuid4()}.json"
     with stats.SessionLocal.begin() as session:
@@ -559,17 +601,26 @@ def accept_result(
                 or submission.pairing_id != data["tournament"]["pairing_id"]
             ):
                 raise ValueError("Review the original tournament slot.")
-        if session.scalar(select(SourceFile).where(SourceFile.file_sha256 == fingerprint)):
-            raise ValueError("That exact archive was previously accepted.")
         key = accepted_object_key(document)
-        previous_id = None
+        archived_source = None
         if old:
-            from match_management import _delete_match_rows, _detach_match_references
-
-            previous_id = old.match_id
-            references = _detach_match_references(session, previous_id)
-            _delete_match_rows(session, old)
-        from match_upload import AdditionCapture, record_addition_logs, serialize_addition_log
+            archived_source = correction_archive(session, old, document)
+            if archived_source:
+                key = archived_source.storage_object_key
+                try:
+                    archived = storage.read(key)
+                except OSError as error:
+                    raise ValueError("Check storage before restoring this archive.") from error
+                if archived != document.content:
+                    raise ValueError("Repair the archived result before restoring it.")
+        elif session.scalar(select(SourceFile).where(SourceFile.file_sha256 == fingerprint)):
+            raise ValueError("That exact archive was previously accepted.")
+        from match_upload import (
+            AdditionCapture,
+            record_addition_logs,
+            record_database_log,
+            serialize_addition_log,
+        )
 
         capture = AdditionCapture(session)
         match = store_result(
@@ -586,20 +637,18 @@ def accept_result(
                 accepted_by_admin_user_id=actor.admin_user_id,
                 review_submission_id=submission_id,
             ),
-            match_id=previous_id,
+            replacement=old,
+            archived_source=archived_source,
             links=links,
             profiles=profiles,
         )
         if old:
-            from match_management import _restore_audit_links
-
-            _restore_audit_links(session, previous_id, *references)
             record_audit(
                 session,
                 actor,
                 "tournament.correct",
                 target_type="match",
-                target_id=previous_id,
+                target_id=match.match_id,
                 details={
                     "previous": prior.file_sha256,
                     "archive": prior.storage_object_key,
@@ -609,9 +658,28 @@ def accept_result(
             )
         match_id = match.match_id
         source_id = match.source_file_id
-        logs = record_addition_logs(
-            session, [row for row in capture.stop() if row is not match], match_id, actor=actor
-        )
+        detail = tournament_detail(session, *route, match_id)
+        created = capture.stop()
+        if old:
+            created.remove(match)
+        logs = record_addition_logs(session, created, match_id, actor=actor)
+        if old:
+            logs.append(
+                record_database_log(
+                    session,
+                    match_id=match_id,
+                    operation_type="edit",
+                    entity_type="match",
+                    entity_id=match_id,
+                    summary=f"Edited match {match.match_label}",
+                    details={
+                        "source_fingerprint_before": prior.file_sha256,
+                        "source_fingerprint_after": fingerprint,
+                        "reason": correction[2],
+                    },
+                    actor=actor,
+                )
+            )
         additions = [serialize_addition_log(log) for log in logs]
         if submission_id:
             original_key = submission.queue_object_key
@@ -631,16 +699,20 @@ def accept_result(
                 "submission": submission_id,
             },
         )
-        storage.put_temporary(temporary, document.content)
-    status, _ = finish_archive(
-        storage,
-        source_file_id=source_id,
-        temporary_key=temporary,
-        accepted_key=key,
-        fingerprint=fingerprint,
-        submission_id=submission_id,
-        tournament_id=data["tournament"]["id"],
-    )
+        if archived_source is None:
+            storage.put_temporary(temporary, document.content)
+    if archived_source is not None:
+        status = "complete"
+    else:
+        status, _ = finish_archive(
+            storage,
+            source_file_id=source_id,
+            temporary_key=temporary,
+            accepted_key=key,
+            fingerprint=fingerprint,
+            submission_id=submission_id,
+            tournament_id=data["tournament"]["id"],
+        )
     if submission_id:
         try:
             storage.delete(original_key)
@@ -648,15 +720,10 @@ def accept_result(
             # Queue lifecycle also expires abandoned edited copies.
             pass
     return dict(
-        status="committed",
+        status="updated" if correction else "committed",
+        match=detail,
         additions=additions,
-        message=(
-            "Result committed. Archive repair required. Do not resubmit."
-            if status != "complete"
-            else "Match changes saved."
-            if correction
-            else "Match uploaded."
-        ),
+        message=match_save_message(status, editing=bool(correction)),
         match_id=match_id,
         archive_status=status,
         archive_path=key,
@@ -665,8 +732,6 @@ def accept_result(
 
 
 def correction_target(session, route, match_id, expected, reason):
-    from models import Match
-
     resolve(session, *route, lock=True)
     match = session.get(Match, match_id)
     if not match or match.tournament_id != session.info["verified_tournament_id"]:

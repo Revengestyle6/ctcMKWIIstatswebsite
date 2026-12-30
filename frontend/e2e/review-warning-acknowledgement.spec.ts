@@ -353,6 +353,137 @@ for (const catalog of ["match-scopes", "team-scopes", "track-search"] as const) 
   });
 }
 
+test("league commits refresh Validation and merge the live feed without repeating additions", async ({
+  page,
+}) => {
+  await prepareFailureCase(page, "/unused");
+  const entry = {
+    id: 42,
+    entity_type: "match",
+    operation_type: "addition",
+    summary: "Committed match M1 A vs B",
+  };
+  let requests = 0;
+  await page.route("**/api/database-additions?*", (route) => {
+    requests++;
+    return route.fulfill({ json: requests > 1 ? [entry] : [] });
+  });
+  await page.route("**/api/matches/commit", (route) =>
+    route.fulfill({
+      json: {
+        status: "committed",
+        match_id: 1,
+        additions: [entry],
+        archive_status: "complete",
+        archive_path: "ctc/m1.json",
+        message: "Match committed and archived successfully.",
+        match: {
+          ...match,
+          match_id: 1,
+          label: "M1 A vs B",
+          teams: [],
+          differential: [],
+          review_notes: "Review the accepted scorecard.",
+        },
+      },
+    })
+  );
+  await page.goto("/json-editor?league=ctc");
+  const log = page.getByRole("log", { name: "Database activity" });
+  await expect.poll(() => requests).toBe(1);
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "match.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(match)),
+  });
+  await page.getByRole("button", { name: "Review & Upload", exact: true }).first().click();
+  await expect(log).not.toContainText(entry.summary);
+  await page.getByRole("button", { name: "Confirm upload", exact: true }).click();
+  const saved = page.getByRole("status", { name: "Saved match" });
+  await expect(saved).toContainText("Match ID 1");
+  await expect(saved).not.toContainText(entry.summary);
+  const validation = page.getByRole("region", { name: "Validation" });
+  await expect(validation).toContainText("Review the accepted scorecard.");
+  await expect(validation).not.toContainText("Ready to review");
+  await expect(log.getByText(entry.summary)).toHaveCount(1);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect.poll(() => requests).toBeGreaterThan(1);
+  await expect(log.getByText(entry.summary)).toHaveCount(1);
+});
+
+test("league edits use the same review, saved status and activity controls as corrections", async ({
+  page,
+}) => {
+  await prepareFailureCase(page, "/unused");
+  const path = "/api/admin/matches/42";
+  const detail = { ...match, match_id: 42, label: "M1 A vs B", teams: [], differential: [] };
+  await page.route(`**${path}/management`, (route) =>
+    route.fulfill({ json: { match, source_fingerprint: "original", manifest: { match: detail } } })
+  );
+  await page.route(`**${path}/new-entries`, (route) =>
+    route.fulfill({ json: { new_entries: [] } })
+  );
+  await page.route(`**${path}/preview`, (route) =>
+    route.fulfill({
+      json: {
+        match: detail,
+        preview: {
+          fingerprint: "reviewed",
+          archive_path: "ctc/m1.json",
+          new_entries: [],
+          edit_summary: {
+            records_before: {},
+            records_after: {},
+            references_before: {},
+            references_after: {},
+            changes: [],
+            new_entries: [],
+          },
+        },
+      },
+    })
+  );
+  await page.route(`**${path}`, (route) => {
+    expect(route.request().method()).toBe("PATCH");
+    expect(route.request().postDataJSON()).toMatchObject({
+      expected_source_fingerprint: "original",
+      expected_preview_fingerprint: "reviewed",
+    });
+    return route.fulfill({
+      json: {
+        status: "updated",
+        match_id: 42,
+        match: detail,
+        archive_status: "complete",
+        message: "Match updated successfully.",
+        additions: [
+          {
+            id: 103,
+            operation_type: "edit",
+            entity_type: "match",
+            summary: "Edited match M1 A vs B",
+          },
+        ],
+      },
+    });
+  });
+  await page.goto("/json-editor?league=ctc&edit_match=42");
+  const header = page.locator("header");
+  await expect(header.getByRole("button", { name: "Exit edit mode" })).toBeVisible();
+  await expect(header.getByRole("button", { name: "Upload JSON" })).toHaveCount(0);
+  await page.getByLabel("Review Notes").fill("Adjusted timing");
+  await header.getByRole("button", { name: "Review Changes" }).click();
+  await page.getByText("Continue to final preview").click();
+  await page.getByRole("button", { name: "Save match changes" }).click();
+  const saved = page.getByRole("status", { name: "Saved match" });
+  await expect(saved).toContainText("Match updated successfully.");
+  await expect(saved.getByRole("button", { name: "Edit this match again" })).toBeVisible();
+  await expect(saved.getByRole("link", { name: "Return to Database Management" })).toBeVisible();
+  await expect(page.getByRole("log", { name: "Database activity" })).toContainText(
+    "Edited match M1 A vs B"
+  );
+});
+
 test("server preview review notes appear in Validation", async ({ page }) => {
   await prepareFailureCase(page, "/unused");
   const warning = "Server detected a match fact requiring administrator review.";

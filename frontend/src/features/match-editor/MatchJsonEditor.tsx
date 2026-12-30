@@ -146,6 +146,14 @@ function ReadOnlyControl({
   );
 }
 
+function mergeAdditionLogs(current: DatabaseAddition[], incoming: DatabaseAddition[]) {
+  const byId = new Map(current.map((entry) => [entry.id, entry]));
+  for (const entry of incoming) byId.set(entry.id, entry);
+  return Array.from(byId.values())
+    .sort((left, right) => right.id - left.id)
+    .slice(0, 100);
+}
+
 function fieldHasError(issues: Issue[], field: IssueField): boolean {
   return issues.some((issue) => issue.field === field && issue.level === "error");
 }
@@ -208,6 +216,7 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
   const editMatchIdValue = fixture ? 0 : Number(searchParams.get("edit_match"));
   const editMatchId =
     Number.isInteger(editMatchIdValue) && editMatchIdValue > 0 ? editMatchIdValue : null;
+  const editingId = editMatchId ?? fixture?.correction?.id;
   const [match, setMatch] = useState<MatchJson>(
     () => fixture?.initial ?? { ...clone(blankMatch), league }
   );
@@ -216,7 +225,6 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
   const scrimmageTrackPool = match.scrimmage_track_pool ?? defaultTrackPool;
   const scrimmageLeague = scrimmage ? scrimmageTrackPools[scrimmageTrackPool].league : null;
   const canViewDatabaseLog =
-    !isEvent &&
     !scrimmage &&
     auth.session?.authenticated === true &&
     (auth.session.admin?.role === "admin" || auth.session.admin?.role === "owner");
@@ -224,7 +232,11 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
   const [races, setRaces] = useState<RaceDraft[]>(() =>
     racesFromMatch(fixture?.initial ?? { ...clone(blankMatch), league })
   );
-  const [fileName, setFileName] = useState("New match JSON");
+  const [fileName, setFileName] = useState(
+    fixture?.correction
+      ? `Editing match ${editingId}: ${fixture.initial.match_label}`
+      : "New match JSON"
+  );
   const [identityStates, setIdentityStates] = useState<Record<string, IdentityState>>({});
   const [trackOptions, setTrackOptions] = useState<TrackOption[]>([]);
   const [tracksLoaded, setTracksLoaded] = useState(false);
@@ -1011,22 +1023,14 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
       return;
     }
     let cancelled = false;
-    const mergeLogs = (incoming: DatabaseAddition[]) =>
-      setAdditionLogs((current) => {
-        const byId = new Map(current.map((entry) => [entry.id, entry]));
-        incoming.forEach((entry) => {
-          byId.set(entry.id, entry);
-        });
-        return Array.from(byId.values())
-          .sort((left, right) => right.id - left.id)
-          .slice(0, 100);
-      });
+    let loading = false;
     const poll = () => {
-      if (cancelled || document.visibilityState !== "visible") return;
-      fetchDatabaseAdditions(100)
+      if (cancelled || loading || document.visibilityState !== "visible") return;
+      loading = true;
+      fetchDatabaseAdditions(100, fixture?.path)
         .then((history) => {
           if (!cancelled) {
-            mergeLogs(history);
+            setAdditionLogs((current) => mergeAdditionLogs(current, history));
             setAdditionStreamStatus("live");
             setLookupIssue("additions", null);
           }
@@ -1039,15 +1043,20 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
               lookupFailure(error, "Addition feed is reconnecting", "warning")
             );
           }
+        })
+        .finally(() => {
+          loading = false;
         });
     };
     poll();
+    document.addEventListener("visibilitychange", poll);
     const interval = window.setInterval(poll, 15_000);
     return () => {
       cancelled = true;
+      document.removeEventListener("visibilitychange", poll);
       window.clearInterval(interval);
     };
-  }, [canViewDatabaseLog, setLookupIssue]);
+  }, [canViewDatabaseLog, fixture?.path, setLookupIssue]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2143,6 +2152,16 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
       return;
     }
 
+    if (fixture?.correction) {
+      try {
+        sessionStorage.removeItem(fixture.draft);
+      } catch {
+        setLoadError("Could not clear this correction draft.");
+        return;
+      }
+      window.location.replace(leaguePath("/json-editor"));
+      return;
+    }
     editorVersion.current += 1;
     setSourceFingerprint(null);
     resetEditor({ ...clone(blankMatch), league }, "New match JSON");
@@ -2172,14 +2191,13 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
     }
   }
   function downloadEditReport(): void {
-    const reportId = fixture?.correction?.id ?? editMatchId;
-    if (!editSummary || !reportId) return;
+    if (!editSummary || !editingId) return;
     const report = {
       schema_version: 1,
       report_type: "match_edit_review",
       generated_at: new Date().toISOString(),
       match: {
-        match_id: reportId,
+        match_id: editingId,
         label: compiled.match_label ?? fileName,
         source_name: fileName,
         ...(fixture?.correction && {
@@ -2192,7 +2210,7 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
         description: "Transactionally replace match-owned records while retaining the match ID.",
         shared_entities_preserved:
           "Teams, players, tracks, memberships, and playoff setup are not deleted by the replacement.",
-        previous_source_archive: "The previous source is retained in the replaced archive.",
+        previous_source_archive: "The previous source is retained in the archive.",
         identifier_policy:
           "Existing record IDs are listed for review. Replacement IDs are assigned only when the edit is saved and are intentionally excluded from this preview report.",
       },
@@ -2211,7 +2229,7 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
     );
     const link = document.createElement("a");
     link.href = url;
-    link.download = `match-${reportId}-edit-review.json`;
+    link.download = `match-${editingId}-edit-review.json`;
     link.click();
     URL.revokeObjectURL(url);
   }
@@ -2237,7 +2255,7 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
       if (editorVersion.current !== requestVersion) return;
       setTablePreview(response.match);
       setPreviewMetadata(response.preview);
-      if ((editMatchId || correctionApi) && response.preview.edit_summary) {
+      if (editingId && response.preview.edit_summary) {
         setEditSummary(response.preview.edit_summary);
         setEditSummaryOpen(true);
       }
@@ -2312,7 +2330,7 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
     }
     if (
       !window.confirm(
-        editMatchId || correctionApi
+        editingId
           ? "Apply the reviewed changes to this match? The match-owned records will be replaced."
           : "Confirm that you want to upload this match?"
       )
@@ -2342,10 +2360,9 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
         expected_source_fingerprint: sourceHash,
         ...(correctionApi && { reason: correctionReason }),
       };
-      const result =
-        editMatchId || correctionApi
-          ? await patchJson<CommitResult>(endpoint, body)
-          : await postJson<CommitResult>(endpoint, body);
+      const result = editingId
+        ? await patchJson<CommitResult>(endpoint, body)
+        : await postJson<CommitResult>(endpoint, body);
       setCommitResult(result);
       setResultsImport(undefined);
       if (reviewSubmissionId && !fixture) {
@@ -2356,6 +2373,9 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
         }
       }
       if (result.match) setTablePreview(result.match);
+      if (canViewDatabaseLog && result.additions?.length) {
+        setAdditionLogs((current) => mergeAdditionLogs(current, result.additions));
+      }
       if (fixture) return;
       fetchMatchScopes()
         .then((scopes) => {
@@ -2387,30 +2407,21 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
         .catch((error) =>
           setLookupIssue("tracks", lookupFailure(error, "Track catalog could not be refreshed"))
         );
-      setAdditionLogs((current) => {
-        const byId = new Map(current.map((entry) => [entry.id, entry]));
-        result.additions.forEach((entry) => {
-          byId.set(entry.id, entry);
-        });
-        return Array.from(byId.values())
-          .sort((left, right) => right.id - left.id)
-          .slice(0, 100);
-      });
     } catch (error) {
-      setCommitError(error instanceof Error ? error.message : "Could not upload this match.");
+      setCommitError(
+        error instanceof Error
+          ? error.message
+          : editingId
+            ? "Could not save changes to this match."
+            : "Could not upload this match."
+      );
     } finally {
       setCommitLoading(false);
       setCommitAction(null);
     }
   }
   async function requestTablePreview(): Promise<void> {
-    if (
-      scrimmage ||
-      identityChecksPending ||
-      membershipStatus === "loading" ||
-      (editMatchId && !sourceFingerprint)
-    )
-      return;
+    if (reviewDisabled) return;
     const requestVersion = editorVersion.current;
     scrollToPreviewAfterReview.current = true;
     setPreviewLoading(true);
@@ -2525,15 +2536,35 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
       !!selectionMessage ||
       (!!correctionApi && !correctionReason.trim()));
   const reviewButtonClass = `rounded-md bg-emerald-500 px-4 py-2 font-bold text-black hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40 ${scrimmage ? "disabled:bg-zinc-700 disabled:text-gray-300" : ""}`;
-  const reviewButtonLabel = commitResult
-    ? editMatchId
-      ? "Saved"
-      : "Uploaded"
-    : previewLoading
-      ? "Preparing review..."
-      : editMatchId
-        ? "Review Changes"
-        : "Review & Upload";
+  const reviewDisabled =
+    scrimmage ||
+    previewLoading ||
+    commitLoading ||
+    editReloading ||
+    (Boolean(editMatchId) && !sourceFingerprint) ||
+    identityChecksPending ||
+    membershipStatus === "loading" ||
+    playoffContextStatus === "loading" ||
+    eventBlocked ||
+    errorCount > 0 ||
+    Boolean(commitResult || submissionReceipt);
+  function reviewButtonLabel() {
+    if (submissionReceipt) return "Submitted";
+    if (commitResult?.status === "duplicate") return "Already uploaded";
+    if (commitResult) return editingId ? "Saved" : "Uploaded";
+    if (previewLoading) return "Preparing review...";
+    return editingId ? "Review Changes" : "Review & Upload";
+  }
+  const reviewButton = !(editingId && commitResult) && (
+    <button
+      type="button"
+      disabled={reviewDisabled}
+      onClick={requestTablePreview}
+      className={reviewButtonClass}
+    >
+      {reviewButtonLabel()}
+    </button>
+  );
   const leagueValid =
     scopesLoaded &&
     matchScopes.some((scope) => normalized(scope.league) === normalized(match.league));
@@ -2602,7 +2633,7 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
               ) : null}
             </div>
             <h1 className="mt-2 text-2xl font-bold sm:text-3xl">
-              {editMatchId ? `Edit Match ${editMatchId}` : "Match JSON Editor"}
+              {editingId ? `Edit Match ${editingId}` : "Match JSON Editor"}
             </h1>
             <p className="text-sm text-gray-300">{fileName}</p>
           </div>
@@ -2625,7 +2656,7 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                   ))}
                 </select>
               </label>
-            ) : !editMatchId ? (
+            ) : !editingId ? (
               <LeagueHeaderControls eventBrand={fixture?.brand} className="mr-1" />
             ) : null}
             <input
@@ -2640,7 +2671,7 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                 event.currentTarget.value = "";
               }}
             />
-            {editMatchId ? (
+            {editingId ? (
               <button
                 type="button"
                 disabled={previewLoading || commitLoading || editReloading}
@@ -2694,25 +2725,7 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
             >
               Download JSON
             </button>
-            {!(editMatchId && commitResult) ? (
-              <button
-                type="button"
-                disabled={
-                  scrimmage ||
-                  previewLoading ||
-                  (Boolean(editMatchId) && !sourceFingerprint) ||
-                  identityChecksPending ||
-                  membershipStatus === "loading" ||
-                  eventBlocked ||
-                  errorCount > 0 ||
-                  Boolean(commitResult)
-                }
-                onClick={requestTablePreview}
-                className={reviewButtonClass}
-              >
-                {reviewButtonLabel}
-              </button>
-            ) : null}
+            {reviewButton}
           </div>
         </header>
         {pastePanelOpen ? (
@@ -2807,8 +2820,8 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
               )}
               <p className="mt-2 text-gray-300">
                 Saving will transactionally replace this match&apos;s owned rows while retaining
-                match ID {fixture?.correction?.id ?? editMatchId}. Shared teams, players, tracks,
-                memberships, and playoff setup are preserved.
+                match ID {editingId}. Shared teams, players, tracks, memberships, and playoff setup
+                are preserved.
               </p>
               <div className="mt-4 grid gap-4 sm:grid-cols-2">
                 {Object.keys(editSummary.records_before).map((recordType) => (
@@ -2873,7 +2886,7 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
               </div>
               <p className="mt-4 text-sm text-gray-400">
                 {editSummary.new_entries.length} new database entries require the same explicit
-                approvals as a new upload. The old source is retained under the replaced archive.
+                approvals as a new upload. The previous source is retained in the archive.
               </p>
               <div className="mt-5 flex justify-end gap-3">
                 <button
@@ -2937,22 +2950,26 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
               </details>
             </div>
           )}
-          {fixture?.correction && (
+          {editingId && !commitResult && (
             <button
               type="button"
+              disabled={previewLoading || commitLoading || editReloading}
               className="underline"
               onClick={() => {
-                if (window.confirm("Discard correction edits and reload the accepted source?")) {
-                  try {
-                    sessionStorage.removeItem(fixture.draft);
-                    window.location.reload();
-                  } catch {
-                    setLoadError("Could not clear this correction draft.");
-                  }
+                if (!window.confirm("Discard changes and reload the saved match?")) return;
+                if (!fixture) {
+                  void reloadEditedMatch();
+                  return;
+                }
+                try {
+                  sessionStorage.removeItem(fixture.draft);
+                  window.location.reload();
+                } catch {
+                  setLoadError("Could not clear this correction draft.");
                 }
               }}
             >
-              Discard changes and reload accepted source
+              Discard changes and reload saved match
             </button>
           )}
           {selectionMessage &&
@@ -4530,26 +4547,7 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                     warnings
                   </p>
                 </div>
-                {!(editMatchId && commitResult) ? (
-                  <button
-                    type="button"
-                    disabled={
-                      scrimmage ||
-                      previewLoading ||
-                      (Boolean(editMatchId) && !sourceFingerprint) ||
-                      eventBlocked ||
-                      identityChecksPending ||
-                      membershipStatus === "loading" ||
-                      playoffContextStatus === "loading" ||
-                      errorCount > 0 ||
-                      Boolean(commitResult)
-                    }
-                    onClick={requestTablePreview}
-                    className={reviewButtonClass}
-                  >
-                    {reviewButtonLabel}
-                  </button>
-                ) : null}
+                {reviewButton}
               </div>
               {scrimmage ? (
                 <p className="mb-3 text-sm text-gray-300">
@@ -4564,7 +4562,11 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
               <div className="max-h-96 space-y-2 overflow-auto">
                 {displayedIssues.length === 0 ? (
                   <p className="text-emerald-300">
-                    {scrimmage ? "No validation issues." : "Ready to review and upload."}
+                    {scrimmage || commitResult || submissionReceipt
+                      ? "No validation issues."
+                      : editingId
+                        ? "Ready to review changes."
+                        : "Ready to review and upload."}
                   </p>
                 ) : (
                   displayedIssues.map((issue, index) => (
@@ -4607,10 +4609,10 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-xl font-bold">Match Table Preview</h2>
-                  {tablePreview?.review_notes && (
+                  {!commitResult && tablePreview?.review_notes && (
                     <p className="mt-1 text-sm text-amber-300">{tablePreview.review_notes}</p>
                   )}
-                  {previewMetadata && (
+                  {previewMetadata && !commitResult && (
                     <p className="mt-1 break-all text-sm text-gray-300">
                       Archive destination:{" "}
                       <strong className="text-white">{previewMetadata.archive_path}</strong>
@@ -4643,36 +4645,22 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                 </p>
               )}
               {commitResult && (
-                <div className="mb-4 border border-emerald-400/35 bg-emerald-950/25 p-3 text-emerald-100">
+                <div
+                  role="status"
+                  aria-label="Saved match"
+                  className={
+                    commitResult.archive_status === "repair_required"
+                      ? "mb-4 border border-amber-400/35 bg-amber-950/25 p-3 text-amber-100"
+                      : "mb-4 border border-emerald-400/35 bg-emerald-950/25 p-3 text-emerald-100"
+                  }
+                >
                   <p className="font-bold">{commitResult.message}</p>
-                  <p className="mt-1 text-sm">
-                    Match ID {commitResult.match_id} · {commitResult.archive_path}
-                    {fixture && (
-                      <>
-                        <a className="block underline" href={leaguePath("/json-editor")}>
-                          Reload draw and select next game
-                        </a>
-                        {commitResult.archive_status === "complete" && (
-                          <a
-                            className="block underline"
-                            href={leaguePath(
-                              `/json-editor?correct_result=${commitResult.match_id}`
-                            )}
-                          >
-                            Edit this match again
-                          </a>
-                        )}
-                        {auth.session?.authenticated &&
-                          commitResult.additions?.map((row) => (
-                            <span key={row.id} className="block">
-                              {row.summary}
-                            </span>
-                          ))}
-                      </>
-                    )}
+                  <p className="mt-1 break-all text-sm">
+                    Match ID {commitResult.match_id}
+                    {commitResult.archive_path && <> · {commitResult.archive_path}</>}
                   </p>
-                  {editMatchId ? (
-                    <div className="mt-3 flex flex-wrap gap-2">
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {editMatchId ? (
                       <button
                         type="button"
                         disabled={editReloading}
@@ -4681,14 +4669,39 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                       >
                         {editReloading ? "Reloading…" : "Edit this match again"}
                       </button>
-                      <Link
-                        to={leaguePath("/admin/database")}
+                    ) : commitResult.archive_status === "complete" ? (
+                      <a
+                        href={leaguePath(
+                          `/json-editor?${fixture ? "correct_result" : "edit_match"}=${commitResult.match_id}`
+                        )}
+                        className="rounded bg-emerald-500 px-4 py-2 font-bold text-black hover:bg-emerald-400"
+                      >
+                        Edit this match again
+                      </a>
+                    ) : null}
+                    {fixture && !editingId && (
+                      <a
+                        className="rounded border border-white/20 px-4 py-2 font-semibold text-white hover:bg-white/10"
+                        href={leaguePath("/json-editor")}
+                      >
+                        Select next game
+                      </a>
+                    )}
+                    <Link
+                      to={leaguePath("/admin/database")}
+                      className="rounded border border-white/20 px-4 py-2 font-semibold text-white hover:bg-white/10"
+                    >
+                      Return to Database Management
+                    </Link>
+                    {canViewDatabaseLog && (
+                      <a
+                        href="#database-activity"
                         className="rounded border border-white/20 px-4 py-2 font-semibold text-white hover:bg-white/10"
                       >
-                        Return to Database Management
-                      </Link>
-                    </div>
-                  ) : null}
+                        View database activity
+                      </a>
+                    )}
+                  </div>
                 </div>
               )}
               {submissionReceipt && (
@@ -4696,6 +4709,11 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                   <p className="font-bold">Submitted for administrator review.</p>
                   <p className="mt-1 text-sm">
                     Save receipt <strong>{submissionReceipt.receipt}</strong> to check its status.
+                    {fixture && (
+                      <a className="mt-2 block underline" href={leaguePath("/json-editor")}>
+                        Select next game
+                      </a>
+                    )}
                   </p>
                 </div>
               )}
@@ -4707,8 +4725,8 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                     </p>
                     <p className="text-sm text-gray-400">
                       {auth.session?.authenticated
-                        ? editMatchId || correctionApi
-                          ? "Saving reruns validation, replaces only match-owned records in one transaction, and archives the previous source."
+                        ? editingId
+                          ? "Saving validates the changes again, keeps the match ID and retains the previous source in the archive."
                           : pendingReview
                             ? "Confirming reruns validation and commits the database before promoting the accepted archive object."
                             : "Upload this match now, or submit it to the review queue without changing analytics."
@@ -4734,10 +4752,7 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                     >
                       Discard preview
                     </button>
-                    {auth.session?.authenticated &&
-                    !pendingReview &&
-                    !editMatchId &&
-                    !correctionApi ? (
+                    {auth.session?.authenticated && !pendingReview && !editingId ? (
                       <button
                         type="button"
                         disabled={
@@ -4767,9 +4782,11 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                       (commitAction === "review" && !auth.session?.authenticated)
                         ? commitAction === "review"
                           ? "Submitting..."
-                          : "Uploading..."
+                          : editingId
+                            ? "Saving..."
+                            : "Uploading..."
                         : auth.session?.authenticated
-                          ? editMatchId || correctionApi
+                          ? editingId
                             ? "Save match changes"
                             : pendingReview
                               ? "Accept reviewed match"
@@ -4788,13 +4805,18 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
             </section>
           )}
           {canViewDatabaseLog ? (
-            <section className="mt-5 border border-white/10 bg-zinc-950/85 p-4 shadow-2xl">
+            <section
+              id="database-activity"
+              aria-label="Database Addition Log"
+              className="mt-5 border border-white/10 bg-zinc-950/85 p-4 shadow-2xl"
+            >
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-xl font-bold">Database Addition Log</h2>
                   <p className="mt-1 text-sm text-gray-400">
-                    Committed additions and match edits only; previews and failed changes never
-                    appear.
+                    {fixture
+                      ? `Recent additions and match edits for ${fixture.title}.`
+                      : "Recent league additions and match edits."}
                   </p>
                 </div>
                 <span
@@ -4807,14 +4829,18 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                       : "Reconnecting"}
                 </span>
               </div>
-              <div className="mt-4 max-h-80 overflow-auto border-t border-white/10">
+              <div
+                role="log"
+                aria-label="Database activity"
+                className="mt-4 max-h-80 overflow-auto border-t border-white/10"
+              >
                 {additionLogs.length === 0 ? (
-                  <p className="py-4 text-sm text-gray-400">No committed additions recorded yet.</p>
+                  <p className="py-4 text-sm text-gray-400">No committed activity yet.</p>
                 ) : (
                   additionLogs.map((entry) => (
                     <div
                       key={entry.id}
-                      className="grid gap-1 border-b border-white/10 py-2 text-sm sm:grid-cols-[6rem_10rem_1fr_15rem_auto] sm:items-center"
+                      className="grid gap-1 border-b border-white/10 py-2 text-sm [overflow-wrap:anywhere] lg:grid-cols-[6rem_10rem_minmax(0,1fr)_15rem_auto] lg:items-center"
                     >
                       <span
                         className={`w-fit rounded px-2 py-0.5 text-xs font-bold uppercase ${entry.operation_type === "edit" ? "bg-amber-500/15 text-amber-300" : "bg-emerald-500/15 text-emerald-300"}`}
@@ -4841,7 +4867,7 @@ function Editor({ fixture }: { fixture?: Fixture }): React.JSX.Element {
                 )}
               </div>
             </section>
-          ) : !scrimmage && (!fixture || !auth.session?.authenticated) ? (
+          ) : !scrimmage && !auth.session?.authenticated ? (
             <section className="mt-5 border border-white/10 bg-zinc-950/85 p-4 text-sm text-gray-300">
               Public submissions enter the review queue only. Administrator sign-in is required to
               import matches or view database addition details.{" "}

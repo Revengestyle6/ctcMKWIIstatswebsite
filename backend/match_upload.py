@@ -4,6 +4,7 @@ import os
 import re
 import tempfile
 from dataclasses import dataclass
+from datetime import timezone
 from pathlib import Path
 from typing import Any
 
@@ -413,7 +414,9 @@ def _addition_data(instance: Any) -> tuple[str, int, str, dict[str, Any]]:
         return (
             "player_season_entry",
             instance.player_season_entry_id,
-            f"Added season entry for player {instance.player_id}",
+            f"Added tournament entry for player {instance.player_id}"
+            if instance.tournament_id is not None
+            else f"Added season entry for player {instance.player_id}",
             details,
         )
     if isinstance(instance, Track):
@@ -509,7 +512,9 @@ def serialize_addition_log(log: DatabaseAdditionLog) -> dict[str, Any]:
         "entity_id": log.entity_id,
         "summary": log.summary,
         "details": json.loads(log.details_json or "{}"),
-        "created_at": log.created_at.isoformat() if log.created_at else None,
+        "created_at": log.created_at.astimezone(timezone.utc).isoformat()
+        if log.created_at
+        else None,
     }
 
 
