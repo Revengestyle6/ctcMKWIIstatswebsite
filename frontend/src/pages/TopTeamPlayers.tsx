@@ -26,7 +26,10 @@ export default function TopTeamPlayers() {
   const matchSet = parseMatchSet(searchParams.get("match_set"));
   const includeUnaccounted = searchParams.get("include_unaccounted") === "true";
   const [teams, setTeams] = useState<string[]>([]);
-  const [selectedTeam, setSelectedTeam] = useState("");
+  // A round change renders before the directory reset effect runs.
+  const scopeKey = JSON.stringify([analytics, season, division]);
+  const [selection, setSelection] = useState({ scopeKey, name: "" });
+  const selectedTeam = selection.scopeKey === scopeKey ? selection.name : "";
   const [teamIds, setTeamIds] = useState<Record<string, number>>({});
   const [playerResult, setPlayerResult] = useState<{
     key: string;
@@ -59,7 +62,7 @@ export default function TopTeamPlayers() {
     let cancelled = false;
     if (!season || !division) {
       setTeams([]);
-      setSelectedTeam("");
+      setSelection({ scopeKey, name: "" });
       setTeamIds({});
       setPlayerResult(null);
       setTrackResult(null);
@@ -70,7 +73,7 @@ export default function TopTeamPlayers() {
       return;
     }
     setTeams([]);
-    setSelectedTeam("");
+    setSelection({ scopeKey, name: "" });
     setTeamIds({});
     setPlayerResult(null);
     setTrackResult(null);
@@ -79,7 +82,11 @@ export default function TopTeamPlayers() {
     setPlayersError("");
     setTracksError("");
     Promise.all([
-      fetchJson<string[]>("/api/teams", { ...analytics, season, division }),
+      (analytics.analyticsEvent ? fetchCachedJson : fetchJson)<string[]>("/api/teams", {
+        ...analytics,
+        season,
+        division,
+      }),
       fetchTeamScopes(analytics),
     ])
       .then(([data, scopes]) => {
@@ -97,7 +104,7 @@ export default function TopTeamPlayers() {
               .map((scope) => [scope.clan_tag, scope.team_id])
           )
         );
-        setSelectedTeam(sorted[0] ?? "");
+        setSelection({ scopeKey, name: sorted[0] ?? "" });
       })
       .catch((requestError: unknown) => {
         if (!cancelled)
@@ -108,7 +115,7 @@ export default function TopTeamPlayers() {
     return () => {
       cancelled = true;
     };
-  }, [analytics, tournament, league, season, division]);
+  }, [analytics, tournament, league, season, division, scopeKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -245,7 +252,7 @@ export default function TopTeamPlayers() {
                 id="team-player-team"
                 className="min-w-40 rounded-md border border-gray-400 bg-white px-4 py-2 text-black focus:outline-none focus:ring-2 focus:ring-blue-500"
                 value={selectedTeam}
-                onChange={(event) => setSelectedTeam(event.target.value)}
+                onChange={(event) => setSelection({ scopeKey, name: event.target.value })}
                 disabled={!division || teams.length === 0}
               >
                 <option value="">Select a team</option>

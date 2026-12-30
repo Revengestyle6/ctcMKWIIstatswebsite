@@ -627,54 +627,29 @@ def _player_match_summary(
     }
 
 
-def get_player_overview(
+def player_report(session, player_id, league, role, match_set, include_unaccounted):
+    """Share race classification across the two statistics panels."""
+    scope = _resolve_scope(session, league=league)
+    rows = _player_race_rows(session, player_id, scope, match_set=match_set)
+    _, classified = role_coverage(rows, confirmed_5v5_race_ids(session, rows))
+    metrics, _, _, _ = _player_summary(
+        session, scope, player_id, rows, classified, role, match_set, include_unaccounted
+    )
+    return metrics, summarize_tracks(classified, role, 2)
+
+
+def _player_summary(
+    session,
+    scope,
     player_id,
-    league="ctc",
-    season=None,
-    division=None,
+    rows,
+    classified,
+    role,
+    match_set,
+    include_unaccounted,
     team_id=None,
-    min_races=12,
-    role="runner",
-    match_set="regular",
-    session=None,
-    include_unaccounted=False,
     team_season_entry_id=None,
 ):
-    role = normalize_role(role)
-    match_set = normalize_match_set(match_set)
-    if session is None:
-        with analytics_session(SessionLocal) as owned_session:
-            return get_player_overview(
-                player_id,
-                league=league,
-                season=season,
-                division=division,
-                team_id=team_id,
-                team_season_entry_id=team_season_entry_id,
-                min_races=min_races,
-                role=role,
-                match_set=match_set,
-                session=owned_session,
-                include_unaccounted=include_unaccounted,
-            )
-
-    scope = _resolve_scope(session, league=league, season=season, division=division)
-    player = league_player(session, player_id, scope.league_code)
-    if not player:
-        raise DashboardNotFound("Player not found.")
-    if team_id is not None and not session.get(Team, team_id):
-        raise DashboardError("Unknown team filter.")
-
-    rows = _player_race_rows(
-        session,
-        player_id,
-        scope,
-        team_id=team_id,
-        match_set=match_set,
-        team_season_entry_id=team_season_entry_id,
-    )
-    confirmed = confirmed_5v5_race_ids(session, rows)
-    coverage, classified = role_coverage(rows, confirmed)
     selected = [item for item in classified if item[1] == role]
     available_aggregates = aggregate_player_rows(
         session,
@@ -781,7 +756,6 @@ def get_player_overview(
     for row in recent_matches:
         record[_record_key(row["result"])] += 1
 
-    identity = _player_identity(session, player, scope.league_code)
     metrics.update(
         {
             "matches": len(match_ids),
@@ -791,6 +765,70 @@ def get_player_overview(
             "best_gp_score": max(gp_scores, default=None),
         }
     )
+    return metrics, available_aggregates, record, recent_matches
+
+
+def get_player_overview(
+    player_id,
+    league="ctc",
+    season=None,
+    division=None,
+    team_id=None,
+    min_races=12,
+    role="runner",
+    match_set="regular",
+    session=None,
+    include_unaccounted=False,
+    team_season_entry_id=None,
+):
+    role = normalize_role(role)
+    match_set = normalize_match_set(match_set)
+    if session is None:
+        with analytics_session(SessionLocal) as owned_session:
+            return get_player_overview(
+                player_id,
+                league=league,
+                season=season,
+                division=division,
+                team_id=team_id,
+                team_season_entry_id=team_season_entry_id,
+                min_races=min_races,
+                role=role,
+                match_set=match_set,
+                session=owned_session,
+                include_unaccounted=include_unaccounted,
+            )
+
+    scope = _resolve_scope(session, league=league, season=season, division=division)
+    player = league_player(session, player_id, scope.league_code)
+    if not player:
+        raise DashboardNotFound("Player not found.")
+    if team_id is not None and not session.get(Team, team_id):
+        raise DashboardError("Unknown team filter.")
+
+    rows = _player_race_rows(
+        session,
+        player_id,
+        scope,
+        team_id=team_id,
+        match_set=match_set,
+        team_season_entry_id=team_season_entry_id,
+    )
+    confirmed = confirmed_5v5_race_ids(session, rows)
+    coverage, classified = role_coverage(rows, confirmed)
+    metrics, available_aggregates, record, recent_matches = _player_summary(
+        session,
+        scope,
+        player_id,
+        rows,
+        classified,
+        role,
+        match_set,
+        include_unaccounted,
+        team_id,
+        team_season_entry_id,
+    )
+    identity = _player_identity(session, player, scope.league_code)
     return {
         "identity": identity,
         "role": role,
@@ -989,6 +1027,17 @@ def get_player_tracks(
     )
     confirmed = confirmed_5v5_race_ids(session, rows)
     coverage, classified = role_coverage(rows, confirmed)
+    return {
+        "player_id": player_id,
+        "role": role,
+        "scope": {**_scope_payload(scope), "team_id": team_id, "match_set": match_set},
+        "minimum_races": min_races,
+        "role_coverage": coverage,
+        "tracks": summarize_tracks(classified, role, min_races),
+    }
+
+
+def summarize_tracks(classified, role, min_races):
     tracks = defaultdict(list)
     names = {}
     for item in classified:
@@ -1020,14 +1069,7 @@ def get_player_tracks(
             row["name"].lower(),
         )
     )
-    return {
-        "player_id": player_id,
-        "role": role,
-        "scope": {**_scope_payload(scope), "team_id": team_id, "match_set": match_set},
-        "minimum_races": min_races,
-        "role_coverage": coverage,
-        "tracks": results,
-    }
+    return results
 
 
 def get_track_player_rankings(

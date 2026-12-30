@@ -36,7 +36,10 @@ export default function PlayerStats() {
   const matchSet = parseMatchSet(searchParams.get("match_set"));
   const includeUnaccounted = searchParams.get("include_unaccounted") === "true";
   const [playerDirectory, setPlayerDirectory] = useState<PlayerDirectoryEntry[]>([]);
-  const [selectedPlayer, setSelectedPlayer] = useState("");
+  // A round change renders before the directory reset effect runs.
+  const scopeKey = JSON.stringify([analytics, season, division]);
+  const [selection, setSelection] = useState({ scopeKey, name: "" });
+  const selectedPlayer = selection.scopeKey === scopeKey ? selection.name : "";
   const [playerSearch, setPlayerSearch] = useState("");
   const [stats, setStats] = useState<{
     key: string;
@@ -60,7 +63,7 @@ export default function PlayerStats() {
     let cancelled = false;
     if (!season || !division) {
       setPlayerDirectory([]);
-      setSelectedPlayer("");
+      setSelection({ scopeKey, name: "" });
       setPlayerSearch("");
       setStats(null);
       setLoading(false);
@@ -68,7 +71,7 @@ export default function PlayerStats() {
       return;
     }
     setPlayerDirectory([]);
-    setSelectedPlayer("");
+    setSelection({ scopeKey, name: "" });
     setPlayerSearch("");
     setStats(null);
     setLoading(false);
@@ -90,7 +93,7 @@ export default function PlayerStats() {
     return () => {
       cancelled = true;
     };
-  }, [analytics, league, season, division]);
+  }, [analytics, league, season, division, scopeKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -101,28 +104,31 @@ export default function PlayerStats() {
     }
     setLoading(true);
     setError("");
-    Promise.all([
-      fetchCachedJson<LegacyPlayerTracksResponse>("/api/player", {
-        ...analytics,
-        name: selectedPlayer,
-        season,
-        division,
-        role,
-        match_set: matchSet,
-      }),
-      fetchCachedJson<LegacyPlayerAverageResponse>("/api/player-avg", {
-        ...analytics,
-        name: selectedPlayer,
-        season,
-        division,
-        role,
-        match_set: matchSet,
-        include_unaccounted: includeUnaccounted ? "true" : undefined,
-      }),
-    ])
-      .then(([tracks, average]) => {
+    const params = {
+      ...analytics,
+      name: selectedPlayer,
+      season,
+      division,
+      role,
+      match_set: matchSet,
+    };
+    const averageParams = {
+      ...params,
+      include_unaccounted: includeUnaccounted ? "true" : undefined,
+    };
+    const report = analytics.analyticsEvent
+      ? fetchCachedJson<{
+          tracks: LegacyPlayerTracksResponse;
+          average: LegacyPlayerAverageResponse;
+        }>("/api/player-report", averageParams)
+      : Promise.all([
+          fetchCachedJson<LegacyPlayerTracksResponse>("/api/player", params),
+          fetchCachedJson<LegacyPlayerAverageResponse>("/api/player-avg", averageParams),
+        ]).then(([tracks, average]) => ({ tracks, average }));
+    report
+      .then(({ tracks, average }) => {
         if (!cancelled) setStats({ key: queryKey, tracks, average });
-        const params = { ...analytics, name: selectedPlayer, season, division, role };
+        if (analytics.analyticsEvent) return;
         prefetchMatchSetVariants("/api/player", params, matchSet);
         prefetchMatchSetVariants("/api/player-avg", params, matchSet);
       })
@@ -158,7 +164,7 @@ export default function PlayerStats() {
 
   function updatePlayerSearch(nextSearch: string) {
     setPlayerSearch(nextSearch);
-    setSelectedPlayer("");
+    setSelection({ scopeKey, name: "" });
   }
 
   const normalizedPlayerSearch = playerSearch.trim().toLocaleLowerCase();
@@ -222,7 +228,7 @@ export default function PlayerStats() {
                 id="legacy-player-select"
                 className="w-full rounded-b-md border border-t-0 border-gray-400 bg-white px-4 py-2 text-black focus:relative focus:z-10 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 value={selectedPlayer}
-                onChange={(event) => setSelectedPlayer(event.target.value)}
+                onChange={(event) => setSelection({ scopeKey, name: event.target.value })}
                 disabled={!division || filteredPlayers.length === 0}
               >
                 <option value="">

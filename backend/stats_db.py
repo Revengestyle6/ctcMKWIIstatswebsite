@@ -67,6 +67,27 @@ __all__ = [
 SessionLocal = get_session_factory()
 
 
+def tournament_player_report(player, role, league, include_unaccounted):
+    from player_dashboard_stats import player_report
+
+    with analytics_session(SessionLocal) as session:
+        scope = _get_scope(session, league_code=league)
+        row = _resolve_player(session, player, scope)
+        metrics, tracks = player_report(
+            session, row.player_id, league, role, "all", include_unaccounted
+        )
+        return {
+            "tracks": {"player": player, "role": role, "results": tracks},
+            "average": {
+                "role": role,
+                "player_id": row.player_id,
+                "player_name": _display_player(row),
+                "team_name": row.clan_tag,
+                "metrics": metrics,
+            },
+        }
+
+
 def findplayeravg(
     player,
     track="",
