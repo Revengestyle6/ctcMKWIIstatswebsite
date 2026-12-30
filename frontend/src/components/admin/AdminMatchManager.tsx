@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { deleteJson, fetchJson, fetchMatchScopes, type MatchScope } from "../../api";
-import { isLeagueCode } from "../../config/leagues";
+import { isLeagueCode, type LeagueCode } from "../../config/leagues";
 import { useLeague } from "../../context/LeagueContext";
+import type { Card } from "../../features/tournament/Cards";
 
 type ManagedMatch = {
   match_id: number;
@@ -50,8 +51,150 @@ type ManagementDetail = {
   source_fingerprint: string;
 };
 
+type TournamentResult = { id: number; label: string; archive: string };
+
+function TournamentMatches({ host, slug }: { host: LeagueCode; slug: string }) {
+  const [results, setResults] = useState<TournamentResult[]>([]);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [query, setQuery] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    fetchJson<TournamentResult[]>(`/api/admin/tournaments/${host}/${slug}/matches`)
+      .then((rows) => {
+        if (active) setResults(rows);
+      })
+      .catch((caught: unknown) => {
+        if (active) setError(caught instanceof Error ? caught.message : "Could not load matches.");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [host, slug]);
+
+  const search = query.trim().toLowerCase();
+  const matches = results.filter((row) => row.label.toLowerCase().includes(search));
+  return (
+    <>
+      <label className="mt-4 block text-sm text-gray-300">
+        Search
+        <input
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="Match label"
+          className="mt-1 w-full rounded border border-white/15 bg-black/40 px-3 py-2"
+        />
+      </label>
+      {error && <p className="mt-3 text-sm text-red-300">{error}</p>}
+      <div className="mt-4 max-h-80 overflow-auto border border-white/10">
+        {loading && <p className="p-4 text-gray-400">Loading matches…</p>}
+        {!loading && !error && matches.length === 0 && (
+          <p className="p-4 text-gray-400">No matching tournament results.</p>
+        )}
+        {matches.map((row) => (
+          <div
+            key={row.id}
+            className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 p-3 last:border-b-0"
+          >
+            <div>
+              <p className="font-semibold">{row.label}</p>
+              <p className="text-xs uppercase text-gray-400">
+                ID {row.id} · Archive {row.archive}
+              </p>
+            </div>
+            {row.archive === "complete" ? (
+              <Link
+                to={`/json-editor?league=${host}&event=${encodeURIComponent(slug)}&correct_result=${row.id}`}
+                className="rounded bg-blue-500 px-3 py-2 text-sm font-bold"
+              >
+                Edit
+              </Link>
+            ) : (
+              <span className="text-sm text-gray-400">Editing requires a complete archive.</span>
+            )}
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
 export default function AdminMatchManager(): React.JSX.Element {
-  const { league, setLeague } = useLeague();
+  const { league, activeSlug } = useLeague();
+  return <MatchManager key={`${league}:${activeSlug}`} />;
+}
+
+function MatchManager() {
+  const { league, setLeague, tournament } = useLeague();
+  const [events, setEvents] = useState<Card[]>([]);
+  const [catalogError, setCatalogError] = useState("");
+  const [slug, setSlug] = useState(tournament?.slug ?? "");
+
+  useEffect(() => {
+    let active = true;
+    fetchJson<Card[]>(`/api/tournaments/${league}`)
+      .then((cards) => {
+        if (active) setEvents(cards.filter((card) => card.host === league));
+      })
+      .catch(() => {
+        if (active) setCatalogError("Could not load tournaments.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [league]);
+
+  return (
+    <section className="border border-white/15 bg-zinc-950/90 p-5">
+      <h2 className="text-xl font-bold">Uploaded matches</h2>
+      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+        <label className="text-sm text-gray-300">
+          League
+          <select
+            disabled={Boolean(tournament)}
+            value={league}
+            onChange={(event) => {
+              if (isLeagueCode(event.target.value)) setLeague(event.target.value);
+            }}
+            className="mt-1 w-full rounded border border-white/15 bg-black/40 px-3 py-2"
+          >
+            <option value="ctc">CTC</option>
+            <option value="gsc">GSC</option>
+          </select>
+        </label>
+        <label className="text-sm text-gray-300">
+          Competition
+          <select
+            value={slug}
+            onChange={(event) => setSlug(event.target.value)}
+            className="mt-1 w-full rounded border border-white/15 bg-black/40 px-3 py-2"
+          >
+            <option value="">League matches</option>
+            <optgroup label="Tournaments">
+              {tournament && !events.some((event) => event.slug === tournament.slug) && (
+                <option value={tournament.slug}>{tournament.name}</option>
+              )}
+              {events.map((event) => (
+                <option key={event.slug} value={event.slug}>
+                  {event.name}
+                </option>
+              ))}
+            </optgroup>
+          </select>
+        </label>
+      </div>
+      {catalogError && <p className="mt-3 text-sm text-red-300">{catalogError}</p>}
+      {slug ? <TournamentMatches key={slug} host={league} slug={slug} /> : <LeagueMatches />}
+    </section>
+  );
+}
+
+function LeagueMatches() {
+  const { league } = useLeague();
   const [matches, setMatches] = useState<ManagedMatch[]>([]);
   const [scopes, setScopes] = useState<MatchScope[]>([]);
   const [season, setSeason] = useState("");
@@ -62,20 +205,12 @@ export default function AdminMatchManager(): React.JSX.Element {
   const [deleting, setDeleting] = useState(false);
   const [detail, setDetail] = useState<ManagementDetail | null>(null);
   const [confirmation, setConfirmation] = useState("");
-  const previousLeague = useRef(league);
 
   useEffect(() => {
     fetchMatchScopes()
       .then(setScopes)
       .catch(() => setScopes([]));
   }, []);
-
-  useEffect(() => {
-    if (previousLeague.current === league) return;
-    previousLeague.current = league;
-    setSeason("");
-    setDivision("");
-  }, [league]);
 
   const seasons = Array.from(
     new Set(scopes.filter((scope) => scope.league === league).map((scope) => scope.season))
@@ -162,29 +297,11 @@ export default function AdminMatchManager(): React.JSX.Element {
   }
 
   return (
-    <section className="border border-white/15 bg-zinc-950/90 p-5">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold">Uploaded matches</h2>
-          <p className="mt-1 text-sm text-gray-400">
-            Edit through the match JSON workflow, or review exact database impact before deletion.
-          </p>
-        </div>
-      </div>
-      <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <label className="text-sm text-gray-300">
-          League
-          <select
-            value={league}
-            onChange={(event) => {
-              if (isLeagueCode(event.target.value)) setLeague(event.target.value);
-            }}
-            className="mt-1 w-full rounded border border-white/15 bg-black/40 px-3 py-2"
-          >
-            <option value="ctc">CTC</option>
-            <option value="gsc">GSC</option>
-          </select>
-        </label>
+    <>
+      <p className="mt-3 text-sm text-gray-400">
+        Edit through the match JSON workflow, or review exact database impact before deletion.
+      </p>
+      <div className="mt-4 grid gap-3 sm:grid-cols-3">
         <label className="text-sm text-gray-300">
           Season
           <select
@@ -407,6 +524,6 @@ export default function AdminMatchManager(): React.JSX.Element {
           </section>
         </div>
       ) : null}
-    </section>
+    </>
   );
 }
