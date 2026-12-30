@@ -223,6 +223,32 @@ def overview(session, event):
     )
 
 
+def analytics_match_ids(session, event, stage):
+    """Use the published pairing stages without projecting standings or media."""
+    from tournament_format import construct
+
+    statement = select(Match.match_id).where(
+        Match.tournament_id == event.tournament_id, Match.result_type == "played"
+    )
+    if stage != "total":
+        definition = session.get(
+            TournamentDefinition, (event.tournament_id, event.published_revision)
+        )
+        ids = [entry.team_season_entry_id for entry in registrations(session, event)]
+        config, series, _, _ = construct(ids, definition.settings["construction"])
+        pairs = session.scalars(
+            select(TournamentPairing).where(TournamentPairing.tournament_id == event.tournament_id)
+        )
+        view = {
+            "fixtures": config["fixtures"],
+            "series": series,
+            "matches": [{"id": pair.pairing_id, "key": pairing_key(pair)} for pair in pairs],
+        }
+        pairing_ids = [pair["id"] for pair in round_games(view, stage)]
+        statement = statement.where(Match.pairing_id.in_(pairing_ids))
+    return tuple(session.scalars(statement.order_by(Match.match_id)))
+
+
 def round_games(view, stage):
     rounds = {g["key"]: GROUP for g in view["fixtures"]}
     rounds.update({g["key"]: g["round"] for g in view["series"]})

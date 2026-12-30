@@ -64,8 +64,10 @@ def confirmed_5v5_race_ids(session, rows):
 
     all_results = list(
         session.execute(
-            select(RacePlayerResult).where(RacePlayerResult.race_id.in_(candidate_ids))
-        ).scalars()
+            select(
+                RacePlayerResult.race_id, RacePlayerResult.player_id, RacePlayerResult.match_team_id
+            ).where(RacePlayerResult.race_id.in_(candidate_ids))
+        )
     )
     return _confirmed_5v5_ids_from_results(all_results)
 
@@ -180,11 +182,9 @@ def bagger_counterpart_summary(session, selected_player_id, classified_rows):
     if not candidate_ids:
         return empty_summary
 
-    all_rows = list(
-        session.execute(
-            select(RacePlayerResult).where(RacePlayerResult.race_id.in_(candidate_ids))
-        ).scalars()
-    )
+    all_rows = session.scalars(
+        select(RacePlayerResult).where(RacePlayerResult.race_id.in_(candidate_ids))
+    ).all()
     confirmed_ids = _confirmed_5v5_ids_from_results(all_rows)
     _, all_classified = role_coverage(all_rows, confirmed_ids)
     by_race = defaultdict(list)

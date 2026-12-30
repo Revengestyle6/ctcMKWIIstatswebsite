@@ -226,7 +226,8 @@ export function fetchPlayerDirectory(
   division: string,
   options: { allScopes?: boolean; analyticsEvent?: string; round?: string } = {}
 ): Promise<PlayerDirectoryEntry[]> {
-  return fetchJson("/api/player-directory", {
+  const read = options.analyticsEvent ? fetchCachedJson : fetchJson;
+  return read<PlayerDirectoryEntry[]>("/api/player-directory", {
     analyticsEvent: options.analyticsEvent,
     round: options.round,
     league,
@@ -327,7 +328,9 @@ export function fetchTeamScopes(scope?: {
   analyticsEvent?: string;
   round?: string;
 }): Promise<TeamScope[]> {
-  return fetchJson("/api/team-scopes", scope?.analyticsEvent ? scope : undefined);
+  return scope?.analyticsEvent
+    ? fetchCachedJson("/api/team-scopes", scope)
+    : fetchJson("/api/team-scopes");
 }
 
 export interface TeamRosterPlayer {

@@ -15,14 +15,12 @@ def analytics_session(factory):
 
 
 @contextmanager
-def tournament_analytics(session, event, stage, games):
+def tournament_analytics(session, event, stage, match_ids):
     if session.info.get("verified_tournament_id") != event.tournament_id:
         raise ValueError("Select a published tournament.")
     session.info["analytics_event"] = event
     session.info["analytics_round"] = stage
-    session.info["analytics_matches"] = tuple(
-        game["id"] for game in games if game.get("result_type", "played") == "played"
-    )
+    session.info["analytics_matches"] = match_ids
     token = _session.set(session)
     try:
         yield

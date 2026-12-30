@@ -683,6 +683,15 @@ class TournamentIsolation(unittest.TestCase):
                 )
                 self.assertEqual(client.get(metrics + "track-analytics?round=bad").status_code, 400)
                 who = client.get(metrics + "player-directory").json[0]["name"]
+                for role in ("runner", "bagger"):
+                    for stage in ("total", "round_robin"):
+                        params = dict(name=who, role=role, round=stage)
+                        report = client.get(metrics + "player-report", query_string=params)
+                        self.assertEqual(report.status_code, 200, report.data[:250])
+                        for key, path in (("tracks", "player"), ("average", "player-avg")):
+                            legacy = client.get(metrics + path, query_string=params)
+                            self.assertEqual(legacy.status_code, 200)
+                            self.assertEqual(report.json[key], legacy.json)
                 entry = client.get(metrics + "team-scopes").json[0]
                 tid = entry["team_id"]
                 course = analysis["tracks"][0]["track_id"]

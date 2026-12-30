@@ -751,8 +751,23 @@ def public_tournament_audit(host, slug):
         return jsonify(error=str(error)), 400
 
 
+def tournament_player_report():
+    name = request.args.get("name")
+    if not name:
+        return jsonify(error="Player name is required"), 400
+    try:
+        return jsonify(
+            stats.tournament_player_report(
+                name, role_arg(), league_arg(), include_unaccounted_arg()
+            )
+        )
+    except Exception as error:
+        return error_response(error)
+
+
 # Only these read-only metrics can execute in a published competition.
 _EVENT_ANALYTICS = {
+    "player-report": tournament_player_report,
     "player": player_stats,
     "player-avg": player_avg,
     "players": api_players,
@@ -780,7 +795,7 @@ _EVENT_DETAILS = {
 @public_api.get("/api/tournaments/<host>/<slug>/analytics/<metric>")
 @public_api.get("/api/tournaments/<host>/<slug>/analytics/<entity>/<int:item_id>/<metric>")
 def tournament_metrics(host, slug, metric, entity=None, item_id=None):
-    from tournament_public import overview, published, round_games
+    from tournament_public import analytics_match_ids, published
 
     reader = _EVENT_DETAILS.get((entity, metric)) if entity else _EVENT_ANALYTICS.get(metric)
     if not reader:
@@ -793,8 +808,8 @@ def tournament_metrics(host, slug, metric, entity=None, item_id=None):
             if event is None:
                 return jsonify(error="Competition unavailable."), 404
             stage = request.args.get("round", "total")
-            games = round_games(overview(session, event), stage)
-            with tournament_analytics(session, event, stage, games):
+            match_ids = analytics_match_ids(session, event, stage)
+            with tournament_analytics(session, event, stage, match_ids):
                 return reader(item_id) if entity else reader()
     except ValueError as error:
         return error_response(error)
