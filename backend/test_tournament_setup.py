@@ -1115,6 +1115,43 @@ class TournamentIsolation(unittest.TestCase):
         original = client.get(url, headers=headers).json
         self.assertEqual(original["match"], doc)
         self.assertEqual(len(original["detail"]["tracks"]), 16)
+
+        def saved_metadata():
+            from models import DatabaseAdditionLog, ReviewSubmission
+
+            match_id = response.json["match_id"]
+            with db.engine.connect() as connection:
+                return (
+                    connection.scalar(select(Match.created_at).where(Match.match_id == match_id)),
+                    set(
+                        connection.scalars(
+                            select(ReviewSubmission.submission_id).where(
+                                ReviewSubmission.accepted_match_id == match_id
+                            )
+                        )
+                    ),
+                    set(
+                        connection.scalars(
+                            select(DatabaseAdditionLog.addition_log_id).where(
+                                DatabaseAdditionLog.match_id == match_id
+                            )
+                        )
+                    ),
+                )
+
+        original_time, original_reviews, original_logs = saved_metadata()
+        self.assertTrue(original_time and original_reviews and original_logs)
+        unchanged = client.post(
+            url + "/preview",
+            json=dict(
+                match=original["match"],
+                expected_source_fingerprint=original["fingerprint"],
+                reason="Check original",
+            ),
+            headers=headers,
+        )
+        self.assertEqual(unchanged.status_code, 400, unchanged.data)
+        self.assertIn("No match changes", unchanged.json["error"])
         doc["review_notes"] = "Corrected table"
         payload = dict(
             match=doc,
@@ -1126,7 +1163,10 @@ class TournamentIsolation(unittest.TestCase):
         self.assertEqual(
             preview.json["preview"]["expected_source_fingerprint"], original["fingerprint"]
         )
-        self.assertTrue(preview.json["preview"]["edit_summary"]["changes"])
+        summary = preview.json["preview"]["edit_summary"]
+        self.assertTrue(summary["changes"])
+        self.assertTrue(summary["references_before"]["review_submissions"])
+        self.assertEqual(summary["references_before"], summary["references_after"])
         payload["expected_preview_fingerprint"] = preview.json["preview"]["fingerprint"]
         from phase3_maintenance import repair_accepted_archives
         from routes.reviews import get_archive_storage
@@ -1135,6 +1175,10 @@ class TournamentIsolation(unittest.TestCase):
             corrected = client.patch(url, json=payload, headers=headers)
         self.assertEqual(corrected.status_code, 202, corrected.data)
         self.assertEqual(repair_accepted_archives(db.SessionLocal, get_archive_storage()), (1, 0))
+        created_at, reviews, logs = saved_metadata()
+        self.assertEqual(created_at, original_time)
+        self.assertEqual(reviews, original_reviews)
+        self.assertTrue(original_logs.issubset(logs))
         self.assertEqual(client.patch(url, json=payload, headers=headers).status_code, 400)
 
         import json
@@ -1314,6 +1358,11 @@ class TournamentIsolation(unittest.TestCase):
         self.assertEqual(
             client.get(endpoint, headers=headers).json["detail"]["result_type"], "free_win"
         )
+        replace(accepted_source["match"])
+        reinstated = client.get(endpoint, headers=headers).json
+        self.assertEqual(reinstated["fingerprint"], accepted_source["fingerprint"])
+        self.assertEqual(reinstated["match"], accepted_source["match"])
+        replace(replacement)
         replace(accepted_source["match"] | dict(review_notes="Reinstated races"))
         replace(replacement | dict(review_notes="Award confirmed"))
         storage = LocalArchiveStorage(Path(folder))

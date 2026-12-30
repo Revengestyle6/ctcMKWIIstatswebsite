@@ -316,9 +316,14 @@ def _restore_audit_links(session, match_id, review_ids, addition_ids):
             .values(accepted_match_id=match_id)
         )
     if addition_ids:
+        # Detached logs temporarily lack the match used by the tournament ORM filter.
+        # Restore only the IDs captured from this match while it was still scoped.
         session.execute(
-            update(DatabaseAdditionLog)
-            .where(DatabaseAdditionLog.addition_log_id.in_(addition_ids))
+            update(DatabaseAdditionLog.__table__)
+            .where(
+                DatabaseAdditionLog.addition_log_id.in_(addition_ids),
+                DatabaseAdditionLog.match_id.is_(None),
+            )
             .values(match_id=match_id)
         )
 
