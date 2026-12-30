@@ -445,6 +445,17 @@ class TournamentIsolation(unittest.TestCase):
                 ),
             )
             self.assertEqual(other_commit.status_code, 200, other_commit.data)
+            other_feed = gsc_path + "/database-additions"
+            self.assertEqual(client.get(other_feed).status_code, 401)
+            self.assertEqual(
+                client.get(other_feed.replace("/gsc/", "/ctc/"), headers=headers).status_code, 400
+            )
+            self.assertEqual(
+                client.get(other_feed, headers=headers).json, other_commit.json["additions"]
+            )
+            self.assertTrue(
+                any(row["entity_type"] == "match" for row in other_commit.json["additions"])
+            )
             # All eight registrations, including six unplayed teams, must survive head-only staging.
             import json
 
@@ -590,8 +601,17 @@ class TournamentIsolation(unittest.TestCase):
 
             withdraw(item, 400)
             construct("reopen", 400, revision=6, reason="Revisit tie order")
-            for item in sorted(logs.json, key=lambda r: r["id"], reverse=True)[:6]:
+            feed = event_path + "/database-additions"
+            recent = client.get(feed + "?limit=500", headers=headers).json
+            removed = sorted(logs.json, key=lambda r: r["id"], reverse=True)[:6]
+            for item in removed:
                 withdraw(item, 200)
+            withdrawn_ids = {row["id"] for row in removed}
+            detached_ids = {row["id"] for row in recent if row["match_id"] in withdrawn_ids}
+            self.assertTrue(detached_ids)
+            for endpoint in (feed, "/api/database-additions"):
+                activity = client.get(endpoint + "?limit=500", headers=headers).json
+                self.assertTrue(detached_ids.isdisjoint(row["id"] for row in activity))
             reopened = construct("reopen", revision=12, reason="Revisit tie order")
             self.assertIsNone(reopened["confirmed"])
             self.assertEqual(len(reopened["results"]), 28)
@@ -1113,6 +1133,14 @@ class TournamentIsolation(unittest.TestCase):
 
         url = event_path + "/matches/" + str(response.json["match_id"])
         original = client.get(url, headers=headers).json
+        for field in ("label", "tracks", "review_notes", "import_status"):
+            self.assertEqual(response.json["match"][field], original["detail"][field])
+        self.assertEqual(response.json["message"], "Match committed and archived successfully.")
+        feed = event_path + "/database-additions"
+        latest = client.get(feed + "?limit=1", headers=headers).json
+        self.assertEqual(latest, response.json["additions"][-1:])
+        cursor = latest[0]["id"]
+        self.assertFalse(client.get(feed + f"?after_id={cursor}", headers=headers).json)
         self.assertEqual(original["match"], doc)
         self.assertEqual(len(original["detail"]["tracks"]), 16)
 
@@ -1167,6 +1195,7 @@ class TournamentIsolation(unittest.TestCase):
         self.assertTrue(summary["changes"])
         self.assertTrue(summary["references_before"]["review_submissions"])
         self.assertEqual(summary["references_before"], summary["references_after"])
+        self.assertEqual(client.get(feed + f"?after_id={cursor}", headers=headers).json, [])
         payload["expected_preview_fingerprint"] = preview.json["preview"]["fingerprint"]
         from phase3_maintenance import repair_accepted_archives
         from routes.reviews import get_archive_storage
@@ -1174,6 +1203,17 @@ class TournamentIsolation(unittest.TestCase):
         with patch.object(get_archive_storage(), "promote", side_effect=OSError("offline")):
             corrected = client.patch(url, json=payload, headers=headers)
         self.assertEqual(corrected.status_code, 202, corrected.data)
+        self.assertEqual(corrected.json["status"], "updated")
+        self.assertEqual(corrected.json["message"], "Match updated; its archive requires repair.")
+        self.assertEqual(corrected.json["match"]["review_notes"], "Corrected table")
+        updates = client.get(feed + f"?after_id={cursor}", headers=headers).json
+        self.assertEqual(updates, corrected.json["additions"])
+        self.assertEqual(updates[-1]["operation_type"], "edit")
+        self.assertEqual(updates[-1]["match_id"], response.json["match_id"])
+        self.assertEqual(updates[-1]["entity_type"], "match")
+        league_feed = client.get("/api/database-additions", headers=headers).json
+        league_ids = {row["id"] for row in league_feed}
+        self.assertTrue(league_ids.isdisjoint(row["id"] for row in updates))
         self.assertEqual(repair_accepted_archives(db.SessionLocal, get_archive_storage()), (1, 0))
         created_at, reviews, logs = saved_metadata()
         self.assertEqual(created_at, original_time)

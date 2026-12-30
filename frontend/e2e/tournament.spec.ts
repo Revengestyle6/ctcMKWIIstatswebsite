@@ -564,10 +564,28 @@ async function reviewFixture(page: Page, action: (typeof uploadActions)[number])
   };
   const correcting = action === "correct";
   const correctionPath = "/api/admin/tournaments/ctc/playoffs/matches/8";
+  const logRow = {
+    id: 12,
+    match_id: 8,
+    operation_type: correcting ? "edit" : "addition",
+    entity_type: "match",
+    entity_id: 8,
+    summary: correcting ? "Edited match Q-A" : "Committed match Q-A",
+    admin_email: "owner@example.com",
+    created_at: "2027-01-18T00:00:00Z",
+    details: {},
+  };
+  const feeds = new Set<string>();
   let preview: Record<string, unknown> | null = null;
   let accepted = false;
   await page.route("**/api/**", (route) => {
     const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/database-additions")) {
+      feeds.add(path);
+      return route.fulfill({
+        json: [{ ...logRow, id: 11, match_id: 7, entity_id: 7, summary: "Previous Cup result" }],
+      });
+    }
     if (path === "/api/tournaments/ctc/playoffs")
       return route.fulfill({
         json: { host: "ctc", slug: "playoffs", name: "Cup", accent: "#ac74ff" },
@@ -693,9 +711,15 @@ async function reviewFixture(page: Page, action: (typeof uploadActions)[number])
         json: {
           archive_status: "complete",
           match_id: 8,
-          message: correcting ? "Match changes saved." : "Match uploaded.",
+          message: correcting
+            ? "Match updated successfully."
+            : "Match committed and archived successfully.",
           archive_path: "tournaments/9/result.json",
-          additions: [],
+          additions: [logRow],
+          match: {
+            ...draftMatchScorecard(route.request().postDataJSON().match),
+            review_notes: "Saved scorecard needs review.",
+          },
         },
       });
     }
@@ -708,6 +732,12 @@ async function reviewFixture(page: Page, action: (typeof uploadActions)[number])
   );
   if (correcting) {
     await expect(page.getByRole("heading", { name: "Edit Match 8" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Exit edit mode" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Upload JSON" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Paste JSON" })).toHaveCount(0);
+    await expect(
+      page.locator("header").getByRole("button", { name: "Clear", exact: true })
+    ).toHaveCount(0);
     await page.getByLabel("Correction reason").fill("Official ruling");
     await page.getByLabel("Review Notes").fill("Revised scorecard");
   }
@@ -737,6 +767,15 @@ async function reviewFixture(page: Page, action: (typeof uploadActions)[number])
     await proceed.click();
   }
   await expect(page.getByRole("heading", { name: "Match Table Preview" })).toBeVisible();
+  const feed = page.getByRole("log", { name: "Database activity" });
+  if (action === "submit") {
+    await expect(feed).toHaveCount(0);
+    expect(feeds.size).toBe(0);
+  } else {
+    await expect(feed).toContainText("Previous Cup result");
+    expect([...feeds]).toEqual(["/api/admin/tournaments/ctc/playoffs/database-additions"]);
+    await expect(feed).not.toContainText(logRow.summary);
+  }
   await expect(page.getByText("tournaments/9/result.json")).toBeVisible();
   expect(accepted).toBe(false);
   expect(preview).toMatchObject({
@@ -793,8 +832,20 @@ async function reviewFixture(page: Page, action: (typeof uploadActions)[number])
   page.once("dialog", (dialog) => dialog.accept());
   await accept.click();
   await expect.poll(() => accepted).toBe(true);
+  if (action !== "submit") {
+    await expect(validation).toContainText("Saved scorecard needs review.");
+    await expect(validation).not.toContainText("Ready to review");
+    const status = page.getByRole("status", { name: "Saved match" });
+    await expect(status).toContainText("Match ID 8");
+    await expect(status).not.toContainText(logRow.summary);
+    await expect(feed.getByText(logRow.summary, { exact: true })).toHaveCount(1);
+    await expect(feed).toContainText("Previous Cup result");
+    await expect(page.getByRole("link", { name: "Select next game" })).toHaveCount(
+      correcting ? 0 : 1
+    );
+  }
   if (correcting) {
-    await expect(page.getByText("Match changes saved.", { exact: true })).toBeVisible();
+    await expect(page.getByText("Match updated successfully.", { exact: true })).toBeVisible();
     await expect(page.getByRole("link", { name: "Return to Database Management" })).toHaveAttribute(
       "href",
       "/admin/database?league=ctc&tournament=playoffs"
@@ -804,7 +855,9 @@ async function reviewFixture(page: Page, action: (typeof uploadActions)[number])
   }
   await expect(
     page.getByText(
-      action === "submit" ? "Submitted for administrator review." : "Match uploaded.",
+      action === "submit"
+        ? "Submitted for administrator review."
+        : "Match committed and archived successfully.",
       { exact: true }
     )
   ).toBeVisible();

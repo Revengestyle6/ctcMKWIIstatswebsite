@@ -29,6 +29,16 @@ def _utc_now():
     return datetime.now(timezone.utc)
 
 
+def match_save_message(archive_status, *, editing=False):
+    if editing:
+        if archive_status == "complete":
+            return "Match updated successfully."
+        return "Match updated; its archive requires repair."
+    if archive_status == "complete":
+        return "Match committed and archived successfully."
+    return "Match committed; archive reconciliation is required."
+
+
 def finish_archive(
     storage: ArchiveStorage,
     *,
@@ -248,11 +258,7 @@ def accept_match(
             "fingerprint": document.fingerprint,
             "match": detail,
             "additions": serialized_logs,
-            "message": (
-                "Match committed and archived successfully."
-                if archive_status == "complete"
-                else "Match committed; archive reconciliation is required."
-            ),
+            "message": match_save_message(archive_status),
         },
         200 if archive_status == "complete" else 202,
     )

@@ -657,12 +657,7 @@ export function TournamentDraft({
       setBusy(false);
     }
   }
-  if (done)
-    return (
-      <a className="underline" href={leaguePath("/json-editor")}>
-        Reload published fixtures
-      </a>
-    );
+  if (done) return message ? <p role="status">{message}</p> : null;
   if (withdrawn)
     return (
       <a className="underline" href={leaguePath("/json-editor")}>
@@ -677,7 +672,6 @@ export function TournamentDraft({
     >
       {fixture.correction && (
         <>
-          <Link to={leaguePath("/json-editor")}>Return to draw</Link>
           <input
             className="bg-zinc-800 p-2"
             aria-label="Correction reason"

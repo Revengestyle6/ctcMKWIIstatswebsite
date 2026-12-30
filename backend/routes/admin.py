@@ -13,7 +13,7 @@ import stats_db as stats
 import team_competition
 import team_identity_management
 import team_logo_management
-from acceptance_service import accept_match
+from acceptance_service import accept_match, match_save_message
 from admin_auth import record_audit, require_admin
 from archive_storage import accepted_object_key, get_archive_storage
 from competition_scope import load_league_match
@@ -1439,7 +1439,7 @@ def api_admin_match_edit(match_id):
                 jsonify(
                     {
                         "status": "updated",
-                        "message": "Match updated; its archive requires repair.",
+                        "message": match_save_message("repair_required", editing=True),
                         "match_id": match_id,
                         "match": detail,
                         "archive_path": accepted_key,
@@ -1476,7 +1476,7 @@ def api_admin_match_edit(match_id):
         return jsonify(
             {
                 "status": "updated",
-                "message": "Match updated successfully.",
+                "message": match_save_message("complete", editing=True),
                 "match_id": match_id,
                 "match": detail,
                 "archive_path": accepted_key,
@@ -1633,14 +1633,27 @@ def api_match_commit():
 
 
 @admin_api.get("/api/database-additions")
+@admin_api.get("/api/admin/tournaments/<host>/<slug>/database-additions")
 @require_admin
-def api_database_additions():
+def api_database_additions(host=None, slug=None):
     after_id = request.args.get("after_id", type=int) or 0
     limit = min(max(request.args.get("limit", type=int) or 100, 1), 500)
     with stats.SessionLocal() as session:
+        if host:
+            from tournament_setup import resolve
+
+            try:
+                resolve(session, host, slug)
+            except (ValueError, LookupError) as error:
+                return error_response(error)
         rows = session.scalars(
             select(DatabaseAdditionLog)
-            .where(DatabaseAdditionLog.addition_log_id > after_id)
+            # A withdrawn result leaves detached audit rows. Its ownership can
+            # no longer be inferred from a live match in either editor.
+            .where(
+                DatabaseAdditionLog.match_id.is_not(None),
+                DatabaseAdditionLog.addition_log_id > after_id,
+            )
             .order_by(DatabaseAdditionLog.addition_log_id.desc())
             .limit(limit)
         ).all()

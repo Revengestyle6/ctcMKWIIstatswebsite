@@ -389,6 +389,10 @@ export interface DatabaseAddition {
   created_at: string | null;
 }
 
-export function fetchDatabaseAdditions(limit = 100): Promise<DatabaseAddition[]> {
-  return fetchJson("/api/database-additions", { limit });
+export function fetchDatabaseAdditions(
+  limit = 100,
+  tournamentPath?: string
+): Promise<DatabaseAddition[]> {
+  const base = tournamentPath ? `/api/admin${tournamentPath}` : "/api";
+  return fetchJson(`${base}/database-additions`, { limit });
 }

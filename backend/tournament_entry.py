@@ -557,10 +557,11 @@ def accept_result(
     import uuid
 
     import stats_db as stats
-    from acceptance_service import finish_archive
+    from acceptance_service import finish_archive, match_save_message
     from admin_auth import record_audit
     from archive_storage import accepted_object_key
     from models import ReviewSubmission
+    from stats_queries import tournament_detail
 
     temporary = f"queue/admin/{uuid.uuid4()}.json"
     with stats.SessionLocal.begin() as session:
@@ -614,7 +615,12 @@ def accept_result(
                     raise ValueError("Repair the archived result before restoring it.")
         elif session.scalar(select(SourceFile).where(SourceFile.file_sha256 == fingerprint)):
             raise ValueError("That exact archive was previously accepted.")
-        from match_upload import AdditionCapture, record_addition_logs, serialize_addition_log
+        from match_upload import (
+            AdditionCapture,
+            record_addition_logs,
+            record_database_log,
+            serialize_addition_log,
+        )
 
         capture = AdditionCapture(session)
         match = store_result(
@@ -652,9 +658,28 @@ def accept_result(
             )
         match_id = match.match_id
         source_id = match.source_file_id
-        logs = record_addition_logs(
-            session, [row for row in capture.stop() if row is not match], match_id, actor=actor
-        )
+        detail = tournament_detail(session, *route, match_id)
+        created = capture.stop()
+        if old:
+            created.remove(match)
+        logs = record_addition_logs(session, created, match_id, actor=actor)
+        if old:
+            logs.append(
+                record_database_log(
+                    session,
+                    match_id=match_id,
+                    operation_type="edit",
+                    entity_type="match",
+                    entity_id=match_id,
+                    summary=f"Edited match {match.match_label}",
+                    details={
+                        "source_fingerprint_before": prior.file_sha256,
+                        "source_fingerprint_after": fingerprint,
+                        "reason": correction[2],
+                    },
+                    actor=actor,
+                )
+            )
         additions = [serialize_addition_log(log) for log in logs]
         if submission_id:
             original_key = submission.queue_object_key
@@ -695,15 +720,10 @@ def accept_result(
             # Queue lifecycle also expires abandoned edited copies.
             pass
     return dict(
-        status="committed",
+        status="updated" if correction else "committed",
+        match=detail,
         additions=additions,
-        message=(
-            "Result committed. Archive repair required. Do not resubmit."
-            if status != "complete"
-            else "Match changes saved."
-            if correction
-            else "Match uploaded."
-        ),
+        message=match_save_message(status, editing=bool(correction)),
         match_id=match_id,
         archive_status=status,
         archive_path=key,
